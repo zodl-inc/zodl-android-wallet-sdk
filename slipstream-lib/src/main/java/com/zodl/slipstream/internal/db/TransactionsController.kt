@@ -6,15 +6,20 @@ import cash.z.ecc.android.sdk.model.BlockHeight
 import cash.z.ecc.android.sdk.model.TransactionOverview
 import cash.z.ecc.android.sdk.model.ZcashNetwork
 import com.zodl.slipstream.internal.SlipstreamEngine
+import com.zodl.slipstream.model.SlipstreamTransactionRow
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapLatest
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.onStart
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Owns `allTransactions` (R18) and backs `getTransactions(accountUuid)` (R23).
@@ -60,19 +65,40 @@ internal class TransactionsController(
      *
      * Each collection keeps its own [ScannedHeightCache], so the scanned-height read over JNI
      * happens only when [latestHeight] needs it rather than on every tip change.
+     *
+     * A scan that records the mined height of a transaction the wallet already stores changes
+     * neither count behind `txSetVersion`, so no requery tick follows it. The rows are therefore
+     * also re-read when [SlipstreamEngine.fullyScannedHeight] rises past the height of the last
+     * read while that read holds an unmined row (see [needsReadOnScanAdvance]); a scan advance
+     * with every cached row mined re-reads nothing. Each read keeps the fully scanned height it
+     * was taken at, and an unmined row is judged Expired against that height rather than the live
+     * tip: the tip runs far ahead of the scan after the engine resumes, and a send mined in a block
+     * not scanned yet must stay Pending until the scan reaches it.
      */
     @OptIn(ExperimentalCoroutinesApi::class)
     private fun visibleTransactions(accountUuid: AccountUuid?): Flow<List<TransactionOverview>> =
         flow {
             val cache = ScannedHeightCache()
-            val rows =
-                engine.requeryTicks
-                    .onStart { emit(Unit) }
-                    .mapLatest { reader.queryVisibleRows(isRecovering(), accountUuid) }
+            val lastRead = AtomicReference<RowsRead?>(null)
+            val readTriggers =
+                merge(
+                    engine.requeryTicks.onStart { emit(Unit) },
+                    engine.fullyScannedHeight
+                        .filter { fullyScanned -> needsReadOnScanAdvance(lastRead.get(), fullyScanned) }
+                        .map { }
+                )
+            val reads =
+                readTriggers.mapLatest {
+                    val scannedHeight = engine.fullyScannedHeight.value
+                    RowsRead(reader.queryVisibleRows(isRecovering(), accountUuid), scannedHeight)
+                        .also(lastRead::set)
+                }
             emitAll(
-                combine(rows, engine.networkHeight) { latestRows, networkHeight ->
+                combine(reads, engine.networkHeight) { read, networkHeight ->
                     val latestHeight = latestHeight(networkHeight, cache)
-                    latestRows.map { row -> TransactionOverviewCursor.fromRow(row, latestHeight, network = network) }
+                    read.rows.map { row ->
+                        TransactionOverviewCursor.fromRow(row, latestHeight, read.scannedHeight, network = network)
+                    }
                 }
             )
         }.flowOn(Dispatchers.Default)
@@ -119,6 +145,30 @@ internal class TransactionsController(
         var lastResolved: BlockHeight? = null
     }
 }
+
+/**
+ * One read of the visible rows, with the engine's fully scanned height at the time of the read
+ * (`null` when the engine had not reported one yet).
+ */
+internal class RowsRead(
+    val rows: List<SlipstreamTransactionRow>,
+    val scannedHeight: BlockHeight?
+)
+
+/**
+ * Whether [TransactionsController] must re-read the rows because the engine's fully scanned
+ * height moved to [fullyScanned]: only once a read exists, the new height is known and above the
+ * height of that read, and the read holds an unmined row, whose mined height the scan may just
+ * have recorded without bumping `txSetVersion`.
+ */
+internal fun needsReadOnScanAdvance(
+    lastRead: RowsRead?,
+    fullyScanned: BlockHeight?
+): Boolean =
+    lastRead != null &&
+        fullyScanned != null &&
+        (lastRead.scannedHeight == null || fullyScanned > lastRead.scannedHeight) &&
+        lastRead.rows.any { it.minedHeight == null }
 
 /**
  * Whether [TransactionsController] must read the wallet DB's max scanned height again: on the

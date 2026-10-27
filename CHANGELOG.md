@@ -522,6 +522,13 @@ published artifacts carry no configuration: the app installs it with `Ohttp.conf
   NU7, 120 blocks).
 - `ZcashSdk.BLOCK_INTERVAL_MILLIS`: it is only right between Blossom and NU7. Use `BlockSpacing`.
 
+### Fixed
+- With the Slipstream synchronizer, a sent transaction that was mined while the synchronizer was
+  stopped no longer shows `TransactionState.Expired` once the chain tip passes its expiry height on
+  resume. An unmined transaction now becomes `Expired` only after the wallet has scanned up to its
+  expiry height, and the transaction list picks up a mined height recorded by the scan without a
+  relaunch. No change is needed at call sites.
+
 ## [5.3.0] - 2026-10-23
 
 ### Added

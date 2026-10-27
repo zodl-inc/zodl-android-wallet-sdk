@@ -124,13 +124,23 @@ enum class TransactionState {
          * A mined transaction is [Confirmed] once it has [requiredConfirmations] confirmations;
          * callers take that from [ConfirmationsPolicy.requiredConfirmations]: the trusted count
          * for a received transaction the wallet trusts, the untrusted count otherwise.
+         *
+         * An unmined transaction is [Expired] only once [scannedHeight] has reached its expiry
+         * height, the last height at which it can be mined (an expiry height of 0 disables expiry):
+         * a chain tip past expiry alone does not prove the transaction was never mined, because
+         * the wallet may not have scanned the block that mined it yet. [scannedHeight]
+         * defaults to [latestBlockHeight] for callers whose height already reflects what the
+         * wallet has scanned; `null` keeps an unmined transaction [Pending] unless
+         * [isExpiredUnmined] says otherwise.
          */
+        @Suppress("LongParameterList")
         internal fun new(
             latestBlockHeight: BlockHeight?,
             minedHeight: BlockHeight?,
             expiryHeight: BlockHeight?,
             isExpiredUnmined: Boolean?,
-            requiredConfirmations: Int
+            requiredConfirmations: Int,
+            scannedHeight: BlockHeight? = latestBlockHeight
         ): TransactionState {
             if (isExpiredUnmined != null && isExpiredUnmined) return Expired
 
@@ -143,10 +153,7 @@ enum class TransactionState {
                         Pending
                     }
                 } ?: expiryHeight?.let { expiryHeight ->
-                    // Expiry height is the last height at which a transaction can be mined.
-                    // If the chain tip is greater than or equal to the expiry height, the
-                    // transaction can never be mined. A value of 0 disables expiry.
-                    if (expiryHeight.value == 0L || expiryHeight > chainTip) {
+                    if (expiryHeight.value == 0L || scannedHeight == null || expiryHeight > scannedHeight) {
                         Pending
                     } else {
                         Expired

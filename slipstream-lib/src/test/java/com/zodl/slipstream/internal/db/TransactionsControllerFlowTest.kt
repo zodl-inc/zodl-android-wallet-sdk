@@ -13,6 +13,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.ReceiveChannel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -23,6 +24,7 @@ import org.junit.Test
 import org.mockito.Mockito.mock
 import org.mockito.Mockito.`when`
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
@@ -38,6 +40,7 @@ import kotlin.test.assertTrue
 class TransactionsControllerFlowTest {
     private val requeryTicks = MutableSharedFlow<Unit>(replay = 1)
     private val networkHeight = MutableStateFlow<BlockHeight?>(null)
+    private val fullyScannedHeight = MutableStateFlow<BlockHeight?>(null)
     private val lastSnapshot = MutableStateFlow<SlipstreamSnapshot?>(null)
     private val queries = AtomicInteger(0)
 
@@ -45,6 +48,7 @@ class TransactionsControllerFlowTest {
         mock(SlipstreamEngine::class.java).also {
             `when`(it.requeryTicks).thenReturn(requeryTicks)
             `when`(it.networkHeight).thenReturn(networkHeight)
+            `when`(it.fullyScannedHeight).thenReturn(fullyScannedHeight)
             `when`(it.lastSnapshot).thenReturn(lastSnapshot)
         }
 
@@ -192,6 +196,71 @@ class TransactionsControllerFlowTest {
         }
     }
 
+    /**
+     * The resume case: the tip jumps far past the send's expiry while the scan is still short of
+     * it. The send stays Pending, and once the scan records its mined height, which bumps no
+     * requery tick, the advance of the fully scanned height re-reads it as mined.
+     */
+    @Test
+    fun scan_advance_re_reads_an_unmined_send_once_its_mined_height_is_recorded() {
+        val stored = AtomicReference(listOf(sentRow(minedHeight = null)))
+        fullyScannedHeight.value = BlockHeight.new(SENT - 1)
+        withEmissions(controllerOver(stored).allTransactions, tip = EXPIRY + 100) { emissions ->
+            assertEquals(TransactionState.Pending, emissions.nextState())
+
+            stored.set(listOf(sentRow(minedHeight = SENT)))
+            fullyScannedHeight.value = BlockHeight.new(SENT + 1)
+            assertEquals(TransactionState.Confirmed, emissions.nextState())
+            assertEquals(2, queries.get(), "a scan advance over an unmined row must re-read the rows")
+        }
+    }
+
+    /** A send that is never mined still expires, once the scan reaches its expiry height. */
+    @Test
+    fun scan_advance_past_expiry_expires_a_send_that_was_never_mined() {
+        val stored = AtomicReference(listOf(sentRow(minedHeight = null)))
+        fullyScannedHeight.value = BlockHeight.new(EXPIRY - 1)
+        withEmissions(controllerOver(stored).allTransactions, tip = EXPIRY + 100) { emissions ->
+            assertEquals(TransactionState.Pending, emissions.nextState())
+
+            fullyScannedHeight.value = BlockHeight.new(EXPIRY)
+            assertEquals(TransactionState.Expired, emissions.nextState())
+            assertEquals(2, queries.get())
+        }
+    }
+
+    @Test
+    fun scan_advance_with_every_cached_row_mined_re_reads_nothing() {
+        fullyScannedHeight.value = BlockHeight.new(MINED)
+        withEmissions(controller(maxScannedHeight = null).allTransactions, tip = MINED + 3) { emissions ->
+            assertEquals(TransactionState.Pending, emissions.nextState())
+
+            fullyScannedHeight.value = BlockHeight.new(MINED + 1)
+            fullyScannedHeight.value = BlockHeight.new(MINED + 2)
+            delay(SETTLE_MS)
+            networkHeight.value = BlockHeight.new(MINED + 9)
+            assertEquals(TransactionState.Confirmed, emissions.nextState())
+            assertEquals(1, queries.get(), "a scan advance over mined rows only must not re-read them")
+        }
+    }
+
+    @Test
+    fun needs_read_on_scan_advance_only_above_the_last_read_and_with_an_unmined_row() {
+        val unmined = listOf(sentRow(minedHeight = null))
+        val mined = listOf(sentRow(minedHeight = SENT))
+        val at = BlockHeight.new(SENT)
+        val above = BlockHeight.new(SENT + 1)
+
+        assertFalse(needsReadOnScanAdvance(lastRead = null, fullyScanned = above))
+        assertFalse(needsReadOnScanAdvance(RowsRead(unmined, at), fullyScanned = null))
+        assertFalse(needsReadOnScanAdvance(RowsRead(unmined, at), fullyScanned = at))
+        assertFalse(needsReadOnScanAdvance(RowsRead(unmined, above), fullyScanned = at))
+        assertFalse(needsReadOnScanAdvance(RowsRead(mined, at), fullyScanned = above))
+        assertFalse(needsReadOnScanAdvance(RowsRead(emptyList(), at), fullyScanned = above))
+        assertTrue(needsReadOnScanAdvance(RowsRead(unmined, at), fullyScanned = above))
+        assertTrue(needsReadOnScanAdvance(RowsRead(unmined, scannedHeight = null), fullyScanned = at))
+    }
+
     @Test
     fun needs_scanned_height_first_and_without_a_trustworthy_live_tip() {
         assertTrue(needsScannedHeight(liveChainTip = null, lastResolved = null))
@@ -223,6 +292,27 @@ class TransactionsControllerFlowTest {
             }
         return TransactionsController(rows(trustStatus = null), engine, backend)
     }
+
+    private fun controllerOver(stored: AtomicReference<List<SlipstreamTransactionRow>>): TransactionsController {
+        val source =
+            VisibleTransactionRows { _, _ ->
+                queries.incrementAndGet()
+                stored.get()
+            }
+        return TransactionsController(source, engine, mock(TypesafeBackend::class.java))
+    }
+
+    private fun sentRow(minedHeight: Long?) =
+        receivedRow(minedHeight = minedHeight ?: 0, trustStatus = null).copy(
+            minedHeight = minedHeight,
+            expiryHeight = EXPIRY,
+            accountBalanceDelta = -5_000,
+            totalSpent = 5_000,
+            totalReceived = 0,
+            sentNoteCount = 1,
+            receivedNoteCount = 0,
+            blockTime = null
+        )
 
     private fun snapshot(chainTip: Long) =
         SlipstreamSnapshot(chainTip, 0, 0, 0, 0, 1, 0, false, 0, false, 0, 0, false, 0)
@@ -274,6 +364,9 @@ class TransactionsControllerFlowTest {
 
     companion object {
         private const val MINED = 3_500_000L
+        private const val SENT = MINED + 100
+        private const val EXPIRY = SENT + 40
+        private const val SETTLE_MS = 200L
         private const val TIMEOUT_MS = 5_000L
         private const val TRUSTED = ConfirmationsPolicy.TRUSTED_CONFIRMATIONS
         private const val UNTRUSTED = ConfirmationsPolicy.UNTRUSTED_CONFIRMATIONS
