@@ -8,7 +8,7 @@ import kotlin.test.assertEquals
 
 class TransactionStatesTest {
     @Test
-    fun expired_unmined_flag_always_wins() {
+    fun expired_unmined_flag_with_the_scan_past_expiry_is_expired() {
         val state =
             computeTransactionState(
                 latestHeight = BlockHeight.new(100),
@@ -121,7 +121,7 @@ class TransactionStatesTest {
     }
 
     @Test
-    fun expired_unmined_flag_wins_without_a_scanned_height() {
+    fun expired_unmined_flag_without_a_scanned_height_is_pending() {
         val state =
             computeTransactionState(
                 latestHeight = BlockHeight.new(1_200),
@@ -131,7 +131,65 @@ class TransactionStatesTest {
                 isExpiredUnmined = true,
                 requiredConfirmations = UNTRUSTED
             )
-        assertEquals(TransactionState.Expired, state)
+        assertEquals(TransactionState.Pending, state)
+    }
+
+    /**
+     * The flag is computed against the highest scanned block, which can sit above a gap the
+     * scanner has not filled yet, so it alone cannot prove a send was never mined.
+     */
+    @Test
+    fun expired_unmined_flag_with_the_scan_short_of_expiry_is_pending() {
+        val state =
+            computeTransactionState(
+                latestHeight = BlockHeight.new(200),
+                scannedHeight = BlockHeight.new(40),
+                minedHeight = null,
+                expiryHeight = BlockHeight.new(50),
+                isExpiredUnmined = true,
+                requiredConfirmations = UNTRUSTED
+            )
+        assertEquals(TransactionState.Pending, state)
+    }
+
+    @Test
+    fun expired_unmined_flag_with_an_unknown_expiry_is_pending() {
+        val state =
+            computeTransactionState(
+                latestHeight = BlockHeight.new(200),
+                scannedHeight = BlockHeight.new(200),
+                minedHeight = null,
+                expiryHeight = null,
+                isExpiredUnmined = true,
+                requiredConfirmations = UNTRUSTED
+            )
+        assertEquals(TransactionState.Pending, state)
+    }
+
+    @Test
+    fun expired_unmined_flag_does_not_affect_a_mined_transaction() {
+        assertEquals(
+            TransactionState.Confirmed,
+            computeTransactionState(
+                latestHeight = BlockHeight.new(1_009),
+                scannedHeight = BlockHeight.new(1_009),
+                minedHeight = BlockHeight.new(1_000),
+                expiryHeight = BlockHeight.new(1_005),
+                isExpiredUnmined = true,
+                requiredConfirmations = UNTRUSTED
+            )
+        )
+        assertEquals(
+            TransactionState.Pending,
+            computeTransactionState(
+                latestHeight = BlockHeight.new(1_008),
+                scannedHeight = BlockHeight.new(1_008),
+                minedHeight = BlockHeight.new(1_000),
+                expiryHeight = BlockHeight.new(1_005),
+                isExpiredUnmined = true,
+                requiredConfirmations = UNTRUSTED
+            )
+        )
     }
 
     @Test
