@@ -11,7 +11,7 @@ internal object EncryptedPreferenceKeys {
         )
 
     /**
-     * The transactions every endpoint explicitly answered, a server refused for good and none accepted, keyed as
+     * The transactions every endpoint explicitly answered, none accepted and every refusal was for good, keyed as
      * [PENDING_SUBMIT_PLANS] is, with the code and reason of the refusal. See
      * [cash.z.ecc.android.sdk.internal.transaction.PendingSubmitPlanStore.StoredSubmitPlan.Rejected].
      */
