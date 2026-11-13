@@ -52,8 +52,9 @@ class ProposalUnsafe(
     fun totalFeeRequired(): Long = inner.stepsList.fold(0) { acc, step -> acc + step.balance.feeRequired }
 
     /**
-     * Returns the sum of this proposal's payments to recipients: what its steps spend from the wallet's own
-     * notes, minus [totalFeeRequired] and minus the change that comes back to the wallet. Ephemeral outputs are
+     * Returns what this proposal's steps spend from the wallet's own notes, minus [totalFeeRequired] and minus
+     * the change that comes back to the wallet; for the proposals the SDK creates, this is what the proposal pays
+     * to its recipients (zero for a shielding proposal, whose shielded outputs are all change). Ephemeral outputs are
      * not counted as change, as a later step spends them; inputs that refer to an earlier step's outputs are not
      * counted as spent, as their value was already counted where it left the wallet's notes.
      *

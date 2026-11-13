@@ -25,10 +25,15 @@ published artifacts carry no configuration, so the next release is a major versi
   `Synchronizer.createProposedTransactions` and `Synchronizer.createPcztFromProposal` still fail
   for such a transaction with exactly the exception, message and cause they always have; use this
   to tell the case apart. No existing call site changes.
-- `Proposal.totalPaymentAmount()`: the sum of the proposal's payments to recipients, excluding
-  fee and change, as a `Zatoshi`. A proposal whose payments would be negative is corrupt and is
-  rejected with `IllegalArgumentException` by `Proposal.fromUnsafe` / `Proposal.fromByteArray`;
-  the amount is never clamped to zero.
+- `Proposal.totalPaymentAmount()`, as a `Zatoshi`: what the proposal's steps spend from the
+  wallet's own notes, minus the fee and minus the change that comes back to the wallet (ZIP 320
+  ephemeral outputs, which a later step spends, are not change). For the proposals the SDK
+  creates this is what the proposal pays to its recipients, and zero for a shielding proposal. A
+  proposal for which it would be negative is corrupt: `Proposal.fromUnsafe` /
+  `Proposal.fromByteArray` reject it with `IllegalArgumentException` (fixed message), and the
+  `Synchronizer` propose operations report that as their usual proposal exception
+  (`ProposalFromParametersException`, `ProposalFromUriException` or `ProposalShieldingException`)
+  with the `IllegalArgumentException` as its cause. The amount is never clamped to zero.
 - `Zatoshi.toZecExact(): BigDecimal` (in `cash.z.ecc.android.sdk.ext`), the exact ZEC value of a
   `Zatoshi`: scale 8, no rounding, so `Zatoshi(123_456_789).toZecExact()` is `1.23456789`. Use it
   for arithmetic and comparisons on ZEC amounts. `convertZatoshiToZec` is a display helper that by
