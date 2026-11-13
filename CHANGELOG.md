@@ -55,7 +55,10 @@ published artifacts carry no configuration, so the next release is a major versi
   relay's, the device's and a signer's. `TransactionSizeBound.forProvingMemory(availableBytes)`
   caps shielded actions so that proving fits in that memory (about 550 MiB plus 20 MiB per
   action, at most 75 and at least `MIN_PROVING_ACTIONS`, 16, actions); which memory figure to pass
-  is the app's decision, and an app that needs a lower cap intersects one. The counts are computed
+  is the app's decision, and an app that needs a lower cap intersects one. The SDK applies no
+  safety margin: an app that wants headroom for itself and the OS while proving takes it off the
+  figure before passing it. A figure at or below the 550 MiB baseline, negative ones included,
+  gets the 16-action floor. The counts are computed
   by the Rust backend and match the transaction that is built; the byte limit holds each
   transaction of a multi-transaction proposal (such as a send to a TEX address) on its own. A
   later release of the backend counts shielded actions conservatively instead (each spend and
