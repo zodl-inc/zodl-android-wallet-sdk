@@ -34,9 +34,11 @@ published artifacts carry no configuration, so the next release is a major versi
   for arithmetic and comparisons on ZEC amounts. `convertZatoshiToZec` is a display helper that by
   default rounds to 6 fraction digits (`HALF_EVEN`), so it can return more than the zatoshi value
   it came from (`1.23456789` becomes `1.234568`).
-- `Zip317.marginalFee()`, a `suspend` function returning the ZIP 317 marginal fee (5,000
-  zatoshi) as a `Zatoshi`, read from librustzcash through the Rust backend so that apps do not
-  restate it. It is safe to call from any dispatcher, including the main one: the first call
+- `Zip317` (in `cash.z.ecc.android.sdk.model`), the ZIP 317 fee constants read from librustzcash
+  through the Rust backend so that apps do not restate them: `marginalFee()` (5,000 zatoshi, the
+  fee per logical action) and `minimumFee()` (10,000 zatoshi, the marginal fee times the grace
+  actions: no transaction pays less) as `Zatoshi`, and `graceActions()` (2) as an `Int`. Each is
+  a `suspend` function, safe to call from any dispatcher, including the main one: the first call
   loads the native library if nothing has yet without blocking the caller, and the value is
   cached for later calls.
 - `TransactionSizeBound` (in `cash.z.ecc.android.sdk.model`): limits each transaction of a

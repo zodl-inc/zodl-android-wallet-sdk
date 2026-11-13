@@ -388,7 +388,7 @@ class GiftCardRedeemerEngineTest {
 
                     val check = async { redeemer.check() }
                     advanceTimeBy(settle - 1.seconds)
-                    cardWallet.walletBalances.value = cardBalances(pending = GiftCardRedeemer.MINIMUM_FEE.value)
+                    cardWallet.walletBalances.value = cardBalances(pending = TEST_MINIMUM_FEE.value)
                     runCurrent()
                     assertFalse(check.isCompleted, "the settle must last ${settle.inWholeSeconds} seconds")
 
