@@ -146,7 +146,7 @@ published artifacts carry no configuration, so the next release is a major versi
 - `zodl-ohttp-client` 1.0.1 and `zodl-slipstream` 0.5.0, both from crates.io: the configuration is passed in
   at runtime, and
   requests are padded to fixed size buckets. The Slipstream engine takes the same configuration.
-- `zodl-ohttp-client` 2.0.0 (its CHANGELOG, section "2.0.0"), and `zodl-slipstream` 0.6.0 built on it. Every
+- `zodl-ohttp-client` 2.0.2 (its CHANGELOG, sections "2.0.0" to "2.0.2"), and `zodl-slipstream` 0.6.0 built on it. Every
   Zodl client now sends the OHTTP relay the same headers, so they no longer tell the relay which client sent a request: the encapsulated request carries
   `Content-Type`, `Accept`, `Accept-Encoding: identity`, `Accept-Language: en` and `User-Agent: zodl-ohttp/1`,
   and the key configuration fetch `Accept: application/json`, `Accept-Encoding: identity`, `Accept-Language: en`
@@ -157,7 +157,8 @@ published artifacts carry no configuration, so the next release is a major versi
   `IllegalArgumentException` for a relay on the gateway host, non-ASCII text (write a host in its `xn--` form),
   an encoded `/` or `\` (`%2F`, `%5C`), an empty path segment (`//`) or a `%` not followed by two hex digits;
   two spellings of one relay (`https://h/relay` and `https://h:443/relay/`) for mainnet and testnet are refused
-  as shared. The relay URL is used in its canonical form, which `OhttpCodec.relayUrlFor` returns: one trailing
+  as shared. A gateway host written as a numeric alias of an IPv4 address, and a relay whose host is an IPv6
+  literal embedding the gateway's IPv4 address, are refused too. The relay URL is used in its canonical form, which `OhttpCodec.relayUrlFor` returns: one trailing
   `/` removed, the host in lower case, no `:443`, dot segments resolved.
 - `OhttpCompletion.Refused.detail` is at most 120 characters of printable ASCII, anything else replaced by `?`
   (it was up to the 200-byte body window, as received).
