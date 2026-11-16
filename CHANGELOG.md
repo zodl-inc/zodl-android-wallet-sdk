@@ -146,8 +146,8 @@ published artifacts carry no configuration, so the next release is a major versi
 - `zodl-ohttp-client` 1.0.1 and `zodl-slipstream` 0.5.0, both from crates.io: the configuration is passed in
   at runtime, and
   requests are padded to fixed size buckets. The Slipstream engine takes the same configuration.
-- `zodl-ohttp-client` 2.0.0 (its CHANGELOG, section "2.0.0"). Every Zodl client now sends the OHTTP relay the
-  same headers, so they no longer tell the relay which client sent a request: the encapsulated request carries
+- `zodl-ohttp-client` 2.0.0 (its CHANGELOG, section "2.0.0"), and `zodl-slipstream` 0.6.0 built on it. Every
+  Zodl client now sends the OHTTP relay the same headers, so they no longer tell the relay which client sent a request: the encapsulated request carries
   `Content-Type`, `Accept`, `Accept-Encoding: identity`, `Accept-Language: en` and `User-Agent: zodl-ohttp/1`,
   and the key configuration fetch `Accept: application/json`, `Accept-Encoding: identity`, `Accept-Language: en`
   and the same `User-Agent` (the DNS-over-HTTPS lookups the same, with `Accept: application/dns-json`); both
