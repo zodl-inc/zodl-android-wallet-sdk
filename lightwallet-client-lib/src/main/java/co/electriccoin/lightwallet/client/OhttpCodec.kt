@@ -237,7 +237,10 @@ sealed interface OhttpCompletion {
      */
     data object RefetchKeyConfig : OhttpCompletion
 
-    /** The relay or the gateway refused the request; [detail] is a bounded prefix of the body. */
+    /**
+     * The relay or the gateway refused the request; [detail] is a bounded prefix of the body: at most 120
+     * characters of printable ASCII, anything else replaced by `?`.
+     */
     class Refused(
         val status: Int,
         val detail: String,
@@ -259,7 +262,8 @@ sealed interface OhttpCompletion {
  * @property cacheRefreshMarginSecs how many seconds before `notAfter` a key is no longer used
  * @property dropBeforeRefetch whether the cached key is discarded before the fetch that replaces it
  * @property traceOnKeyFetch whether the key fetch carries `X-Client-Trace-Id` too
- * @property bodyWindow how many bytes of a refusal body [OhttpCompletion.Refused] quotes, -1 for all
+ * @property bodyWindow how many bytes of a refusal body are read for [OhttpCompletion.Refused], -1 for all (its
+ *   detail quotes at most 120 characters of them)
  */
 @Suppress("LongParameterList")
 class OhttpProfileInfo(

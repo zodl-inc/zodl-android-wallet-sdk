@@ -45,11 +45,21 @@ class RustOhttpToolTest {
                 listOf(
                     "Content-Type" to "message/ohttp-chunked-req",
                     "Accept" to "message/ohttp-chunked-res",
-                    "Accept-Encoding" to "identity"
+                    "Accept-Encoding" to "identity",
+                    "Accept-Language" to "en",
+                    "User-Agent" to OhttpSender.FIXED_USER_AGENT
                 ),
                 profile.postHeaders
             )
-            assertEquals(listOf("Accept" to "application/json"), profile.keyFetchHeaders)
+            assertEquals(
+                listOf(
+                    "Accept" to "application/json",
+                    "Accept-Encoding" to "identity",
+                    "Accept-Language" to "en",
+                    "User-Agent" to OhttpSender.FIXED_USER_AGENT
+                ),
+                profile.keyFetchHeaders
+            )
             assertEquals(OhttpSender.MAX_SEALED_RESPONSE_BYTES.toLong(), profile.maxSealedResponseBytes)
             assertEquals(OhttpSender.MAX_KEY_CONFIG_BYTES.toLong(), profile.maxKeyConfigBytes)
             assertEquals(0L, profile.cacheRefreshMarginSecs)

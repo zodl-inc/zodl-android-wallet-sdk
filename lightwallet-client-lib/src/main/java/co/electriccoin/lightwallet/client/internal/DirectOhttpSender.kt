@@ -327,11 +327,12 @@ private fun postRequest(
  * The caller's headers, then the sender's fixed values for the two the HTTP layer would otherwise fill
  * in itself when absent: `Accept-Encoding: identity` (OkHttp's `BridgeInterceptor` would send `gzip` and
  * decode transparently, hiding the body's length from the read caps and leaving the relay a choice) and
- * [OhttpSender.FIXED_USER_AGENT] (OkHttp's names its own version). The ZIP's outer request carries
- * exactly `Content-Type`, `Accept` and `Accept-Encoding: identity`, and "a fixed `User-Agent` that is the
- * same for every installation of the application, or none"; the transport passes all four, so these
- * defaults only matter for other callers of the public sender. OkHttp's own `Host`, `Content-Length` and
- * `Connection: Keep-Alive` carry nothing identifying.
+ * [OhttpSender.FIXED_USER_AGENT] (OkHttp's names its own version). The transport passes the native core's
+ * header lists ([co.electriccoin.lightwallet.client.OhttpProfileInfo]), the same for every client:
+ * `Content-Type`, `Accept`, `Accept-Encoding: identity`, `Accept-Language: en` and the fixed `User-Agent` on
+ * the post, the same without `Content-Type` on a fetch; so these defaults only matter for other callers of
+ * the public sender. OkHttp's own `Host`, `Content-Length` and `Connection: Keep-Alive` carry nothing
+ * identifying.
  */
 private fun Request.Builder.withHeaders(headers: List<Pair<String, String>>): Request.Builder =
     apply {

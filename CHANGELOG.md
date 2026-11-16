@@ -16,7 +16,7 @@ published artifacts carry no configuration, so the next release is a major versi
   `co.electriccoin.lightwallet.client.model`) or null for OHTTP off. The configuration is set once per process
   and the call is thread-safe: the first successful call wins (null too), an equal one later changes nothing,
   a different one throws `IllegalStateException`. Values are trimmed and the host names lower-cased, then checked
-  by `zodl-ohttp-client` 1.0; a refused value throws `IllegalArgumentException` naming the network, the field
+  by `zodl-ohttp-client` 2.0; a refused value throws `IllegalArgumentException` naming the network, the field
   and the rule, never the value, and nothing is installed. `toString` of the configuration shows only which
   values are set. `Ohttp.configuration` and `Ohttp.isOn(isTestnet)` read it back.
 - `Throwable.proposalTooLargeReason()`, in `cash.z.ecc.android.sdk.exception`, returns the
@@ -146,6 +146,21 @@ published artifacts carry no configuration, so the next release is a major versi
 - `zodl-ohttp-client` 1.0.1 and `zodl-slipstream` 0.5.0, both from crates.io: the configuration is passed in
   at runtime, and
   requests are padded to fixed size buckets. The Slipstream engine takes the same configuration.
+- `zodl-ohttp-client` 2.0.0 (its CHANGELOG, section "2.0.0"). Every Zodl client now sends the OHTTP relay the
+  same headers, so they no longer tell the relay which client sent a request: the encapsulated request carries
+  `Content-Type`, `Accept`, `Accept-Encoding: identity`, `Accept-Language: en` and `User-Agent: zodl-ohttp/1`,
+  and the key configuration fetch `Accept: application/json`, `Accept-Encoding: identity`, `Accept-Language: en`
+  and the same `User-Agent` (the DNS-over-HTTPS lookups the same, with `Accept: application/dns-json`); both
+  gain `Accept-Language: en`. The transport sends the native core's header lists (`OhttpProfileInfo`) as they
+  are instead of adding headers of its own.
+- `Ohttp.configure` checks relay URLs by `zodl-ohttp-client` 2.0's stricter rules and throws
+  `IllegalArgumentException` for a relay on the gateway host, non-ASCII text (write a host in its `xn--` form),
+  an encoded `/` or `\` (`%2F`, `%5C`), an empty path segment (`//`) or a `%` not followed by two hex digits;
+  two spellings of one relay (`https://h/relay` and `https://h:443/relay/`) for mainnet and testnet are refused
+  as shared. The relay URL is used in its canonical form, which `OhttpCodec.relayUrlFor` returns: one trailing
+  `/` removed, the host in lower case, no `:443`, dot segments resolved.
+- `OhttpCompletion.Refused.detail` is at most 120 characters of printable ASCII, anything else replaced by `?`
+  (it was up to the 200-byte body window, as received).
 - Without a configuration (`Ohttp.configure` never called, or a network passed as null), OHTTP is off for that
   network: `LightWalletClient.ohttpGatewayHost(isTestnet)` returns null, no host is a gateway
   (`LightWalletClient.isOhttpGateway` is false, so an endpoint on the gateway host is a plain lightwalletd
@@ -233,6 +248,8 @@ published artifacts carry no configuration, so the next release is a major versi
   connection; do not offer one then.
 - Replace `OhttpCodec.usesIndependentRelay` with your own check of the relay you configured.
 - Stop passing `ZODL_OHTTP_*` to SDK builds; they have no effect.
+- Check the relay URLs you pass to `Ohttp.configure` against the `zodl-ohttp-client` 2.0 rules above; one
+  that ends in `/relay/` keeps working.
 - Code that catches `ProposalFromParametersException`, `ProposalFromUriException` or
   `ProposalShieldingException` around `proposeTransfer`, `proposeSendMax`,
   `proposeFulfillingPaymentUri` or `proposeShielding` no longer sees those types for the failures

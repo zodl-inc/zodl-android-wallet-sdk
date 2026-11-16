@@ -263,8 +263,16 @@ internal class FakeOhttpCodec(
                         "Content-Type" to "message/ohttp-chunked-req",
                         "Accept" to "message/ohttp-chunked-res",
                         "Accept-Encoding" to "identity",
+                        "Accept-Language" to "en",
+                        "User-Agent" to "zodl-ohttp/1",
                     ),
-                keyFetchHeaders = listOf("Accept" to "application/json"),
+                keyFetchHeaders =
+                    listOf(
+                        "Accept" to "application/json",
+                        "Accept-Encoding" to "identity",
+                        "Accept-Language" to "en",
+                        "User-Agent" to "zodl-ohttp/1",
+                    ),
                 maxSealedResponseBytes = 268_500_992,
                 maxKeyConfigBytes = 65_536,
                 cacheRefreshMarginSecs = 0,

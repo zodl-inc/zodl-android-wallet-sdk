@@ -482,7 +482,7 @@ fn profile_info(profile: &ClientProfile) -> Result<ProfileInfo, Failure> {
         |limit: Option<usize>| limit.map_or(-1, |n| jlong::try_from(n).unwrap_or(jlong::MAX));
     Ok(ProfileInfo {
         post_headers: fields(profile.headers.relay_post(None))?,
-        key_fetch_headers: fields(profile.headers.key_fetch(None))?,
+        key_fetch_headers: fields(profile.headers.key_fetch_signed(None))?,
         max_sealed_response: limit(profile.limits.max_sealed_response_bytes),
         max_key_config: limit(profile.limits.max_key_config_bytes),
         cache_refresh_margin_secs: jlong::try_from(profile.cache.refresh_margin_secs)
@@ -794,9 +794,10 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustOhttpTool_signedC
     unwrap_exc_or(&mut env, res, ptr::null_mut())
 }
 
-/// Returns the relay URL for a given gateway host, or null if the host is not the gateway of a
-/// network the installed configuration turns on (OHTTP unavailable for it). There are no
-/// built-in values: the app installs them (`ohttp_config.rs`).
+/// Returns the relay URL for a given gateway host, in its canonical form
+/// (`OhttpConfig::relay_url`), or null if the host is not the gateway of a network the installed
+/// configuration turns on (OHTTP unavailable for it). There are no built-in values: the app
+/// installs them (`ohttp_config.rs`).
 #[unsafe(no_mangle)]
 pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustOhttpTool_nativeRelayUrlFor<
     'local,
@@ -1262,11 +1263,18 @@ mod tests {
                 ),
                 (b"Accept".to_vec(), b"message/ohttp-chunked-res".to_vec()),
                 (b"Accept-Encoding".to_vec(), b"identity".to_vec()),
+                (b"Accept-Language".to_vec(), b"en".to_vec()),
+                (b"User-Agent".to_vec(), b"zodl-ohttp/1".to_vec()),
             ]
         );
         assert_eq!(
             unpack_fields(&info.key_fetch_headers).unwrap(),
-            vec![(b"Accept".to_vec(), b"application/json".to_vec())]
+            vec![
+                (b"Accept".to_vec(), b"application/json".to_vec()),
+                (b"Accept-Encoding".to_vec(), b"identity".to_vec()),
+                (b"Accept-Language".to_vec(), b"en".to_vec()),
+                (b"User-Agent".to_vec(), b"zodl-ohttp/1".to_vec()),
+            ]
         );
         assert_eq!(info.max_sealed_response, 268_435_456 + 1024 * 1024);
         assert_eq!(info.max_key_config, 65_536);
@@ -1544,7 +1552,11 @@ mod tests {
         .unwrap();
         assert_eq!(outcome.kind, OUTCOME_REFUSED);
         assert_eq!(outcome.status, 503);
-        assert_eq!(outcome.detail.as_deref().map(str::len), Some(200));
+        // The body window is 200 bytes; the core quotes at most `MAX_REFUSED_DETAIL_CHARS` of it.
+        assert_eq!(
+            outcome.detail.as_deref().map(str::len),
+            Some(zodl_ohttp_client::MAX_REFUSED_DETAIL_CHARS)
+        );
     }
 
     #[test]

@@ -121,10 +121,11 @@ serde_json = "1"
 # features the networked `Client` (reqwest, tokio) is not compiled: the Kotlin transport does
 # the I/O. The JNI surface is `src/main/rust/ohttp.rs`. From crates.io (1.0): the crate carries
 # no endpoint or key, the app passes the configuration of each network in at runtime
-# (`src/main/rust/ohttp_config.rs`), and a network without one has OHTTP off. zodl-slipstream
-# resolves the same crate (one copy): the engine takes the `OhttpNetworks` this crate builds,
-# and both share one relay backoff table.
-zodl-ohttp-client = { version = "1.0.1", default-features = false }
+# (`src/main/rust/ohttp_config.rs`), and a network without one has OHTTP off. 2.0 gives every
+# preset the same relay headers; the Kotlin transport sends the preset's lists as they are
+# (`profileInfo`). zodl-slipstream must resolve the same crate (one copy): the engine takes the
+# `OhttpNetworks` this crate builds, and both share one relay backoff table.
+zodl-ohttp-client = { version = "2.0.0", default-features = false }
 tonic = "0.14"
 
 # Logging

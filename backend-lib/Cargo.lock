@@ -8626,7 +8626,7 @@ dependencies = [
  "zcash_voting",
  "zeroize",
  "zip32",
- "zodl-ohttp-client",
+ "zodl-ohttp-client 2.0.0",
  "zodl-slipstream",
 ]
 
@@ -9164,6 +9164,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "zodl-ohttp-client"
+version = "2.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4f31d36670f5bff505bb2d71e133557792ef7d12c36470616e477417e0cc46fe"
+dependencies = [
+ "aes-gcm",
+ "base64",
+ "ed25519-dalek",
+ "hex",
+ "hkdf",
+ "hpke",
+ "rand_core 0.9.5",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.20",
+ "url",
+ "zeroize",
+]
+
+[[package]]
 name = "zodl-slipstream"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9216,7 +9237,7 @@ dependencies = [
  "zcash_script",
  "zcash_transparent",
  "zip32",
- "zodl-ohttp-client",
+ "zodl-ohttp-client 1.0.1",
 ]
 
 [[package]]
