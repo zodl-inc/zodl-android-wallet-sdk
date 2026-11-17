@@ -6,8 +6,10 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [8.1.0] - 2026-11-16
+
 The OHTTP configuration moves from the SDK build to the app at runtime. This changes the public API and the
-published artifacts carry no configuration, so the next release is a major version (9.0.0).
+published artifacts carry no configuration: the app installs it with `Ohttp.configure` at startup (see Added).
 
 ### Added
 - `cash.z.ecc.android.sdk.Ohttp.configure(OhttpConfiguration?)`: the app installs the OHTTP configuration of
@@ -144,7 +146,7 @@ published artifacts carry no configuration, so the next release is a major versi
   resolver lookups) and the `user-agent` of the inner (encrypted) gRPC request are both `zodl-ohttp/1`, the same
   value for every Zodl client (they were `ZODL-OHTTP/1.0` and `zodl-ohttp-grpc/1.0`), so neither the relay nor the
   gateway can group users by platform or library version. No other inner header changed.
-- `zodl-ohttp-client` 1.0.1 and `zodl-slipstream` 0.5.0, both from crates.io: the configuration is passed in
+- `zodl-ohttp-client` 1.0.1 and `zodl-slipstream` 0.6.0, both from crates.io: the configuration is passed in
   at runtime, and
   requests are padded to fixed size buckets. The Slipstream engine takes the same configuration.
 - Without a configuration (`Ohttp.configure` never called, or a network passed as null), OHTTP is off for that
@@ -249,6 +251,8 @@ published artifacts carry no configuration, so the next release is a major versi
 
 ### Fixed
 - Debug-level Rust logs of the OHTTP transport (`zodl_slipstream::ohttp`), which name the relay host, are capped at info, so they never reach logcat.
+- Tor connections (`TorClient`, and Slipstream sync with Tor enabled) no longer fail while the Tor network's consensus omits its `bandwidth-weights` line, as it has intermittently since 2026-11-15. With Arti 0.43 every guard relay then weighed zero, so no guard was found, no circuit was built, and Tor startup timed out. The Rust core now uses Arti 0.44, which picks guards uniformly at random while the weights are missing, so Tor can be slower than usual until the consensus carries them again. `zcash_client_backend` and `zodl-slipstream` 0.6.0 are temporarily built from patch branches on their release tags through `[patch.crates-io]`, to be removed once releases ship Arti 0.44 or later. No caller changes are required.
+- Coinholder voting with Tor off on predefined servers no longer refuses to open a round session whose vote servers include `svote.zcashlabs.com`, `207-180-214-226.sslip.io`, `vote.atlasstaking.com`, `zvote.polkachu.com`, `zvote.cros-nest.net` or `vote.infra.cypherpunk.com`. They were missing from the OHTTP host list, so opening the session failed before anything was sent ("host ... not supported by OHTTP gateway"). They now go through OHTTP like the other predefined servers, and the OHTTP gateway forwards them. No caller changes are required.
 
 ## [8.0.0] - 2026-11-07
 
