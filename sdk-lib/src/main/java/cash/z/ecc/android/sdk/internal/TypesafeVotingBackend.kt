@@ -63,6 +63,15 @@ internal interface TypesafeVotingBackend {
 
     suspend fun extractNcRoot(treeStateBytes: ByteArray): ByteArray
 
+    suspend fun deriveRoundId(
+        createdAtHeight: Long,
+        snapshotBlockhash: ByteArray,
+        proposalsHash: ByteArray,
+        voteEndTime: Long,
+        nullifierImtRoot: ByteArray,
+        ncRoot: ByteArray
+    ): ByteArray
+
     /**
      * Extracts the 32-byte ZIP-244 shielded sighash from finalized PCZT bytes. Stateless — no
      * [TypesafeVotingDb] or round session involved. See `VotingRustBackend.extractPcztSighash`.

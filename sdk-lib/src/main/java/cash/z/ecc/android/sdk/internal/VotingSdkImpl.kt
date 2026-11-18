@@ -122,6 +122,23 @@ internal class VotingSdkImpl(
 
     override suspend fun extractNcRoot(treeStateBytes: ByteArray): ByteArray = backend.extractNcRoot(treeStateBytes)
 
+    override suspend fun deriveRoundId(
+        createdAtHeight: Long,
+        snapshotBlockhash: ByteArray,
+        proposalsHash: ByteArray,
+        voteEndTime: Long,
+        nullifierImtRoot: ByteArray,
+        ncRoot: ByteArray
+    ): ByteArray =
+        backend.deriveRoundId(
+            createdAtHeight,
+            snapshotBlockhash,
+            proposalsHash,
+            voteEndTime,
+            nullifierImtRoot,
+            ncRoot
+        )
+
     override suspend fun extractPcztSighash(pcztBytes: ByteArray): ByteArray = backend.extractPcztSighash(pcztBytes)
 
     override suspend fun extractSpendAuthSig(signedPcztBytes: ByteArray, actionIndex: Int): ByteArray =

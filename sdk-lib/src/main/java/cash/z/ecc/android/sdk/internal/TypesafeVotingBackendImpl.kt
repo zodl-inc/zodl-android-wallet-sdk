@@ -87,6 +87,23 @@ internal class TypesafeVotingBackendImpl(
     override suspend fun extractNcRoot(treeStateBytes: ByteArray): ByteArray =
         rustBackend().extractNcRoot(treeStateBytes)
 
+    override suspend fun deriveRoundId(
+        createdAtHeight: Long,
+        snapshotBlockhash: ByteArray,
+        proposalsHash: ByteArray,
+        voteEndTime: Long,
+        nullifierImtRoot: ByteArray,
+        ncRoot: ByteArray
+    ): ByteArray =
+        rustBackend().deriveRoundId(
+            createdAtHeight,
+            snapshotBlockhash,
+            proposalsHash,
+            voteEndTime,
+            nullifierImtRoot,
+            ncRoot
+        )
+
     override suspend fun extractPcztSighash(pcztBytes: ByteArray): ByteArray =
         rustBackend().extractPcztSighash(pcztBytes)
 
@@ -142,6 +159,15 @@ internal interface VotingBackendBridge {
     ): ByteArray
 
     suspend fun extractNcRoot(treeStateBytes: ByteArray): ByteArray
+
+    suspend fun deriveRoundId(
+        createdAtHeight: Long,
+        snapshotBlockhash: ByteArray,
+        proposalsHash: ByteArray,
+        voteEndTime: Long,
+        nullifierImtRoot: ByteArray,
+        ncRoot: ByteArray
+    ): ByteArray
 
     suspend fun extractPcztSighash(pcztBytes: ByteArray): ByteArray
 
@@ -206,6 +232,23 @@ private class RustVotingBackendBridge(
 
     override suspend fun extractNcRoot(treeStateBytes: ByteArray): ByteArray =
         rustBackend.extractNcRoot(treeStateBytes)
+
+    override suspend fun deriveRoundId(
+        createdAtHeight: Long,
+        snapshotBlockhash: ByteArray,
+        proposalsHash: ByteArray,
+        voteEndTime: Long,
+        nullifierImtRoot: ByteArray,
+        ncRoot: ByteArray
+    ): ByteArray =
+        rustBackend.deriveRoundId(
+            createdAtHeight,
+            snapshotBlockhash,
+            proposalsHash,
+            voteEndTime,
+            nullifierImtRoot,
+            ncRoot
+        )
 
     override suspend fun extractPcztSighash(pcztBytes: ByteArray): ByteArray =
         rustBackend.extractPcztSighash(pcztBytes)
