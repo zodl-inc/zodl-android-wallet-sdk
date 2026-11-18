@@ -718,6 +718,20 @@ class SlipstreamSynchronizerLifecycleTest {
         }
     }
 
+    /** MOB-2338: the public flag is the engine's own flow, so it updates on the engine's snapshot tick. */
+    @Test
+    fun is_chain_tip_fresh_is_the_engine_flow() {
+        val engine = mock(SlipstreamEngine::class.java)
+        val key = newKey()
+        val synchronizer = buildSynchronizer(engine = engine, key = key)
+        try {
+            assertSame(engine.isChainTipFresh, synchronizer.isChainTipFresh)
+            assertFalse(synchronizer.isChainTipFresh.value)
+        } finally {
+            InstanceGuard.release(key)
+        }
+    }
+
     @Test
     fun sync_burst_returns_synced_to_tip_on_a_fresh_done_snapshot() {
         val engine = mock(SlipstreamEngine::class.java)
@@ -2546,6 +2560,7 @@ class SlipstreamSynchronizerLifecycleTest {
         `when`(engine.progress).thenReturn(MutableStateFlow(PercentDecimal.ZERO_PERCENT))
         `when`(engine.areFundsSpendable).thenReturn(MutableStateFlow(false))
         `when`(engine.networkHeight).thenReturn(MutableStateFlow<BlockHeight?>(null))
+        `when`(engine.isChainTipFresh).thenReturn(MutableStateFlow(false))
         `when`(engine.fullyScannedHeight).thenReturn(MutableStateFlow<BlockHeight?>(null))
         `when`(engine.walletBalances)
             .thenReturn(walletBalancesOverride ?: MutableStateFlow<Map<AccountUuid, AccountBalance>?>(null))

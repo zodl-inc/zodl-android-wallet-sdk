@@ -6,6 +6,17 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `Synchronizer.isChainTipFresh: StateFlow<Boolean>` tells whether the chain tip in `networkHeight` is live.
+  It is `false` for a new synchronizer, also when `networkHeight` already holds the tip persisted by an earlier
+  run, and turns `true` once the synchronizer has obtained the chain tip from a server. Use it to show
+  "connecting" rather than "syncing" while it is `false`. With the Slipstream engine it mirrors the engine's tip
+  freshness on the same poll tick as `status` and `networkHeight`: `true` once the current engine run has fetched
+  the tip or completed a sync pass, held while the engine is stopped and across a restart within 1.6 target block
+  intervals of the stop (120 s at the 75 s block spacing), and `false` again after a restart that follows a longer
+  stop, until the new run fetches the tip. With the lightwalletd processor it turns `true` on the first fetch of
+  the latest block height and stays `true`.
+
 ## [8.1.0] - 2026-11-16
 
 The OHTTP configuration moves from the SDK build to the app at runtime. This changes the public API and the
