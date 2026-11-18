@@ -6,6 +6,33 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `Zip317.minimumFee()` and `Zip317.graceActions()` (in `cash.z.ecc.android.sdk.model`), next to
+  `Zip317.marginalFee()` and read from librustzcash the same way: the ZIP 317 minimum fee (10,000
+  zatoshi, the marginal fee times the grace actions; no transaction pays less) as a `Zatoshi`, and
+  the grace actions (2, the logical actions the minimum fee covers) as an `Int`. Both are
+  `suspend` functions, safe to call from any dispatcher including the main one, and cached after
+  the first call. Use them instead of restating the values in the app.
+
+### Fixed
+- `TransactionSizeBound.forProvingMemory(availableBytes)` with a figure near `Long.MIN_VALUE`
+  returned the 75-action cap instead of the 16-action floor. Any figure at or below the 550 MiB
+  baseline, negative ones included, now gets `MIN_PROVING_ACTIONS`; the bound for every
+  non-negative figure is unchanged. The SDK applies no safety margin of its own: an app that wants
+  headroom for itself and the OS while proving takes it off the figure before passing it.
+- `Proposal.fromUnsafe` / `Proposal.fromByteArray` reject a corrupt proposal (one for which
+  `totalPaymentAmount()` would be negative) with an `IllegalArgumentException` that carries a fixed
+  message, whichever accessor would have reached the bad value first; before, the message was the
+  generic `Zatoshi` range error. The `Synchronizer` propose operations still report it as their
+  usual proposal exception (`ProposalFromParametersException`, `ProposalFromUriException` or
+  `ProposalShieldingException`) with the `IllegalArgumentException` as its cause. No call site
+  changes.
+- `Proposal.totalPaymentAmount()` is documented as what it computes: what the proposal's steps
+  spend from the wallet's own notes, minus the fee and minus the change that comes back to the
+  wallet (ZIP 320 ephemeral outputs, which a later step spends, are not change). For the proposals
+  the SDK creates this is what the proposal pays to its recipients, and zero for a shielding
+  proposal. The value returned does not change.
+
 ## [8.1.0] - 2026-11-16
 
 The OHTTP configuration moves from the SDK build to the app at runtime. This changes the public API and the
@@ -27,25 +54,18 @@ published artifacts carry no configuration: the app installs it with `Ohttp.conf
   `Synchronizer.createProposedTransactions` and `Synchronizer.createPcztFromProposal` still fail
   for such a transaction with exactly the exception, message and cause they always have; use this
   to tell the case apart. No existing call site changes.
-- `Proposal.totalPaymentAmount()`, as a `Zatoshi`: what the proposal's steps spend from the
-  wallet's own notes, minus the fee and minus the change that comes back to the wallet (ZIP 320
-  ephemeral outputs, which a later step spends, are not change). For the proposals the SDK
-  creates this is what the proposal pays to its recipients, and zero for a shielding proposal. A
-  proposal for which it would be negative is corrupt: `Proposal.fromUnsafe` /
-  `Proposal.fromByteArray` reject it with `IllegalArgumentException` (fixed message), and the
-  `Synchronizer` propose operations report that as their usual proposal exception
-  (`ProposalFromParametersException`, `ProposalFromUriException` or `ProposalShieldingException`)
-  with the `IllegalArgumentException` as its cause. The amount is never clamped to zero.
+- `Proposal.totalPaymentAmount()`: the sum of the proposal's payments to recipients, excluding
+  fee and change, as a `Zatoshi`. A proposal whose payments would be negative is corrupt and is
+  rejected with `IllegalArgumentException` by `Proposal.fromUnsafe` / `Proposal.fromByteArray`;
+  the amount is never clamped to zero.
 - `Zatoshi.toZecExact(): BigDecimal` (in `cash.z.ecc.android.sdk.ext`), the exact ZEC value of a
   `Zatoshi`: scale 8, no rounding, so `Zatoshi(123_456_789).toZecExact()` is `1.23456789`. Use it
   for arithmetic and comparisons on ZEC amounts. `convertZatoshiToZec` is a display helper that by
   default rounds to 6 fraction digits (`HALF_EVEN`), so it can return more than the zatoshi value
   it came from (`1.23456789` becomes `1.234568`).
-- `Zip317` (in `cash.z.ecc.android.sdk.model`), the ZIP 317 fee constants read from librustzcash
-  through the Rust backend so that apps do not restate them: `marginalFee()` (5,000 zatoshi, the
-  fee per logical action) and `minimumFee()` (10,000 zatoshi, the marginal fee times the grace
-  actions: no transaction pays less) as `Zatoshi`, and `graceActions()` (2) as an `Int`. Each is
-  a `suspend` function, safe to call from any dispatcher, including the main one: the first call
+- `Zip317.marginalFee()`, a `suspend` function returning the ZIP 317 marginal fee (5,000
+  zatoshi) as a `Zatoshi`, read from librustzcash through the Rust backend so that apps do not
+  restate it. It is safe to call from any dispatcher, including the main one: the first call
   loads the native library if nothing has yet without blocking the caller, and the value is
   cached for later calls.
 - `TransactionSizeBound` (in `cash.z.ecc.android.sdk.model`): limits each transaction of a
@@ -57,10 +77,7 @@ published artifacts carry no configuration: the app installs it with `Ohttp.conf
   relay's, the device's and a signer's. `TransactionSizeBound.forProvingMemory(availableBytes)`
   caps shielded actions so that proving fits in that memory (about 550 MiB plus 20 MiB per
   action, at most 75 and at least `MIN_PROVING_ACTIONS`, 16, actions); which memory figure to pass
-  is the app's decision, and an app that needs a lower cap intersects one. The SDK applies no
-  safety margin: an app that wants headroom for itself and the OS while proving takes it off the
-  figure before passing it. A figure at or below the 550 MiB baseline, negative ones included,
-  gets the 16-action floor. The counts are computed
+  is the app's decision, and an app that needs a lower cap intersects one. The counts are computed
   by the Rust backend and match the transaction that is built; the byte limit holds each
   transaction of a multi-transaction proposal (such as a send to a TEX address) on its own. A
   later release of the backend counts shielded actions conservatively instead (each spend and
