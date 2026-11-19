@@ -65,36 +65,9 @@ fn ohttp_target_host(url: &str) -> Result<String, RouteError> {
     Ok(authority.host().to_string())
 }
 
-/// Exact vote and PIR hosts in gateway BACKENDS (mainnet).
-/// Gateway removed suffix routing and uses exact host matching only.
-/// MUST match the gateway's BACKENDS (infra repo, kubernetes/apps/ohttp-gateway/deployment.yaml).
-const OHTTP_VOTE_HOSTS: &[&str] = &[
-    // Vote servers
-    "vote.zodl.com",
-    "prod.vote-chain-primary.valargroup.org",
-    "voting.valargroup.dev",
-    "ru.zcash.space",
-    // Two validators of the production vote chain that are reached by their sslip.io names: the
-    // published dynamic voting config (`vote_servers`) lists them, the round driver sends to them.
-    "147-182-192-212.sslip.io",
-    "134-209-215-69.sslip.io",
-    "mnval01.zcash.legends.sh",
-    "zvote-1.stardust.rest",
-    "zvote.zodl.com",
-    "zvote.keplr.app",
-    "zvote.zfnd.org",
-    "v.ombie.cash",
-    "svote.zcashlabs.com",
-    "207-180-214-226.sslip.io",
-    "vote.atlasstaking.com",
-    "zvote.polkachu.com",
-    "zvote.cros-nest.net",
-    "vote.infra.cypherpunk.com",
-    // PIR endpoints (delegation) — fail closed through OHTTP when Tor OFF + predefined servers
-    "lb-pir-primary.valargroup.org",
-    "lb-pir-backup.valargroup.org",
-    "zpir-1.stardust.rest",
-];
+/// The vote and PIR hosts the gateway is taken to carry until its own list was fetched (compiled in
+/// `ohttp_hosts.rs`, the only place that does). Exact match only.
+use crate::ohttp_hosts::BOOTSTRAP_THIRD_PARTY_HOSTS as OHTTP_VOTE_HOSTS;
 
 /// 64 MiB response cap for voting requests (well below the SDK's 256 MiB sealed-response cap).
 const MAX_RESPONSE_BYTES: usize = 64 * 1024 * 1024;

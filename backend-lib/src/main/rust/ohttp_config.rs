@@ -9,6 +9,9 @@
 //! the Slipstream engine and its restore anchor (`slipstream/`), the relay health exports
 //! (`slipstream/health.rs`) and each voting session as it opens (`voting/`).
 //!
+//! The gateway host lists ([`installed_third_party_hosts`]) are kept with the configuration and are
+//! built when it is installed, from the compiled bootstrap list (`ohttp_hosts.rs`).
+//!
 //! The configuration is set once per process: the first successful install wins, an identical
 //! one later is accepted and changes nothing, a different one is refused. Until it is installed,
 //! and for a network passed as null, OHTTP is off: no host is that network's gateway, so its
@@ -26,23 +29,52 @@ use zodl_ohttp_client::{
     Network, OhttpConfig, OhttpConfigParams, OhttpNetworks, RelayWeightsStatus,
 };
 
+use crate::ohttp_hosts::HostLists;
 use crate::utils::{catch_unwind, exception::unwrap_exc_or, java_nullable_string_to_rust};
 
-/// The installed configuration, `None` until [`install`] succeeds. Never edited in place, so a
-/// reader that keeps the `Arc` keeps one complete configuration.
-static INSTALLED: RwLock<Option<Arc<OhttpNetworks>>> = RwLock::new(None);
+/// The installed configuration together with the gateway host lists that belong to it.
+#[derive(Clone)]
+struct Installed {
+    networks: Arc<OhttpNetworks>,
+    hosts: Arc<HostLists>,
+}
 
-/// What [`installed_networks`] returns while nothing is installed: both networks off.
-static OFF: LazyLock<Arc<OhttpNetworks>> = LazyLock::new(|| Arc::new(OhttpNetworks::default()));
+impl Installed {
+    /// The pair for `networks`, whose host lists start from the compiled bootstrap list.
+    fn new(networks: OhttpNetworks) -> Self {
+        let networks = Arc::new(networks);
+        let hosts = Arc::new(HostLists::bootstrapped(Arc::clone(&networks)));
+        Self { networks, hosts }
+    }
+}
+
+/// The installed configuration and its host lists, `None` until [`install`] succeeds. Never edited
+/// in place, so a reader that keeps an `Arc` keeps one complete configuration.
+static INSTALLED: RwLock<Option<Installed>> = RwLock::new(None);
+
+/// What the readers return while nothing is installed: both networks off.
+static OFF: LazyLock<Installed> = LazyLock::new(|| Installed::new(OhttpNetworks::default()));
 
 /// The configuration installed now; both networks are off until one is installed. A caller that
 /// looks up more than one thing reads it once and keeps the `Arc`, so that its lookups agree.
 pub(crate) fn installed_networks() -> Arc<OhttpNetworks> {
+    read_installed().networks
+}
+
+/// The gateway host lists installed now, which belong to the configuration of
+/// [`installed_networks`] (`networks()` of the lists is that very `Arc`). Both networks are off
+/// until a configuration is installed. They are built when it is, so they start from the bootstrap
+/// list.
+pub(crate) fn installed_third_party_hosts() -> Arc<HostLists> {
+    read_installed().hosts
+}
+
+fn read_installed() -> Installed {
     INSTALLED
         .read()
         .unwrap_or_else(PoisonError::into_inner)
         .as_ref()
-        .map_or_else(|| Arc::clone(&OFF), Arc::clone)
+        .map_or_else(|| OFF.clone(), Installed::clone)
 }
 
 /// Why [`install`] refused a configuration. Neither message carries a configured value.
@@ -83,10 +115,10 @@ pub(crate) fn install(mainnet: NetworkValues, testnet: NetworkValues) -> Result<
     let mut installed = INSTALLED.write().unwrap_or_else(PoisonError::into_inner);
     match installed.as_ref() {
         None => {
-            *installed = Some(Arc::new(networks));
+            *installed = Some(Installed::new(networks));
             Ok(())
         }
-        Some(current) if **current == networks => Ok(()),
+        Some(current) if *current.networks == networks => Ok(()),
         Some(_) => Err(InstallError::AlreadyInstalled),
     }
 }
@@ -256,7 +288,7 @@ static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 #[cfg(test)]
 pub(crate) struct InstalledGuard {
     _lock: std::sync::MutexGuard<'static, ()>,
-    previous: Option<Arc<OhttpNetworks>>,
+    previous: Option<Installed>,
 }
 
 #[cfg(test)]
@@ -270,7 +302,7 @@ impl Drop for InstalledGuard {
 impl InstalledGuard {
     /// Replaces the installed configuration for this test, bypassing set-once.
     pub(crate) fn set(&self, networks: Option<OhttpNetworks>) {
-        *INSTALLED.write().unwrap_or_else(PoisonError::into_inner) = networks.map(Arc::new);
+        *INSTALLED.write().unwrap_or_else(PoisonError::into_inner) = networks.map(Installed::new);
     }
 }
 
