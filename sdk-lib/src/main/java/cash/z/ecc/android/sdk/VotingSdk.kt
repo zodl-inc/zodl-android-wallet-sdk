@@ -135,6 +135,7 @@ interface VotingSdk {
      * Pass [snapshotBlockhash] as the vote chain reports it (display order), not in the internal
      * byte order of a lightwalletd block id; the other order derives a different id.
      */
+    @Suppress("LongParameterList")
     suspend fun deriveRoundId(
         createdAtHeight: Long,
         snapshotBlockhash: ByteArray,

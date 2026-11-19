@@ -63,6 +63,7 @@ internal interface TypesafeVotingBackend {
 
     suspend fun extractNcRoot(treeStateBytes: ByteArray): ByteArray
 
+    @Suppress("LongParameterList")
     suspend fun deriveRoundId(
         createdAtHeight: Long,
         snapshotBlockhash: ByteArray,

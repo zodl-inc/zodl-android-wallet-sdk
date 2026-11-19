@@ -87,6 +87,7 @@ internal class TypesafeVotingBackendImpl(
     override suspend fun extractNcRoot(treeStateBytes: ByteArray): ByteArray =
         rustBackend().extractNcRoot(treeStateBytes)
 
+    @Suppress("LongParameterList")
     override suspend fun deriveRoundId(
         createdAtHeight: Long,
         snapshotBlockhash: ByteArray,
@@ -160,6 +161,7 @@ internal interface VotingBackendBridge {
 
     suspend fun extractNcRoot(treeStateBytes: ByteArray): ByteArray
 
+    @Suppress("LongParameterList")
     suspend fun deriveRoundId(
         createdAtHeight: Long,
         snapshotBlockhash: ByteArray,
@@ -233,6 +235,7 @@ private class RustVotingBackendBridge(
     override suspend fun extractNcRoot(treeStateBytes: ByteArray): ByteArray =
         rustBackend.extractNcRoot(treeStateBytes)
 
+    @Suppress("LongParameterList")
     override suspend fun deriveRoundId(
         createdAtHeight: Long,
         snapshotBlockhash: ByteArray,
