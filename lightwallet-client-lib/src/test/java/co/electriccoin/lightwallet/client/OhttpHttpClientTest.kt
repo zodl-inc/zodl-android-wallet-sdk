@@ -6,7 +6,6 @@ import co.electriccoin.lightwallet.client.internal.OhttpDebugFlags
 import co.electriccoin.lightwallet.client.internal.OhttpEndpoints
 import co.electriccoin.lightwallet.client.internal.OhttpTransport
 import co.electriccoin.lightwallet.client.internal.RecordingSender
-import co.electriccoin.lightwallet.client.internal.isOhttpProxyAllowedHost
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -122,21 +121,30 @@ class OhttpHttpClientTest {
     }
 
     @Test
-    fun `isOhttpProxyAllowedHost matches exact hosts only`() {
-        assertTrue(isOhttpProxyAllowedHost("prod.vote-chain-primary.valargroup.org"))
-        assertTrue(isOhttpProxyAllowedHost("voting.valargroup.dev"))
-        assertTrue(isOhttpProxyAllowedHost("near.zodl.com"))
-        assertFalse(isOhttpProxyAllowedHost("valargroup.org"))
-        assertFalse(isOhttpProxyAllowedHost("valargroup.dev"))
-        assertFalse(isOhttpProxyAllowedHost("chaindefuser.com"))
-        assertFalse(isOhttpProxyAllowedHost("x.prod.vote-chain-primary.valargroup.org"))
-        assertFalse(isOhttpProxyAllowedHost("evil-voting.valargroup.dev"))
+    fun `canHandle matches the hosts the gateway carries exactly and case-insensitively`() {
+        val client = client()
+        assertTrue(client.canHandle("https://PROD.VOTE-CHAIN-PRIMARY.VALARGROUP.ORG/path"))
+        assertTrue(client.canHandle("https://Voting.ValarGroup.Dev/path"))
+        assertFalse(client.canHandle("https://valargroup.org/path"))
+        assertFalse(client.canHandle("https://valargroup.dev/path"))
+        assertFalse(client.canHandle("https://chaindefuser.com/path"))
+        assertFalse(client.canHandle("https://x.prod.vote-chain-primary.valargroup.org/path"))
+        assertFalse(client.canHandle("https://evil-voting.valargroup.dev/path"))
     }
 
     @Test
-    fun `isOhttpProxyAllowedHost is case-insensitive`() {
-        assertTrue(isOhttpProxyAllowedHost("PROD.VOTE-CHAIN-PRIMARY.VALARGROUP.ORG"))
-        assertTrue(isOhttpProxyAllowedHost("Voting.ValarGroup.Dev"))
+    fun `canHandle follows the list the gateway published, not a compiled copy`() {
+        val client = client()
+        assertTrue(client.canHandle("https://zvote.zfnd.org/path"))
+        codec.carriedHosts.clear()
+        codec.carriedHosts.add("new-vote.example.org")
+        assertFalse(client.canHandle("https://zvote.zfnd.org/path"))
+        assertTrue(client.canHandle("https://new-vote.example.org/path"))
+        // A fixed destination does not depend on the list.
+        assertTrue(client.canHandle("https://near.zodl.com/v0/tokens"))
+        assertTrue(
+            client.canHandle("https://raw.githubusercontent.com/valargroup/token-holder-voting-config/main/c.json"),
+        )
     }
 
     @Test
