@@ -8599,6 +8599,7 @@ dependencies = [
  "ff 0.14.0",
  "fs-mistrust",
  "futures-util",
+ "halo2_poseidon",
  "hex",
  "http",
  "http-body-util",
