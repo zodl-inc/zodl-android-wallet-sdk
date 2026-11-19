@@ -4,9 +4,11 @@ import cash.z.ecc.android.sdk.VotingDbSession
 import cash.z.ecc.android.sdk.VotingRoundSession
 import cash.z.ecc.android.sdk.VotingSdk
 import cash.z.ecc.android.sdk.VotingShareTrackingSession
+import cash.z.ecc.android.sdk.internal.Twig
 import cash.z.ecc.android.sdk.internal.model.voting.RoundDriveProgressListener
 import cash.z.ecc.android.sdk.model.AccountUuid
 import cash.z.ecc.android.sdk.model.BlockHeight
+import cash.z.ecc.android.sdk.model.ZcashNetwork
 import cash.z.ecc.android.sdk.model.voting.VotingBallotIntent
 import cash.z.ecc.android.sdk.model.voting.VotingBundleSetupResult
 import cash.z.ecc.android.sdk.model.voting.VotingDelegationInputs
@@ -28,6 +30,8 @@ import cash.z.ecc.android.sdk.model.voting.VotingShareTrackingReport
 import cash.z.ecc.android.sdk.model.voting.VotingSnapshotBundlePrecomputeReport
 import cash.z.ecc.android.sdk.model.voting.VotingTorLease
 import cash.z.ecc.android.sdk.model.voting.VotingWitness
+import cash.z.ecc.android.sdk.util.OhttpCodecFactory
+import co.electriccoin.lightwallet.client.OhttpHttpClient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -82,7 +86,10 @@ internal class VotingSdkImpl(
         }
 
     override suspend fun openDb(dbPath: String, walletId: String, networkId: Int): VotingDbSession =
-        VotingDbSessionImpl(backend.openVotingDb(dbPath, walletId, networkId))
+        VotingDbSessionImpl(
+            db = backend.openVotingDb(dbPath, walletId, networkId),
+            testnet = networkId != ZcashNetwork.ID_MAINNET
+        )
 
     override suspend fun computeShareNullifier(
         voteCommitment: ByteArray,
@@ -149,7 +156,9 @@ internal class VotingSdkImpl(
 
 @Suppress("TooManyFunctions", "LongParameterList")
 internal class VotingDbSessionImpl(
-    private val db: TypesafeVotingDb
+    private val db: TypesafeVotingDb,
+    /** The wallet's network uses the testnet gateway (testnet and regtest); its host list is the testnet list. */
+    private val testnet: Boolean = false
 ) : VotingDbSession {
     override suspend fun close() = db.close()
 
@@ -288,8 +297,12 @@ internal class VotingDbSessionImpl(
         voteTreeNodeUrls: List<String>,
         ceremonyStartSeconds: Long?,
         voteEndTimeSeconds: Long?
-    ): VotingRoundSession =
-        VotingRoundSessionImpl(
+    ): VotingRoundSession {
+        // A session on the OHTTP route (Tor off, predefined servers) keeps the servers the gateway's host list
+        // carries when it opens, and the open itself reaches no network: refresh the list first, so that it
+        // is a current one.
+        if (torLease == null && !isCustomServer) refreshHostListBeforeOpen()
+        return VotingRoundSessionImpl(
             session =
                 db.openRoundSession(
                     torRuntime = torLease.rawHandle(),
@@ -307,6 +320,27 @@ internal class VotingDbSessionImpl(
                 ),
             torLease = torLease
         )
+    }
+
+    /**
+     * Runs one refresh of the gateway's host list of the wallet's network over a direct OHTTP client (Tor is
+     * off here), when one is due. A failure keeps the list held, which then decides; it never blocks the open.
+     */
+    @Suppress("TooGenericExceptionCaught")
+    private suspend fun refreshHostListBeforeOpen() {
+        try {
+            val client = OhttpHttpClient.create(OhttpCodecFactory.create(), testnet = testnet)
+            try {
+                client.refreshThirdPartyHosts()
+            } finally {
+                client.dispose()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Twig.warn { "OHTTP host list refresh before opening a voting session failed: ${e.javaClass.simpleName}" }
+        }
+    }
 }
 
 /**

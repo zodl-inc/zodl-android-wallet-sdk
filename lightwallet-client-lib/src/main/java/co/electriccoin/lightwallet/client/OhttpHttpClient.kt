@@ -147,6 +147,22 @@ class OhttpHttpClient private constructor(
         return fixed || carried
     }
 
+    /**
+     * Runs one refresh of the gateway's third-party host list of this client's network when one is due, over
+     * this client's own transport (and so over Tor when its sender is Tor-backed), within [timeoutMs]. Nothing
+     * refreshes by itself: a caller that is about to open a voting session calls this first, so that the
+     * servers the session keeps are decided by a current list. A failure keeps the list held and never throws
+     * (a cancellation excepted). Null when no refresh was due, and when OHTTP is off for the network.
+     */
+    suspend fun refreshThirdPartyHosts(
+        timeoutMs: Int = OhttpThirdPartyHosts.SESSION_REFRESH_TIMEOUT_MS,
+    ): OhttpHostListRefreshOutcome? {
+        val transport = transport ?: return null
+        return OhttpThirdPartyHosts.refresh(codec, testnet) { refresh ->
+            withContext(Dispatchers.IO) { transport.roundTrip(refresh, timeoutMs) }
+        }
+    }
+
     /** Sends [request] through the gateway and returns the whole inner response, within 30 s. */
     suspend fun execute(request: Request): Response = execute(request, DEFAULT_TIMEOUT_MS)
 
