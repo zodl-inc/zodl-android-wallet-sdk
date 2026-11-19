@@ -210,8 +210,8 @@ ff = { version = "0.14" }
 
 # `deriveRoundIdNative` (voting/rounds.rs) recomputes a vote round id with the same Poseidon
 # (P128Pow5T3, ConstantLength<8>) the vote chain uses. Already in the graph via zcash_voting and
-# halo2_gadgets; pinned to the resolved version so it stays the same crate instance.
-halo2_poseidon = { version = "=0.2.0" }
+# halo2_gadgets.
+halo2_poseidon = "0.2"
 
 # Slipstream sync engine. Its JNI binding is folded into this crate as the `slipstream` module
 # (src/main/rust/slipstream/), gated by the off-by-default `slipstream` feature above, so the

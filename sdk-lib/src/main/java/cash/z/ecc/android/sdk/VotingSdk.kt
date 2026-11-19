@@ -131,6 +131,9 @@ interface VotingSdk {
      *
      * Stateless. All byte arguments are 32 bytes; the two roots must be canonical Pallas field
      * elements. Returns the 32-byte round id. Throws on malformed input.
+     *
+     * Pass [snapshotBlockhash] as the vote chain reports it (display order), not in the internal
+     * byte order of a lightwalletd block id; the other order derives a different id.
      */
     suspend fun deriveRoundId(
         createdAtHeight: Long,
