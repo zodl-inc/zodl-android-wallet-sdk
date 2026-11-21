@@ -342,6 +342,7 @@ class OhttpTransportRelayListTest {
     }
 
     @Test
+    @Suppress("ThrowsCount")
     fun `when every relay fails the key fetch falls back to DNS, and its failure throws the stable relay's error`() {
         val withDns = FakeOhttpCodec(resolvers = arrayOf("https://doh-a.test/dns-query"))
         withDns.relayList = listOf(relayA, relayB)

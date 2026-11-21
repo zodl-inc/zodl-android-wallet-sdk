@@ -137,8 +137,13 @@ interface OhttpCodec {
 }
 
 // The outer statuses of [OhttpCodec.relayStatusFailsOver], as `relay_status_fails_over` of the native core.
+@Suppress("MagicNumber")
 private val REDIRECT_STATUSES = 300..399
+
+@Suppress("MagicNumber")
 private val SERVER_ERROR_STATUSES = 500..599
+
+@Suppress("MagicNumber")
 private val RELAY_REFUSAL_STATUSES = setOf(401, 403, 404, 405, 407, 421, 429)
 
 /** The request of an [OhttpCodec.encapsulate]: what the gateway forwards to its backend. */
@@ -299,7 +304,7 @@ sealed interface OhttpCompletion {
 
     /**
      * A success status not labelled `message/ohttp-chunked-res`; [contentType] is a fixed media type
-     * (`text/html`, `text/*`, ...) or `<not a media type>`, never the relay's own text.
+     * such as `text/html` (a wildcard subtype for an uncommon one) or `<not a media type>`, never the relay's own text.
      */
     class WrongMediaType(
         val contentType: String,

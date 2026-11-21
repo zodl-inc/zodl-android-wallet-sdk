@@ -15,11 +15,11 @@ import co.electriccoin.lightwallet.client.OhttpException
 import co.electriccoin.lightwallet.client.OhttpInternalException
 import co.electriccoin.lightwallet.client.OhttpProfileInfo
 import co.electriccoin.lightwallet.client.OhttpRequestTooLargeException
-import co.electriccoin.lightwallet.client.OhttpResponseTooLargeException
 import co.electriccoin.lightwallet.client.OhttpResponseDecoder
 import co.electriccoin.lightwallet.client.OhttpResponseEvents
 import co.electriccoin.lightwallet.client.OhttpResponseHead
 import co.electriccoin.lightwallet.client.OhttpResponseOpener
+import co.electriccoin.lightwallet.client.OhttpResponseTooLargeException
 import co.electriccoin.lightwallet.client.OhttpSealedRequest
 import co.electriccoin.lightwallet.client.OhttpVerifiedKey
 import java.util.concurrent.atomic.AtomicLong

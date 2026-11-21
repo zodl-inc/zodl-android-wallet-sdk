@@ -703,6 +703,7 @@ internal class OhttpTransport(
         const val TRACE_HEADER = "X-Client-Trace-Id"
         private const val MILLIS_PER_SECOND = 1000L
         private const val HTTP_OK = 200
+
         // Every post is the first and only one of its request: none is sent again after an outer status.
         private const val FIRST_ATTEMPT = 0
 
