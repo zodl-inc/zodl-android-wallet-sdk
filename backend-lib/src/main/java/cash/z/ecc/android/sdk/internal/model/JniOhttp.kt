@@ -14,6 +14,16 @@ class JniOhttpKey(
 )
 
 /** A sealed request and the native handle of what opens its answer (0 when there is none). */
+/**
+ * A relay choice: the relay [url] and the raw bits of its `RelayProbe` ([probe], 0 for none), which the
+ * report of the request passes back unchanged.
+ */
+@Keep
+class JniRelayChoice(
+    val url: String,
+    val probe: Long,
+)
+
 @Keep
 class JniOhttpSealed(
     val body: ByteArray,

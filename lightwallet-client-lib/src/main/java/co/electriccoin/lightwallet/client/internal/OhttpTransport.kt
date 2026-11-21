@@ -7,6 +7,7 @@ import co.electriccoin.lightwallet.client.OhttpCodecResponse
 import co.electriccoin.lightwallet.client.OhttpCompletion
 import co.electriccoin.lightwallet.client.OhttpException
 import co.electriccoin.lightwallet.client.OhttpProfileInfo
+import co.electriccoin.lightwallet.client.OhttpRelayChoice
 import co.electriccoin.lightwallet.client.OhttpRequestTooLargeException
 import co.electriccoin.lightwallet.client.OhttpResponseDecoder
 import co.electriccoin.lightwallet.client.OhttpResponseEvents
@@ -398,7 +399,7 @@ internal class OhttpTransport(
     private suspend fun exchangeStreaming(
         key: ByteArray,
         sealed: OhttpSealedRequest,
-        relay: String,
+        relay: OhttpRelayChoice,
         timeoutMs: Int,
         sink: OhttpResponseSink,
         retryStale: Boolean,
@@ -415,7 +416,7 @@ internal class OhttpTransport(
             try {
                 val delivered =
                     sender.postStreaming(
-                        relay,
+                        relay.url,
                         sealed.body,
                         profile.postHeaders + trace,
                         timeoutMs,
@@ -448,7 +449,7 @@ internal class OhttpTransport(
      * relay's unless the sink ([guarded]) threw it or the caller was cancelled.
      */
     private suspend fun failedRead(
-        relay: String,
+        relay: OhttpRelayChoice,
         sentAt: Long,
         timeoutMs: Int,
         error: IOException,
@@ -521,8 +522,10 @@ internal class OhttpTransport(
      * throwing [NotSent]. Never after anything was sent, and never on a failure the sender did not mark.
      *
      * The move goes to the next relay in list order after the one that could not take the post (wrapping
-     * around) that is not paused. It skips paused relays only: it may land on a relay the selector holds
-     * out after a failure, since a hold is advice and nothing was sent yet.
+     * around) that is not paused and that the selector lets take it ([moveTarget]); it may land on a relay
+     * the selector holds out after a failure, since a hold is advice and nothing was sent yet. Every post
+     * carries the [OhttpRelayChoice.probe] of its own choice to its report, so that only the report of a
+     * relay's current probe ends that probe.
      *
      * Every post gets [request] sealed afresh to [key], and [post] spends or frees that opener. The relay is
      * chosen only once the request can be sent (the call's time is not up, the sealing worked): a choice may
@@ -534,17 +537,18 @@ internal class OhttpTransport(
         key: ByteArray,
         request: OhttpCodecRequest,
         deadline: CallDeadline,
-        post: suspend (relay: String, timeoutMs: Int, sealed: OhttpSealedRequest) -> T,
+        post: suspend (relay: OhttpRelayChoice, timeoutMs: Int, sealed: OhttpSealedRequest) -> T,
     ): T {
-        var chosen: String? = null
-        var moved = false
+        // Set once the request moves: the relay it could not go through, and why.
+        var movedFrom: Pair<String, Throwable>? = null
         while (true) {
             // The call's time is checked before sealing, and the post's own time read after it.
             deadline.remainingMs()
             val sealed = codec.encapsulate(key, request)
             val (timeoutMs, relay) =
                 try {
-                    deadline.remainingMs() to (chosen ?: chooseRelay())
+                    deadline.remainingMs() to
+                        (movedFrom?.let { (from, failure) -> moveTarget(from) ?: throw failure } ?: chooseRelay())
                 } catch (
                     @Suppress("TooGenericExceptionCaught") e: Throwable
                 ) {
@@ -553,19 +557,19 @@ internal class OhttpTransport(
                     throw e
                 }
             val failure =
-                pauseOf(relay)?.also { sealed.opener.close() } ?: try {
+                pauseOf(relay.url)?.also { sealed.opener.close() } ?: try {
                     return post(relay, timeoutMs, sealed)
                 } catch (e: NotSent) {
                     e.error
                 }
-            val next =
-                relays
-                    .takeIf { !moved && currentCoroutineContext().isActive && deadline.remainingMsOrNull() != null }
-                    ?.let { nextUnpausedAfter(relay) }
-                    ?: throw failure
+            val canMove =
+                movedFrom == null &&
+                    currentCoroutineContext().isActive &&
+                    deadline.remainingMsOrNull() != null &&
+                    moveCandidates(relay.url).isNotEmpty()
+            if (!canMove) throw failure
             logger("OHTTP request not sent through its relay; moving it to another relay of the list")
-            moved = true
-            chosen = next
+            movedFrom = relay.url to failure
         }
     }
 
@@ -576,24 +580,35 @@ internal class OhttpTransport(
      * can take the request now, the request fails here, nothing sent: with the pause of a relay if one is
      * paused, else as no relay available.
      */
-    private fun chooseRelay(): String {
-        if (!severalRelays) return relayUrl
+    private fun chooseRelay(): OhttpRelayChoice {
+        if (!severalRelays) return OhttpRelayChoice(relayUrl, OhttpRelayChoice.NO_PROBE)
         val paused = relays.filter(::isPaused).toSet()
-        val chosen = codec.chooseRelayFor(gatewayHost, paused)
+        val chosen = codec.chooseRelayWhere(gatewayHost, paused)
         if (chosen == null) {
             throw relays.firstNotNullOfOrNull(::pauseOf)
                 ?: OhttpException("No relay of the list can take the request now; nothing was sent")
         }
-        return chosen.takeIf { it in relays } ?: relayUrl
+        return chosen.takeIf { it.url in relays } ?: OhttpRelayChoice(relayUrl, OhttpRelayChoice.NO_PROBE)
     }
 
-    /** The first relay after [relay] in list order (wrapping around) that is not paused, or null. */
-    private fun nextUnpausedAfter(relay: String): String? {
-        val from = relays.indexOf(relay)
+    /** The relays after [failed] in list order (wrapping around) that are not paused: where a move may go. */
+    private fun moveCandidates(failed: String): List<String> {
+        val from = relays.indexOf(failed)
         return (1 until relays.size)
             .map { relays[(from + it) % relays.size] }
-            .firstOrNull { !isPaused(it) }
+            .filterNot(::isPaused)
     }
+
+    /**
+     * The relay a request that could not go through [failed] moves to: the first of [moveCandidates] the
+     * selector lets take it, each asked alone (every other relay ineligible), so that the move keeps the list
+     * order and still gets the [OhttpRelayChoice.probe] of its own choice. Null when none can take it now
+     * (its probe is out).
+     */
+    private fun moveTarget(failed: String): OhttpRelayChoice? =
+        moveCandidates(failed).firstNotNullOfOrNull { candidate ->
+            codec.chooseRelayWhere(gatewayHost, relays.toSet() - candidate)?.takeIf { it.url == candidate }
+        }
 
     /** The refusal of a post through [relay] while it is paused, or null. */
     private fun pauseOf(relay: String): Throwable? =
@@ -609,7 +624,7 @@ internal class OhttpTransport(
     private suspend fun exchange(
         key: ByteArray,
         sealed: OhttpSealedRequest,
-        relay: String,
+        relay: OhttpRelayChoice,
         timeoutMs: Int,
         phases: OhttpTiming.Phases? = null,
     ): OhttpCodecResponse {
@@ -620,7 +635,7 @@ internal class OhttpTransport(
             val answer =
                 try {
                     sender.post(
-                        relay,
+                        relay.url,
                         sealed.body,
                         profile.postHeaders + trace,
                         timeoutMs,
@@ -654,19 +669,19 @@ internal class OhttpTransport(
      * again.
      */
     private fun refused(
-        relay: String,
+        relay: OhttpRelayChoice,
         sentAt: Long,
         key: ByteArray,
         refused: OhttpException,
         completion: OhttpCompletion,
     ): Nothing {
         val status = checkNotNull(refused.httpStatus)
-        RelayBackoff.noteIfRateLimited(backoffKeyOf(relay), refused, codec)
+        RelayBackoff.noteIfRateLimited(backoffKeyOf(relay.url), refused, codec)
         if (severalRelays && codec.relayStatusFailsOver(status)) reportFailure(relay, sentAt)
         // A refusal about the request itself: the relay answered (its probe ends), and the request is not
         // sent again.
         if (severalRelays && codec.relayStatusAnswered(status)) {
-            codec.noteRelayAnswered(relay, System.nanoTime() - sentAt)
+            codec.noteRelayAnswered(relay.url, relay.probe)
         }
         if (completion == OhttpCompletion.RefetchKeyConfig) {
             dropKey(key)
@@ -692,7 +707,7 @@ internal class OhttpTransport(
     @Suppress("ThrowsCount")
     private fun interpret(
         completion: OhttpCompletion,
-        relay: String,
+        relay: OhttpRelayChoice,
         sentAt: Long,
     ): OhttpCodecResponse =
         when (completion) {
@@ -723,7 +738,7 @@ internal class OhttpTransport(
      * one, and returned as [throughRelay] takes it: wrapped in [NotSent] when nothing was sent.
      */
     private suspend fun failedPost(
-        relay: String,
+        relay: OhttpRelayChoice,
         sentAt: Long,
         timeoutMs: Int,
         error: IOException,
@@ -740,7 +755,7 @@ internal class OhttpTransport(
      * own short deadline).
      */
     private fun reportFailureOf(
-        relay: String,
+        relay: OhttpRelayChoice,
         sentAt: Long,
         timeoutMs: Int,
         error: IOException,
@@ -753,17 +768,17 @@ internal class OhttpTransport(
     }
 
     private fun reportFailure(
-        relay: String,
+        relay: OhttpRelayChoice,
         sentAt: Long,
     ) {
-        if (severalRelays) codec.noteRelayFailure(relay, System.nanoTime() - sentAt)
+        if (severalRelays) codec.noteRelayFailure(relay.url, System.nanoTime() - sentAt, relay.probe)
     }
 
     private fun reportSuccess(
-        relay: String,
+        relay: OhttpRelayChoice,
         sentAt: Long,
     ) {
-        if (severalRelays) codec.noteRelaySuccess(relay, System.nanoTime() - sentAt)
+        if (severalRelays) codec.noteRelaySuccess(relay.url, System.nanoTime() - sentAt, relay.probe)
     }
 
     /** The trace id header, if a trace prefix is set and [wanted]. */

@@ -52,34 +52,44 @@ interface OhttpCodec {
      * let through as the probe after its hold, so a choice the caller cannot use spends no probe. Null when
      * no eligible relay can take the request now (none is eligible, or every eligible one has its probe
      * out): the request then fails locally, nothing sent. An eligible relay paused by a `Retry-After` the
-     * native table holds may still be returned; check the pause before sending. The default draws with
-     * [chooseRelayFor] and gives null for an ineligible draw.
+     * native table holds may still be returned; check the pause before sending.
+     *
+     * The choice comes with its [OhttpRelayChoice.probe]: keep it with the request and pass it back with every
+     * report of that request ([noteRelayFailure], [noteRelaySuccess], [noteRelayAnswered]), so that only the
+     * report of a relay's current probe ends that probe. Call this only for a request that will be sent: a
+     * choice may make its request the relay's probe. The default draws with [chooseRelayFor], gives null for an
+     * ineligible draw and never a probe.
      */
-    fun chooseRelayFor(
+    fun chooseRelayWhere(
         gatewayHost: String,
         ineligible: Set<String>,
-    ): String? = chooseRelayFor(gatewayHost)?.takeIf { it !in ineligible }
+    ): OhttpRelayChoice? =
+        chooseRelayFor(gatewayHost)
+            ?.takeIf { it !in ineligible }
+            ?.let { OhttpRelayChoice(it, OhttpRelayChoice.NO_PROBE) }
 
     /**
      * Reports that the post through [relayUrl], sent [sentNanosAgo] ns ago (measured with
      * [System.nanoTime]), failed at the relay: no connection, a broken exchange, an outer status for
      * which [relayStatusFailsOver] holds, an answer that is no sealed response or does not open. The
-     * relay is then held out of [chooseRelayFor] for a while (only where its list has another relay).
-     * No-op by default.
+     * relay is then held out of the choice for a while (only where its list has another relay). [probe] is
+     * the [OhttpRelayChoice.probe] of the request's choice. No-op by default.
      */
     fun noteRelayFailure(
         relayUrl: String,
         sentNanosAgo: Long,
+        probe: ULong = OhttpRelayChoice.NO_PROBE,
     ) = Unit
 
     /**
-     * Reports that the post through [relayUrl], sent [sentNanosAgo] ns ago, got an outer status about the
-     * request itself ([relayStatusAnswered]): the relay answered, which ends its probe after a hold, neither
-     * a success nor a failure. The request is still refused and never sent again. No-op by default.
+     * Reports that the post through [relayUrl], with the [OhttpRelayChoice.probe] [probe] of its choice, got an
+     * outer status about the request itself ([relayStatusAnswered]): the relay answered, which ends its current
+     * probe after a hold, neither a success nor a failure. The request is still refused and never sent again.
+     * No-op by default.
      */
     fun noteRelayAnswered(
         relayUrl: String,
-        sentNanosAgo: Long,
+        probe: ULong,
     ) = Unit
 
     /**
@@ -88,10 +98,14 @@ interface OhttpCodec {
      */
     fun relayStatusAnswered(status: Int): Boolean = status in ANSWERED_STATUSES
 
-    /** Reports that the sealed answer to the post through [relayUrl], sent [sentNanosAgo] ns ago, completed. */
+    /**
+     * Reports that the sealed answer to the post through [relayUrl], sent [sentNanosAgo] ns ago with the
+     * [OhttpRelayChoice.probe] [probe] of its choice, completed.
+     */
     fun noteRelaySuccess(
         relayUrl: String,
         sentNanosAgo: Long,
+        probe: ULong = OhttpRelayChoice.NO_PROBE,
     ) = Unit
 
     /**
@@ -181,6 +195,21 @@ private val RELAY_REFUSAL_STATUSES = setOf(401, 403, 404, 405, 407, 421, 429)
 // core (authoritative; this copy serves other codecs and is pinned by a unit test).
 @Suppress("MagicNumber")
 private val ANSWERED_STATUSES = setOf(400, 409, 413, 415, 422, 426)
+
+/**
+ * A relay choice ([OhttpCodec.chooseRelayWhere]): the relay [url] to post one request to, and [probe], the raw
+ * bits of the native core's `RelayProbe` (opaque; [NO_PROBE] for a request that is no probe). Pass [probe]
+ * back unchanged with the request's report; never make up a value.
+ */
+class OhttpRelayChoice(
+    val url: String,
+    val probe: ULong,
+) {
+    companion object {
+        /** `RelayProbe::NONE`: the choice let no probe through. */
+        const val NO_PROBE: ULong = 0uL
+    }
+}
 
 /** The request of an [OhttpCodec.encapsulate]: what the gateway forwards to its backend. */
 class OhttpCodecRequest(

@@ -30,9 +30,11 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   itself (its Tor pauses included, which the native selector does not see), so a probe is never drawn and then
   dropped. When no relay of the list can take the request now, it fails locally and nothing is sent. An outer
   refusal about the request itself (`400`, `409`, `413`, `415`, `422`, `426`) is reported as answered, which ends
-  the relay's probe; the request is still not sent again.
-- `OhttpCodec.relaysFor`, `chooseRelayFor` (also with a set of ineligible relays), `noteRelayFailure`,
-  `noteRelaySuccess`, `noteRelayAnswered`, `relayStatusFailsOver` and `relayStatusAnswered`,
+  the relay's probe; the request is still not sent again. Every request carries the probe token of its own choice
+  (a move to another relay included) to its report, so that a late report never ends a newer probe.
+- `OhttpCodec.relaysFor`, `chooseRelayFor`, `chooseRelayWhere` (with a set of ineligible relays, returning an
+  `OhttpRelayChoice` of the relay and its probe token), `noteRelayFailure` and `noteRelaySuccess` (with the probe
+  token), `noteRelayAnswered`, `relayStatusFailsOver` and `relayStatusAnswered`,
   with defaults for a single relay, so an implementation of its own still compiles. `RustOhttpTool` implements
   them natively (`nativeRelaysFor`, `nativeChooseRelayFor`, `nativeChooseRelayForWhere`, `nativeRelayNoteFailure`,
   `nativeRelayNoteSuccess`, `nativeRelayNoteAnswered`, `nativeRelayStatusFailsOver`, `nativeRelayStatusAnswered`),

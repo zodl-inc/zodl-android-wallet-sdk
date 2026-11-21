@@ -6,6 +6,7 @@ import cash.z.ecc.android.sdk.internal.model.JniOhttpOutcome
 import cash.z.ecc.android.sdk.internal.model.JniOhttpProfile
 import cash.z.ecc.android.sdk.internal.model.JniOhttpSealed
 import cash.z.ecc.android.sdk.internal.model.JniOhttpStreamEvents
+import cash.z.ecc.android.sdk.internal.model.JniRelayChoice
 import co.electriccoin.lightwallet.client.KeyConfigVerificationFailedException
 import co.electriccoin.lightwallet.client.OhttpCodec
 import co.electriccoin.lightwallet.client.OhttpCodecRequest
@@ -14,6 +15,7 @@ import co.electriccoin.lightwallet.client.OhttpCompletion
 import co.electriccoin.lightwallet.client.OhttpException
 import co.electriccoin.lightwallet.client.OhttpInternalException
 import co.electriccoin.lightwallet.client.OhttpProfileInfo
+import co.electriccoin.lightwallet.client.OhttpRelayChoice
 import co.electriccoin.lightwallet.client.OhttpRequestTooLargeException
 import co.electriccoin.lightwallet.client.OhttpResponseDecoder
 import co.electriccoin.lightwallet.client.OhttpResponseEvents
@@ -121,27 +123,32 @@ class RustOhttpTool private constructor() : OhttpCodec {
 
     override fun chooseRelayFor(gatewayHost: String): String? = nativeChooseRelayFor(gatewayHost)
 
-    override fun chooseRelayFor(
+    override fun chooseRelayWhere(
         gatewayHost: String,
         ineligible: Set<String>,
-    ): String? = nativeChooseRelayForWhere(gatewayHost, ineligible.toTypedArray())
+    ): OhttpRelayChoice? =
+        nativeChooseRelayForWhere(gatewayHost, ineligible.toTypedArray())
+            // The same 64 bits, passed back unchanged with the report.
+            ?.let { OhttpRelayChoice(it.url, it.probe.toULong()) }
 
     override fun noteRelayAnswered(
         relayUrl: String,
-        sentNanosAgo: Long,
-    ) = nativeRelayNoteAnswered(relayUrl, sentNanosAgo)
+        probe: ULong,
+    ) = nativeRelayNoteAnswered(relayUrl, probe.toLong())
 
     override fun relayStatusAnswered(status: Int): Boolean = nativeRelayStatusAnswered(status)
 
     override fun noteRelayFailure(
         relayUrl: String,
         sentNanosAgo: Long,
-    ) = nativeRelayNoteFailure(relayUrl, sentNanosAgo)
+        probe: ULong,
+    ) = nativeRelayNoteFailure(relayUrl, sentNanosAgo, probe.toLong())
 
     override fun noteRelaySuccess(
         relayUrl: String,
         sentNanosAgo: Long,
-    ) = nativeRelayNoteSuccess(relayUrl, sentNanosAgo)
+        probe: ULong,
+    ) = nativeRelayNoteSuccess(relayUrl, sentNanosAgo, probe.toLong())
 
     override fun relayStatusFailsOver(status: Int): Boolean = nativeRelayStatusFailsOver(status)
 
@@ -440,38 +447,40 @@ class RustOhttpTool private constructor() : OhttpCodec {
         private external fun nativeChooseRelayFor(gatewayHost: String): String?
 
         /**
-         * The relay for one post to [gatewayHost], passing over the relays of [ineligible]; null when no
-         * eligible relay can take the request now.
+         * The relay for one post to [gatewayHost], passing over the relays of [ineligible], with the raw bits of
+         * its probe; null when no eligible relay can take the request now.
          */
         @JvmStatic
         private external fun nativeChooseRelayForWhere(
             gatewayHost: String,
             ineligible: Array<String>,
-        ): String?
+        ): JniRelayChoice?
 
-        /** Reports an outer status about the request itself for the post sent [sentNanosAgo] ns ago. */
+        /** Reports an outer status about the request itself for the post with the raw probe bits [probe]. */
         @JvmStatic
         private external fun nativeRelayNoteAnswered(
             relayUrl: String,
-            sentNanosAgo: Long,
+            probe: Long,
         )
 
         /** Whether an outer [status] is a refusal about the request itself (`relay_status_answered`). */
         @JvmStatic
         private external fun nativeRelayStatusAnswered(status: Int): Boolean
 
-        /** Reports a failure at the relay of the post sent [sentNanosAgo] ns ago through [relayUrl]. */
+        /** Reports a failure at the relay of the post sent [sentNanosAgo] ns ago through [relayUrl], with [probe]. */
         @JvmStatic
         private external fun nativeRelayNoteFailure(
             relayUrl: String,
             sentNanosAgo: Long,
+            probe: Long,
         )
 
-        /** Reports that the answer to the post sent [sentNanosAgo] ns ago through [relayUrl] completed. */
+        /** Reports that the answer to the post through [relayUrl] (sent [sentNanosAgo] ns ago, [probe]) completed. */
         @JvmStatic
         private external fun nativeRelayNoteSuccess(
             relayUrl: String,
             sentNanosAgo: Long,
+            probe: Long,
         )
 
         /** Whether an outer [status] counts as its relay's failure (`relay_status_fails_over`). */

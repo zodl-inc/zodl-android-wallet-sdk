@@ -3,6 +3,7 @@ package co.electriccoin.lightwallet.client.internal
 import co.electriccoin.lightwallet.client.OhttpCodecRequest
 import co.electriccoin.lightwallet.client.OhttpException
 import co.electriccoin.lightwallet.client.OhttpInternalException
+import co.electriccoin.lightwallet.client.OhttpRelayChoice
 import co.electriccoin.lightwallet.client.OhttpRequestTooLargeException
 import co.electriccoin.lightwallet.client.OhttpResponseTooLargeException
 import kotlinx.coroutines.runBlocking
@@ -123,6 +124,47 @@ class OhttpTransportRelayListTest {
         // Both are refusals about the request itself: reported as answered, and never sent again.
         assertEquals(listOf(relayB, relayB), codec.relayAnswered)
         assertTrue(codec.relaySuccesses.isEmpty())
+    }
+
+    @Test
+    fun `every report carries the probe of its request's own choice, unchanged`() {
+        // Raw bits with the top bit set, as the native core may hand out: they must come back exactly.
+        val probeB = 0xF000_0000_0000_0001uL
+        val probeC = 7uL
+        codec.probes[relayB] = probeB
+        codec.probes[relayC] = probeC
+        codec.choices += listOf(relayB, relayC, relayB)
+        sender.queuePost { "answer".toByteArray() }
+        sender.queuePost { throw OhttpException("Relay/gateway returned HTTP 503", 503) }
+        sender.queuePost { throw OhttpException("Relay/gateway returned HTTP 409", 409) }
+        val transport = transport()
+
+        runBlocking {
+            transport.roundTrip(request, 10_000)
+            assertFailsWith<OhttpException> { transport.roundTrip(request, 10_000) }
+            assertFailsWith<OhttpException> { transport.roundTrip(request, 10_000) }
+        }
+
+        assertEquals(listOf(probeB), codec.successProbes)
+        assertEquals(listOf(probeC), codec.failureProbes)
+        assertEquals(listOf(probeB), codec.answeredProbes)
+    }
+
+    @Test
+    fun `a choice that is no probe reports none, and a move reports the probe of the move's own choice`() {
+        val moveProbe = 42uL
+        codec.probes[relayC] = moveProbe
+        codec.choices += relayB
+        sender.queuePost { throw notSent() }
+        sender.queuePost { "answer".toByteArray() }
+
+        runBlocking { transport().roundTrip(request, 10_000) }
+
+        assertEquals(listOf(relayB, relayC), posted())
+        assertEquals(listOf(OhttpRelayChoice.NO_PROBE), codec.failureProbes)
+        assertEquals(listOf(moveProbe), codec.successProbes)
+        // The move asked for exactly the next relay in list order: every other relay ineligible.
+        assertEquals(setOf(relayA, relayB), codec.ineligibleSeen.last())
     }
 
     @Test

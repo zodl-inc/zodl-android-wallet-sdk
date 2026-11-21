@@ -8,6 +8,7 @@ import co.electriccoin.lightwallet.client.OhttpCompletion
 import co.electriccoin.lightwallet.client.OhttpException
 import co.electriccoin.lightwallet.client.OhttpInternalException
 import co.electriccoin.lightwallet.client.OhttpProfileInfo
+import co.electriccoin.lightwallet.client.OhttpRelayChoice
 import co.electriccoin.lightwallet.client.OhttpResponseDecoder
 import co.electriccoin.lightwallet.client.OhttpResponseEvents
 import co.electriccoin.lightwallet.client.OhttpResponseHead
@@ -212,40 +213,54 @@ internal class FakeOhttpCodec(
     /** Makes [chooseRelayFor] with a criterion find no relay (every eligible one with its probe out). */
     var noRelayCanTakeIt = false
 
+    /** The probe the choice of a relay hands out, per relay ([OhttpRelayChoice.NO_PROBE] when absent). */
+    val probes = mutableMapOf<String, ULong>()
+
     /** As the native selector: the next of [choices] unless ineligible, else the first eligible relay in order. */
-    override fun chooseRelayFor(
+    override fun chooseRelayWhere(
         gatewayHost: String,
         ineligible: Set<String>,
-    ): String? {
+    ): OhttpRelayChoice? {
         chooseCalls++
         ineligibleSeen += ineligible
         if (noRelayCanTakeIt) return null
         val drawn = choices.removeFirstOrNull() ?: relayUrlFor(gatewayHost)
-        return drawn?.takeIf { it !in ineligible } ?: relaysFor(gatewayHost).firstOrNull { it !in ineligible }
+        val relay = drawn?.takeIf { it !in ineligible } ?: relaysFor(gatewayHost).firstOrNull { it !in ineligible }
+        return relay?.let { OhttpRelayChoice(it, probes[it] ?: OhttpRelayChoice.NO_PROBE) }
     }
 
-    /** The relays reported by [noteRelayAnswered], in order. */
+    /** The relays reported by [noteRelayAnswered], in order, and the probe of each report. */
     val relayAnswered = mutableListOf<String>()
+    val answeredProbes = mutableListOf<ULong>()
 
     override fun noteRelayAnswered(
         relayUrl: String,
-        sentNanosAgo: Long,
+        probe: ULong,
     ) {
         relayAnswered += relayUrl
+        answeredProbes += probe
     }
+
+    /** The probe of every [noteRelayFailure] and [noteRelaySuccess], in order. */
+    val failureProbes = mutableListOf<ULong>()
+    val successProbes = mutableListOf<ULong>()
 
     override fun noteRelayFailure(
         relayUrl: String,
         sentNanosAgo: Long,
+        probe: ULong,
     ) {
         relayFailures += relayUrl to sentNanosAgo
+        failureProbes += probe
     }
 
     override fun noteRelaySuccess(
         relayUrl: String,
         sentNanosAgo: Long,
+        probe: ULong,
     ) {
         relaySuccesses += relayUrl to sentNanosAgo
+        successProbes += probe
     }
 
     override fun signedConfigUrl(relayUrl: String): String {
