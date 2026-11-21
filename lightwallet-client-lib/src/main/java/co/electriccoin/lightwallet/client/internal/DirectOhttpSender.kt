@@ -294,7 +294,8 @@ class DirectOhttpSender internal constructor(
         private const val RETRY_AFTER_HEADER = "Retry-After"
 
         // The most read of an error page (a non-200 answer), whatever the caller's cap for a body. The same
-        // fixed 64 KiB guard as slipstream's `read_error_body`, so an oversized error page never turns a 429 or 503 into a size error.
+        // fixed 64 KiB guard as slipstream's `read_error_body`, so an oversized error page never turns a 429
+        // or 503 into a size error.
         private const val MAX_ERROR_BODY_BYTES = 64 * 1024
 
         private val deadlines =
