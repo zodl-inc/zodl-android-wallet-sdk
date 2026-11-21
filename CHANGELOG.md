@@ -29,6 +29,10 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with defaults for a single relay, so an implementation of its own still compiles. `RustOhttpTool` implements
   them natively (`nativeRelaysFor`, `nativeChooseRelayFor`, `nativeRelayNoteFailure`, `nativeRelayNoteSuccess`,
   `nativeRelayStatusFailsOver`), sharing the relay selector with the Slipstream engine.
+- A key configuration fetch that began before the cached key was dropped (after an outer `400`/`422`) or
+  replaced no longer brings the dropped key back or replaces the newer one: the transport caches a fetched key
+  only if the cache did not change while it was fetched, and otherwise uses the key cached meanwhile (or the
+  fetched one for that call alone).
 - `OhttpResponseTooLargeException` (`co.electriccoin.lightwallet.client`, an `OhttpException`): a relay answer
   larger than the sealed response cap. A size limit of this client, it does not count against the relay. The Tor
   sender raises it too for a sealed answer past the cap, which it used to cut short (the answer then failed to

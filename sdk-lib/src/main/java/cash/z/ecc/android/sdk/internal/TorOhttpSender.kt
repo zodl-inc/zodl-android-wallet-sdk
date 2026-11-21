@@ -237,9 +237,11 @@ private fun InputStream.readUpTo(maxBytes: Int): ByteArray {
 }
 
 /**
- * A body read from [next] chunk by chunk, never pulled past [maxBytes]. With [refuseBeyond] a body longer
- * than that fails with an [OhttpResponseTooLargeException] (a sealed answer: cut short, it would only fail to
- * open); without, it ends there (an error page, of which only the start is wanted).
+ * A body read from [next] chunk by chunk. With [refuseBeyond] (a sealed answer, which cut short would only
+ * fail to open) a body longer than [maxBytes] fails with an [OhttpResponseTooLargeException]; to tell a body
+ * that ends exactly at the cap from one that goes past it, at most one chunk past the cap is pulled. Without
+ * it (an error page, of which only the start is wanted) the body ends at [maxBytes] and no further chunk is
+ * pulled.
  */
 private class ChunkInputStream(
     private val next: () -> ByteArray?,
@@ -270,8 +272,8 @@ private class ChunkInputStream(
     }
 
     private fun fill() {
-        // ZIP #10: end the stream at maxBytes without pulling another chunk.
-        // This prevents the native stream from being read past the cap.
+        // ZIP #10: an error page ends at maxBytes without pulling another chunk. A sealed answer pulls at
+        // most one more, to tell "ends exactly here" from "goes past", and fails if it goes past.
         if (total >= maxBytes && !refuseBeyond) {
             ended = true
             return
