@@ -246,18 +246,15 @@ class DirectOhttpSender internal constructor(
         }
 
         /**
-         * The start of an error page, for the message of the exception that carries its status. Read within
-         * the fixed [MAX_ERROR_BODY_BYTES] and cut there (a longer page is not read on), and a page that
-         * cannot be read gives nothing: the status is the answer, so neither its length nor a failed read
-         * replaces it.
+         * The size of an error page, for the message of the exception that carries its status
+         * ([OhttpSender.refusalDetail]): never its text. Read within the fixed [MAX_ERROR_BODY_BYTES] and cut
+         * there (a longer page is not read on, and counts as that many bytes), and a page that cannot be read
+         * gives nothing: the status is the answer, so neither its length nor a failed read replaces it.
          */
         fun errorDetail(): String =
             runCatching { bodyStream().readPrefix(MAX_ERROR_BODY_BYTES) }
                 .getOrNull()
-                ?.toString(Charsets.UTF_8)
-                ?.take(ERROR_MESSAGE_MAX_LENGTH)
-                ?.takeIf { it.isNotEmpty() }
-                ?.let { ": $it" }
+                ?.let { OhttpSender.refusalDetail(it.size) }
                 .orEmpty()
     }
 
@@ -294,12 +291,10 @@ class DirectOhttpSender internal constructor(
 
     companion object {
         private const val HTTP_OK = 200
-        private const val ERROR_MESSAGE_MAX_LENGTH = 200
         private const val RETRY_AFTER_HEADER = "Retry-After"
 
-        // The most read of an error page (a non-200 answer), whatever the caller's cap for a body: enough
-        // for the ERROR_MESSAGE_MAX_LENGTH characters quoted. The same fixed 64 KiB guard as slipstream's
-        // `read_error_body`, so an oversized error page never turns a 429 or 503 into a size error.
+        // The most read of an error page (a non-200 answer), whatever the caller's cap for a body. The same
+        // fixed 64 KiB guard as slipstream's `read_error_body`, so an oversized error page never turns a 429 or 503 into a size error.
         private const val MAX_ERROR_BODY_BYTES = 64 * 1024
 
         private val deadlines =

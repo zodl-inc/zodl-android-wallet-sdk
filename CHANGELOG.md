@@ -21,8 +21,10 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (each relay an equal share; a relay that failed lately or is paused by a `Retry-After` is passed over), and its
   outcome is reported back. The signed key configuration is fetched through the first relay, then through the
   others in list order, then from DNS. A request moves to another relay once, and only when nothing of it was
-  sent (the relay paused before posting, or connecting to it failed); never after an outer status or once its
-  body may have left. With one relay nothing changes.
+  sent: the relay was paused before posting, or the sender marked the failure as one before the request left
+  (the direct sender does, for a failure while connecting; a sender that does not mark, the Tor one included,
+  never has its request moved). Never after an outer status or once its body may have left. With one relay
+  nothing changes.
 - `OhttpCodec.relaysFor`, `chooseRelayFor`, `noteRelayFailure`, `noteRelaySuccess` and `relayStatusFailsOver`,
   with defaults for a single relay, so an implementation of its own still compiles. `RustOhttpTool` implements
   them natively (`nativeRelaysFor`, `nativeChooseRelayFor`, `nativeRelayNoteFailure`, `nativeRelayNoteSuccess`,
@@ -48,6 +50,9 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `OhttpCompletion.Refused.detail` is the size of the refusal's body, `<N bytes>` (empty for none), never its
   text, and `OhttpCompletion.WrongMediaType.contentType` a fixed media type or `<not a media type>` (both quoted
   the relay's body or header as received).
+- The exceptions of `DirectOhttpSender` and of the Tor sender for a relay answer other than 200 give the status
+  and the size of the body (`Relay/gateway returned HTTP 503: <N bytes>`), never its text (they quoted up to 200
+  characters of it), so their messages can be logged. `OhttpSender.refusalDetail(bytesRead)` renders it.
 - An outer `400` or `422` (the gateway could not open the request, e.g. after a key rotation) is no longer
   answered by refetching the key configuration and posting the request again: the cached key is dropped, so
   that the next request fetches it afresh, and the call fails with that status (gRPC `UNAVAILABLE`). An outer

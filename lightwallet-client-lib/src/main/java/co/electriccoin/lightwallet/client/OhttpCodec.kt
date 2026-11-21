@@ -136,7 +136,8 @@ interface OhttpCodec {
     fun dohResolvers(): Array<String>
 }
 
-// The outer statuses of [OhttpCodec.relayStatusFailsOver], as `relay_status_fails_over` of the native core.
+// The outer statuses of the default [OhttpCodec.relayStatusFailsOver]. `relay_status_fails_over` of the native
+// core is authoritative (the native codec asks it); this copy serves other codecs and is pinned by a unit test.
 @Suppress("MagicNumber")
 private val REDIRECT_STATUSES = 300..399
 

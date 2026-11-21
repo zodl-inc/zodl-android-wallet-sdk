@@ -88,6 +88,13 @@ interface OhttpSender : Disposable {
          */
         const val FIXED_USER_AGENT: String = "zodl-ohttp/1"
 
+        /**
+         * What an exception says about the body of a refusal ([bytesRead] of it were read): `: <N bytes>`, or
+         * nothing for an empty one. Never its text, which is whatever the relay sent and may name an address, a
+         * URL or an identifier; the exception's message can therefore be logged.
+         */
+        fun refusalDetail(bytesRead: Int): String = if (bytesRead > 0) ": <$bytesRead bytes>" else ""
+
         /** A `Retry-After` value in the delay-seconds form, or null (absent, an HTTP date, malformed). */
         fun retryAfterSeconds(value: String?): Long? = value?.trim()?.toLongOrNull()?.takeIf { it >= 0 }
     }

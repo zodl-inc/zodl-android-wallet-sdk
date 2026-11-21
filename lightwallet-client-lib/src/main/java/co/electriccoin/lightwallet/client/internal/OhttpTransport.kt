@@ -24,10 +24,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
 import java.io.IOException
 import java.io.InputStream
-import java.net.ConnectException
-import java.net.NoRouteToHostException
 import java.net.SocketTimeoutException
-import java.net.UnknownHostException
 import kotlin.coroutines.cancellation.CancellationException
 
 /**
@@ -408,7 +405,8 @@ internal class OhttpTransport(
                         }
                     }
                 phases?.mark("body read to its end")
-                if (delivered) reportSuccess(relay, sentAt)
+                // A freshness refusal held back (`delivered` false) is a sealed answer that completed, too.
+                reportSuccess(relay, sentAt)
                 delivered
             } catch (e: OhttpException) {
                 if (reading) throw failedRead(relay, sentAt, timeoutMs, e, guarded)
@@ -494,8 +492,13 @@ internal class OhttpTransport(
     /**
      * Runs [post] through the relay chosen for it: [relayUrl] with one relay, else the codec's choice for
      * this one post. The post may move to another relay of the list once, and only when nothing was
-     * sent: the relay is paused (a `Retry-After`) before posting, or connecting to it failed (TCP or the
-     * TLS handshake), which [post] reports by throwing [NotSent]. Never after anything was sent.
+     * sent: the relay is paused (a `Retry-After`) before posting, or the sender marked the failure as one
+     * before the request left ([RequestNotSent]: connecting, the TLS handshake), which [post] reports by
+     * throwing [NotSent]. Never after anything was sent, and never on a failure the sender did not mark.
+     *
+     * The move goes to the next relay in list order after the one that could not take the post (wrapping
+     * around) that is not paused. It skips paused relays only: it may land on a relay the selector holds
+     * out after a failure, since a hold is advice and nothing was sent yet.
      */
     private suspend fun <T> throughRelay(
         deadline: CallDeadline,
@@ -513,7 +516,7 @@ internal class OhttpTransport(
             val next =
                 relays
                     .takeIf { !moved && currentCoroutineContext().isActive && deadline.remainingMsOrNull() != null }
-                    ?.firstOrNull { it != relay && !isPaused(it) }
+                    ?.let { nextUnpausedAfter(relay) }
                     ?: throw failure
             logger("OHTTP request not sent through its relay; moving it to another relay of the list")
             moved = true
@@ -524,6 +527,14 @@ internal class OhttpTransport(
     /** The relay of one post: [relayUrl] with one relay, else the codec's fresh choice among [relays]. */
     private fun chooseRelay(): String =
         if (severalRelays) codec.chooseRelayFor(gatewayHost)?.takeIf { it in relays } ?: relayUrl else relayUrl
+
+    /** The first relay after [relay] in list order (wrapping around) that is not paused, or null. */
+    private fun nextUnpausedAfter(relay: String): String? {
+        val from = relays.indexOf(relay)
+        return (1 until relays.size)
+            .map { relays[(from + it) % relays.size] }
+            .firstOrNull { !isPaused(it) }
+    }
 
     /** The refusal of a post through [relay] while it is paused, or null. */
     private fun pauseOf(relay: String): Throwable? =
@@ -925,14 +936,11 @@ private class NotSent(
 ) : Exception(null, null, false, false)
 
 /**
- * Whether this failure of a post came before any byte of the request was sent: connecting failed (no route,
- * no address, refused), or the sender says so ([RequestNotSent], e.g. a TLS handshake that failed).
+ * Whether this failure of a post came before any byte of the request was sent. Only the sender knows, so
+ * only its mark counts ([RequestNotSent]): the class of an exception proves nothing (any sender may throw a
+ * `ConnectException` for a failure of its own making), and a failure without the mark is never sent again.
  */
-private fun IOException.wasNotSent(): Boolean =
-    this is ConnectException ||
-        this is NoRouteToHostException ||
-        this is UnknownHostException ||
-        RequestNotSent.isMarked(this)
+private fun IOException.wasNotSent(): Boolean = RequestNotSent.isMarked(this)
 
 /** Hands every event to [delegate] and remembers whether it threw: such a failure is not the relay's. */
 private class GuardedSink(

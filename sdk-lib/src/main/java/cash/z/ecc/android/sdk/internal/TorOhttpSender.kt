@@ -154,17 +154,15 @@ class TorOhttpSender internal constructor(
             throw OhttpException(e.message.orEmpty(), cause = e)
         }
 
-    /**
-     * Renders the JNI response body as `": <detail>"` for use in an [OhttpException] message, or
-     * "" if empty. The body carries the gateway's problem-details JSON (e.g. type "ohttp-key").
-     * Mirrors [co.electriccoin.lightwallet.client.internal.DirectOhttpSender]'s error-stream
-     * handling so callers see the same gateway error detail regardless of whether Tor is on.
-     */
     private fun JniHttpResponseBytes.header(name: String): String? =
         headers.firstOrNull { it.key.equals(name, ignoreCase = true) }?.value
 
-    private fun ByteArray.asDetail(): String =
-        toString(Charsets.UTF_8).take(ERROR_MESSAGE_MAX_LENGTH).let { if (it.isEmpty()) "" else ": $it" }
+    /**
+     * The size of the part of a refusal's body that was read, as `": <N bytes>"` for an [OhttpException]
+     * message, or "" if empty: never its text ([OhttpSender.refusalDetail]), as
+     * [co.electriccoin.lightwallet.client.internal.DirectOhttpSender] does.
+     */
+    private fun ByteArray.asDetail(): String = OhttpSender.refusalDetail(size)
 
     /**
      * `torClient.httpPost`/`httpGet` already bound the body while reading it (their `maxResponseBytes`,

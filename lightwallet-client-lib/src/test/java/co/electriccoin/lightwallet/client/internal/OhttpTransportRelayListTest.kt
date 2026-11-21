@@ -58,6 +58,19 @@ class OhttpTransportRelayListTest {
 
     private fun posted(): List<String> = sender.postCalls.map { it.first }
 
+    /** A refused connection as a sender reports it that knows nothing of the request left the device. */
+    private fun notSent() = ConnectException("Connection refused").also(RequestNotSent::mark)
+
+    @Test
+    fun `the default table of statuses that fail over is the native core's`() {
+        // `relay_status_fails_over` of the native core is authoritative; the interface default mirrors it.
+        val default = object : co.electriccoin.lightwallet.client.OhttpCodec by FakeOhttpCodec() {}
+        val failingOver = (100..599).filter { default.relayStatusFailsOver(it) }
+
+        assertEquals((300..399) + listOf(401, 403, 404, 405, 407, 421, 429) + (500..599), failingOver)
+        listOf(200, 400, 409, 413, 415, 422).forEach { assertTrue("$it", !default.relayStatusFailsOver(it)) }
+    }
+
     @Test
     fun `every post goes to the relay the codec chooses for it and its success is reported`() {
         codec.choices += listOf(relayB, relayC)
@@ -126,36 +139,69 @@ class OhttpTransportRelayListTest {
     @Test
     fun `a request whose connection failed moves once to another relay, sealed afresh`() {
         codec.choices += relayB
-        sender.queuePost { throw ConnectException("Connection refused") }
+        sender.queuePost { throw notSent() }
         sender.queuePost { "answer".toByteArray() }
 
         val response = runBlocking { transport().roundTrip(request, 10_000) }
 
         assertSame(codec.answer, response)
-        assertEquals("the first other relay in list order", listOf(relayB, relayA), posted())
+        assertEquals("the next relay in list order", listOf(relayB, relayC), posted())
         assertEquals(2, codec.sealedBodies.size)
         assertNotEquals(String(codec.sealedBodies[0]), String(codec.sealedBodies[1]))
         assertEquals(listOf(relayB), codec.relayFailures.map { it.first })
-        assertEquals(listOf(relayA), codec.relaySuccesses.map { it.first })
+        assertEquals(listOf(relayC), codec.relaySuccesses.map { it.first })
         assertTrue(codec.liveOpeners.isEmpty())
+    }
+
+    @Test
+    fun `a move goes on in list order and wraps around, passing over paused relays`() {
+        val first = "https://relay-list-wrap-1.example/relay"
+        val second = "https://relay-list-wrap-2.example/relay"
+        val third = "https://relay-list-wrap-3.example/relay"
+        codec.relayList = listOf(first, second, third)
+        RelayBackoff.note(first, retryAfterSeconds = 30)
+        codec.choices += third
+        sender.queuePost { throw notSent() }
+        sender.queuePost { "answer".toByteArray() }
+
+        runBlocking { transport(relayUrl = first).roundTrip(request, 10_000) }
+
+        // After the last relay comes the first, which is paused: the second takes the post.
+        assertEquals(listOf(third, second), posted())
+    }
+
+    @Test
+    fun `an unmarked connection failure is not moved and not sent again`() {
+        codec.choices += relayB
+        // Any sender may throw this class; without the sender's mark it proves nothing about what was sent.
+        val unmarked = ConnectException("Connection refused")
+        sender.queuePost { throw unmarked }
+        sender.queuePost { "must never be posted".toByteArray() }
+
+        val thrown = assertFailsWith<ConnectException> { runBlocking { transport().roundTrip(request, 10_000) } }
+
+        assertSame(unmarked, thrown)
+        assertEquals(listOf(relayB), posted())
+        assertEquals(1, codec.sealedBodies.size)
+        assertEquals(listOf(relayB), codec.relayFailures.map { it.first })
     }
 
     @Test
     fun `a request moves at most once`() {
         codec.choices += relayB
-        sender.queuePost { throw ConnectException("Connection refused") }
-        val second = ConnectException("Connection refused")
+        sender.queuePost { throw notSent() }
+        val second = notSent()
         sender.queuePost { throw second }
 
         val thrown = assertFailsWith<ConnectException> { runBlocking { transport().roundTrip(request, 10_000) } }
 
         assertSame(second, thrown)
-        assertEquals(listOf(relayB, relayA), posted())
+        assertEquals(listOf(relayB, relayC), posted())
         assertTrue(codec.liveOpeners.isEmpty())
     }
 
     @Test
-    fun `a failure the sender marks as before sending moves the request too`() {
+    fun `any failure the sender marks as before sending moves the request`() {
         codec.choices += relayC
         sender.queuePost { throw IOException("handshake failed").also(RequestNotSent::mark) }
         sender.queuePost { "answer".toByteArray() }
@@ -287,6 +333,32 @@ class OhttpTransportRelayListTest {
     }
 
     @Test
+    fun `a streamed freshness refusal is a completed answer of its relay, and the retry is chosen afresh`() {
+        codec.choices += listOf(relayB, relayC)
+        sender.queuePostStream {
+            ByteArrayInputStream(
+                FakeOhttpCodec.streamed(
+                    FakeOhttpCodec.headRecord(400, listOf("ohttp-freshness" to "rejected")),
+                    FakeOhttpCodec.finalRecord(),
+                ),
+            )
+        }
+        sender.queuePostStream {
+            ByteArrayInputStream(
+                FakeOhttpCodec.streamed(FakeOhttpCodec.headRecord(200, emptyList()), FakeOhttpCodec.finalRecord()),
+            )
+        }
+        val sink = RecordingSink()
+
+        runBlocking { transport().stream(request, 10_000, sink) }
+
+        assertEquals(200, sink.status)
+        assertEquals(listOf(relayB, relayC), posted())
+        assertEquals(listOf(relayB, relayC), codec.relaySuccesses.map { it.first })
+        assertTrue(codec.relayFailures.isEmpty())
+    }
+
+    @Test
     fun `a sink that fails is not the relay's failure`() {
         codec.choices += relayB
         sender.queuePostStream {
@@ -390,7 +462,8 @@ class OhttpTransportRelayListTest {
     @Test
     fun `with one relay nothing is chosen or reported`() {
         val single = FakeOhttpCodec()
-        sender.queuePost { throw ConnectException("Connection refused") }
+        val refused = notSent()
+        sender.queuePost { throw refused }
         val transport =
             OhttpTransport(
                 checkNotNull(single.relayUrlFor("ohttp-gateway-testnet.example")),
@@ -400,8 +473,9 @@ class OhttpTransportRelayListTest {
                 initialKey = FakeOhttpCodec.KEY,
             )
 
-        assertFailsWith<ConnectException> { runBlocking { transport.roundTrip(request, 10_000) } }
+        val thrown = assertFailsWith<ConnectException> { runBlocking { transport.roundTrip(request, 10_000) } }
 
+        assertSame(refused, thrown)
         assertEquals("not moved: there is no other relay", 1, sender.postCalls.size)
         assertEquals(0, single.chooseCalls)
         assertTrue(single.relayFailures.isEmpty())
