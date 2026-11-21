@@ -154,7 +154,8 @@ internal class OhttpTransport(
     }
 
     private suspend fun fetchFromRelay(timeoutMs: Int): OhttpVerifiedKey {
-        val headers = profile.keyFetchHeaders + FIXED_GET_HEADERS + traceHeaders(profile.traceOnKeyFetch)
+        // The preset's list as it is: the same headers every client of the native core sends.
+        val headers = profile.keyFetchHeaders + traceHeaders(profile.traceOnKeyFetch)
         val json = sender.get(signedConfigUrl, headers, timeoutMs)
         val verified = codec.verifyKeyConfig(gatewayHost, json, currentSeconds())
         logger("OHTTP key config fetched and verified from relay")
@@ -192,9 +193,9 @@ internal class OhttpTransport(
         val dohUrl = codec.dohQueryUrl(resolver, gatewayHost)
         // The relay fetch's headers, with the DoH `Accept` in place of the relay's.
         val headers =
-            listOf("Accept" to "application/dns-json") +
-                profile.keyFetchHeaders.filterNot { (name, _) -> name.equals("Accept", ignoreCase = true) } +
-                FIXED_GET_HEADERS
+            profile.keyFetchHeaders.map { (name, value) ->
+                if (name.equals("Accept", ignoreCase = true)) name to DOH_MEDIA_TYPE else name to value
+            }
         val dohBody = sender.get(dohUrl, headers, timeoutMs)
         val envelope = codec.envelopeFromDohJson(dohBody, gatewayHost)
         return codec.verifyKeyConfig(gatewayHost, envelope, currentSeconds())
@@ -312,7 +313,7 @@ internal class OhttpTransport(
                     sender.postStreaming(
                         relayUrl,
                         sealed.body,
-                        profile.postHeaders + USER_AGENT_HEADER + trace,
+                        profile.postHeaders + trace,
                         timeoutMs,
                     ) { body ->
                         reading = true
@@ -414,7 +415,7 @@ internal class OhttpTransport(
                     sender.post(
                         relayUrl,
                         sealed.body,
-                        profile.postHeaders + USER_AGENT_HEADER + trace,
+                        profile.postHeaders + trace,
                         timeoutMs,
                     )
                 } catch (e: OhttpException) {
@@ -482,15 +483,8 @@ internal class OhttpTransport(
         // One read of the sealed body; the gateway's chunks are 16 KiB.
         private const val READ_BUFFER_BYTES = 64 * 1024
 
-        /** Fixed, so the relay never sees the platform's default (device model, OS build). */
-        private val USER_AGENT_HEADER = listOf("User-Agent" to OhttpSender.FIXED_USER_AGENT)
-
-        /**
-         * On every GET, to the relay and to a resolver: identity encoding, so that the platform does not
-         * add an `Accept-Encoding` of its own (the post carries it through the profile), and the fixed
-         * `User-Agent`.
-         */
-        private val FIXED_GET_HEADERS = listOf("Accept-Encoding" to "identity") + USER_AGENT_HEADER
+        /** The `Accept` of a DNS-over-HTTPS query, in place of the relay fetch's. */
+        private const val DOH_MEDIA_TYPE = "application/dns-json"
     }
 }
 

@@ -71,7 +71,8 @@ pub(crate) type NetworkValues = Option<[String; 4]>;
 ///
 /// Each network has all four values or none, every value is checked by `zodl-ohttp-client`'s
 /// rule for it, and the two networks share no value (ignoring ASCII case). Values are taken as
-/// given; the Kotlin API trims them and lower-cases the host names before they get here.
+/// given (the relay URL is kept in its canonical form, which `OhttpConfig::relay_url` returns);
+/// the Kotlin API trims them and lower-cases the host names before they get here.
 /// Installing a configuration equal to the installed one succeeds and changes nothing.
 pub(crate) fn install(mainnet: NetworkValues, testnet: NetworkValues) -> Result<(), InstallError> {
     let networks = networks_from(mainnet, testnet).map_err(InstallError::Invalid)?;

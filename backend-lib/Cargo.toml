@@ -121,10 +121,12 @@ serde_json = "1"
 # features the networked `Client` (reqwest, tokio) is not compiled: the Kotlin transport does
 # the I/O. The JNI surface is `src/main/rust/ohttp.rs`. From crates.io (1.0): the crate carries
 # no endpoint or key, the app passes the configuration of each network in at runtime
-# (`src/main/rust/ohttp_config.rs`), and a network without one has OHTTP off. zodl-slipstream
-# resolves the same crate (one copy): the engine takes the `OhttpNetworks` this crate builds,
-# and both share one relay backoff table.
-zodl-ohttp-client = { version = "1.0.1", default-features = false }
+# (`src/main/rust/ohttp_config.rs`), and a network without one has OHTTP off. 2.0 gives every
+# preset the same relay headers; the Kotlin transport sends the preset's lists as they are
+# (`profileInfo`). zodl-slipstream must resolve the same crate (one copy): the engine takes the
+# `OhttpNetworks` this crate builds (a second version or source would make it a different
+# type), and both share one relay backoff table.
+zodl-ohttp-client = { version = "2.0.2", default-features = false }
 tonic = "0.14"
 
 # Logging
@@ -222,8 +224,9 @@ halo2_poseidon = "0.2"
 # from under it (the dual-instance SIGBUS/disk-I/O hazard; see
 # docs/slipstream/android/worklog/ARCHIVE-phases-0-9.md for the full writeup). The engine is
 # the `zodl-slipstream` crate, built against the same librustzcash generation as the rest of this graph (verify
-# with `cargo tree -d` after any bump). It resolves from crates.io, with no `[patch.crates-io]` entry.
-slipstream-core = { package = "zodl-slipstream", version = "0.6.0", optional = true }
+# with `cargo tree -d` after any bump). 0.6.0 is patched below with the engine on
+# zodl-ohttp-client 2.0.2, which its configuration types come from.
+slipstream-core = { package = "zodl-slipstream", version = "=0.6.0", optional = true }
 # The module's owned engine runtime (HOSTING.md §3.1) and the logcat logging layer it wires up.
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"], optional = true }
 
@@ -355,7 +358,10 @@ zcash_proofs = { git = "https://github.com/zcash/librustzcash", rev = "9a3ffd33a
 zcash_protocol = { git = "https://github.com/zcash/librustzcash", rev = "9a3ffd33a8cd05be03d3fddceeeb571cb3208b61" }
 zcash_transparent = { git = "https://github.com/zcash/librustzcash", rev = "9a3ffd33a8cd05be03d3fddceeeb571cb3208b61" }
 zip321 = { git = "https://github.com/zcash/librustzcash", rev = "9a3ffd33a8cd05be03d3fddceeeb571cb3208b61" }
-zodl-slipstream = { git = "https://github.com/zodl-inc/slipstream", rev = "80f95741896543a22262182ab37a5a05d484d2e7" }
+# zodl-slipstream 0.6.0 from zodl-inc/slipstream-internal 2d23dd1f: Arti 0.44 (as the pins above)
+# and zodl-ohttp-client 2.x, so that the engine links the one copy of the crate this library uses.
+# Remove this and take the Slipstream release that carries them from crates.io before merging.
+zodl-slipstream = { git = "https://github.com/zodl-inc/slipstream-internal.git", rev = "2d23dd1fabcd4a0183fad171a46813934968df09" }
 
 # The Ledger tests build the Orchard proving key once, to extract and verify a proof-bearing
 # transaction a device signed. Key generation synthesizes the Orchard circuit, which takes minutes

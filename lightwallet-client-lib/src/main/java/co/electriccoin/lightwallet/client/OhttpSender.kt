@@ -82,8 +82,9 @@ interface OhttpSender : Disposable {
         /**
          * The `User-Agent` sent to the relay and to a resolver: fixed, the same for every installation, so a
          * platform default naming the device model or OS build never reaches them (ZIP "Outer request to the
-         * Relay"). The transport sends it on every request; `DirectOhttpSender` also fills it in for a caller
-         * that passes none, so the HTTP layer's own agent string is never sent.
+         * Relay"). The native core's preset lists it on every request ([OhttpProfileInfo], which the transport
+         * sends as it is); `DirectOhttpSender` also fills it in for a caller that passes none, so the HTTP layer's
+         * own agent string is never sent.
          */
         const val FIXED_USER_AGENT: String = "zodl-ohttp/1"
 

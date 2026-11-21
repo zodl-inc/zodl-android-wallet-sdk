@@ -69,7 +69,7 @@ class OhttpTransportTest {
         assertEquals(listOf("https://relay.test/relay"), codec.signedConfigUrls)
         assertEquals(1, sender.getCalls.size)
         assertEquals("https://relay.test/ohttp-configs/signed", sender.getCalls[0].first)
-        assertEquals(FakeOhttpCodec.PROFILE.keyFetchHeaders + FIXED_GET_HEADERS, sender.getCalls[0].second)
+        assertEquals(FakeOhttpCodec.PROFILE.keyFetchHeaders, sender.getCalls[0].second)
         assertEquals(0, sender.postCalls.size)
         val (host, json, _) = codec.verified.single()
         assertEquals("ohttp-gateway-testnet.example", host)
@@ -193,8 +193,16 @@ class OhttpTransportTest {
         runBlocking { transport(codec).keyConfig() }
 
         val (relayGet, dohGet) = sender.getCalls.map { it.second }
-        assertEquals(listOf("Accept" to "application/json") + FIXED_GET_HEADERS, relayGet)
-        assertEquals(listOf("Accept" to "application/dns-json") + FIXED_GET_HEADERS, dohGet)
+        assertEquals(FakeOhttpCodec.PROFILE.keyFetchHeaders, relayGet)
+        assertEquals(
+            listOf(
+                "Accept" to "application/dns-json",
+                "Accept-Encoding" to "identity",
+                "Accept-Language" to "en",
+                "User-Agent" to "zodl-ohttp/1",
+            ),
+            dohGet
+        )
     }
 
     @Test
@@ -297,7 +305,7 @@ class OhttpTransportTest {
         val (url, body, headers) = sender.postCalls.single()
         assertEquals("https://relay.test/relay", url)
         assertArrayEquals(codec.sealedBodies.single(), body)
-        assertEquals(FakeOhttpCodec.PROFILE.postHeaders + FIXED_USER_AGENT, headers)
+        assertEquals(FakeOhttpCodec.PROFILE.postHeaders, headers)
         val completion = codec.completed.single()
         assertEquals(200, completion.outerStatus)
         assertEquals(0, completion.attempt)
@@ -741,10 +749,5 @@ class OhttpTransportTest {
             traceOnKeyFetch = it.traceOnKeyFetch,
             bodyWindow = it.bodyWindow,
         )
-    }
-
-    private companion object {
-        val FIXED_USER_AGENT = listOf("User-Agent" to "zodl-ohttp/1")
-        val FIXED_GET_HEADERS = listOf("Accept-Encoding" to "identity") + FIXED_USER_AGENT
     }
 }
