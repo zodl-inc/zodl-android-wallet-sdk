@@ -26,11 +26,17 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   never has its request moved). Never after an outer status or once its body may have left. With one relay
   nothing changes.
   After a relay's hold ends, one request at a time probes it (`zodl-ohttp-client` 2.3.0); the transport draws
-  a relay only for a request it will send (sealed, within its time), so a probe is not drawn and then dropped.
-- `OhttpCodec.relaysFor`, `chooseRelayFor`, `noteRelayFailure`, `noteRelaySuccess` and `relayStatusFailsOver`,
+  a relay only for a request it will send (sealed, within its time) and passes over the relays it has paused
+  itself (its Tor pauses included, which the native selector does not see), so a probe is never drawn and then
+  dropped. When no relay of the list can take the request now, it fails locally and nothing is sent. An outer
+  refusal about the request itself (`400`, `409`, `413`, `415`, `422`, `426`) is reported as answered, which ends
+  the relay's probe; the request is still not sent again.
+- `OhttpCodec.relaysFor`, `chooseRelayFor` (also with a set of ineligible relays), `noteRelayFailure`,
+  `noteRelaySuccess`, `noteRelayAnswered`, `relayStatusFailsOver` and `relayStatusAnswered`,
   with defaults for a single relay, so an implementation of its own still compiles. `RustOhttpTool` implements
-  them natively (`nativeRelaysFor`, `nativeChooseRelayFor`, `nativeRelayNoteFailure`, `nativeRelayNoteSuccess`,
-  `nativeRelayStatusFailsOver`), sharing the relay selector with the Slipstream engine.
+  them natively (`nativeRelaysFor`, `nativeChooseRelayFor`, `nativeChooseRelayForWhere`, `nativeRelayNoteFailure`,
+  `nativeRelayNoteSuccess`, `nativeRelayNoteAnswered`, `nativeRelayStatusFailsOver`, `nativeRelayStatusAnswered`),
+  sharing the relay selector with the Slipstream engine.
 - A key configuration fetch that began before the cached key was dropped (after an outer `400`/`422`) or
   replaced no longer brings the dropped key back or replaces the newer one: the transport caches a fetched key
   only if the cache did not change while it was fetched, and otherwise uses the key cached meanwhile (or the
@@ -41,7 +47,7 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   open).
 
 ### Changed
-- `zodl-ohttp-client` 2.3.0 (its CHANGELOG, sections "2.0.0" to "2.3.0"), and `zodl-slipstream` 0.6.0 built on it. Every
+- `zodl-ohttp-client` 2.4.0 (its CHANGELOG, sections "2.0.0" to "2.4.0"), and `zodl-slipstream` 0.6.0 built on it. Every
   Zodl client now sends the OHTTP relay the same headers, so they no longer tell the relay which client sent a request: the encapsulated request carries
   `Content-Type`, `Accept`, `Accept-Encoding: identity`, `Accept-Language: en` and `User-Agent: zodl-ohttp/1`,
   and the key configuration fetch `Accept: application/json`, `Accept-Encoding: identity`, `Accept-Language: en`

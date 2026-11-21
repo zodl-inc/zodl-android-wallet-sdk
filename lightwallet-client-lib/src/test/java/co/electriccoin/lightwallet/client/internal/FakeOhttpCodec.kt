@@ -206,6 +206,34 @@ internal class FakeOhttpCodec(
         return choices.removeFirstOrNull() ?: relayUrlFor(gatewayHost)
     }
 
+    /** The `ineligible` set of every [chooseRelayFor] with a criterion, in order. */
+    val ineligibleSeen = mutableListOf<Set<String>>()
+
+    /** Makes [chooseRelayFor] with a criterion find no relay (every eligible one with its probe out). */
+    var noRelayCanTakeIt = false
+
+    /** As the native selector: the next of [choices] unless ineligible, else the first eligible relay in order. */
+    override fun chooseRelayFor(
+        gatewayHost: String,
+        ineligible: Set<String>,
+    ): String? {
+        chooseCalls++
+        ineligibleSeen += ineligible
+        if (noRelayCanTakeIt) return null
+        val drawn = choices.removeFirstOrNull() ?: relayUrlFor(gatewayHost)
+        return drawn?.takeIf { it !in ineligible } ?: relaysFor(gatewayHost).firstOrNull { it !in ineligible }
+    }
+
+    /** The relays reported by [noteRelayAnswered], in order. */
+    val relayAnswered = mutableListOf<String>()
+
+    override fun noteRelayAnswered(
+        relayUrl: String,
+        sentNanosAgo: Long,
+    ) {
+        relayAnswered += relayUrl
+    }
+
     override fun noteRelayFailure(
         relayUrl: String,
         sentNanosAgo: Long,

@@ -121,6 +121,18 @@ class RustOhttpTool private constructor() : OhttpCodec {
 
     override fun chooseRelayFor(gatewayHost: String): String? = nativeChooseRelayFor(gatewayHost)
 
+    override fun chooseRelayFor(
+        gatewayHost: String,
+        ineligible: Set<String>,
+    ): String? = nativeChooseRelayForWhere(gatewayHost, ineligible.toTypedArray())
+
+    override fun noteRelayAnswered(
+        relayUrl: String,
+        sentNanosAgo: Long,
+    ) = nativeRelayNoteAnswered(relayUrl, sentNanosAgo)
+
+    override fun relayStatusAnswered(status: Int): Boolean = nativeRelayStatusAnswered(status)
+
     override fun noteRelayFailure(
         relayUrl: String,
         sentNanosAgo: Long,
@@ -426,6 +438,27 @@ class RustOhttpTool private constructor() : OhttpCodec {
         /** The relay for one post to [gatewayHost] (a fresh choice per call with a relay list), or null. */
         @JvmStatic
         private external fun nativeChooseRelayFor(gatewayHost: String): String?
+
+        /**
+         * The relay for one post to [gatewayHost], passing over the relays of [ineligible]; null when no
+         * eligible relay can take the request now.
+         */
+        @JvmStatic
+        private external fun nativeChooseRelayForWhere(
+            gatewayHost: String,
+            ineligible: Array<String>,
+        ): String?
+
+        /** Reports an outer status about the request itself for the post sent [sentNanosAgo] ns ago. */
+        @JvmStatic
+        private external fun nativeRelayNoteAnswered(
+            relayUrl: String,
+            sentNanosAgo: Long,
+        )
+
+        /** Whether an outer [status] is a refusal about the request itself (`relay_status_answered`). */
+        @JvmStatic
+        private external fun nativeRelayStatusAnswered(status: Int): Boolean
 
         /** Reports a failure at the relay of the post sent [sentNanosAgo] ns ago through [relayUrl]. */
         @JvmStatic

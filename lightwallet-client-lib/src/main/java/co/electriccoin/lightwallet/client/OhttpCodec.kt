@@ -47,6 +47,20 @@ interface OhttpCodec {
     fun chooseRelayFor(gatewayHost: String): String? = relayUrlFor(gatewayHost)
 
     /**
+     * [chooseRelayFor] passing over the relays of [ineligible], which the caller cannot send to now (a pause
+     * it keeps per relay, which the native selector does not see): such a relay is never returned and never
+     * let through as the probe after its hold, so a choice the caller cannot use spends no probe. Null when
+     * no eligible relay can take the request now (none is eligible, or every eligible one has its probe
+     * out): the request then fails locally, nothing sent. An eligible relay paused by a `Retry-After` the
+     * native table holds may still be returned; check the pause before sending. The default draws with
+     * [chooseRelayFor] and gives null for an ineligible draw.
+     */
+    fun chooseRelayFor(
+        gatewayHost: String,
+        ineligible: Set<String>,
+    ): String? = chooseRelayFor(gatewayHost)?.takeIf { it !in ineligible }
+
+    /**
      * Reports that the post through [relayUrl], sent [sentNanosAgo] ns ago (measured with
      * [System.nanoTime]), failed at the relay: no connection, a broken exchange, an outer status for
      * which [relayStatusFailsOver] holds, an answer that is no sealed response or does not open. The
@@ -57,6 +71,22 @@ interface OhttpCodec {
         relayUrl: String,
         sentNanosAgo: Long,
     ) = Unit
+
+    /**
+     * Reports that the post through [relayUrl], sent [sentNanosAgo] ns ago, got an outer status about the
+     * request itself ([relayStatusAnswered]): the relay answered, which ends its probe after a hold, neither
+     * a success nor a failure. The request is still refused and never sent again. No-op by default.
+     */
+    fun noteRelayAnswered(
+        relayUrl: String,
+        sentNanosAgo: Long,
+    ) = Unit
+
+    /**
+     * Whether an outer answer with [status] is a refusal about the request itself, reported with
+     * [noteRelayAnswered]: 400, 409, 413, 415, 422, 426.
+     */
+    fun relayStatusAnswered(status: Int): Boolean = status in ANSWERED_STATUSES
 
     /** Reports that the sealed answer to the post through [relayUrl], sent [sentNanosAgo] ns ago, completed. */
     fun noteRelaySuccess(
@@ -146,6 +176,11 @@ private val SERVER_ERROR_STATUSES = 500..599
 
 @Suppress("MagicNumber")
 private val RELAY_REFUSAL_STATUSES = setOf(401, 403, 404, 405, 407, 421, 429)
+
+// The outer statuses of the default [OhttpCodec.relayStatusAnswered], as `relay_status_answered` of the native
+// core (authoritative; this copy serves other codecs and is pinned by a unit test).
+@Suppress("MagicNumber")
+private val ANSWERED_STATUSES = setOf(400, 409, 413, 415, 422, 426)
 
 /** The request of an [OhttpCodec.encapsulate]: what the gateway forwards to its backend. */
 class OhttpCodecRequest(

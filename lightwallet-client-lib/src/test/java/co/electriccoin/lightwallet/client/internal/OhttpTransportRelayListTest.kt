@@ -70,6 +70,8 @@ class OhttpTransportRelayListTest {
 
         assertEquals((300..399) + listOf(401, 403, 404, 405, 407, 421, 429) + (500..599), failingOver)
         listOf(200, 400, 409, 413, 415, 422).forEach { assertTrue("$it", !default.relayStatusFailsOver(it)) }
+        // `relay_status_answered` of the native core, likewise mirrored.
+        assertEquals(listOf(400, 409, 413, 415, 422, 426), (100..599).filter { default.relayStatusAnswered(it) })
     }
 
     @Test
@@ -118,6 +120,26 @@ class OhttpTransportRelayListTest {
 
         assertEquals(listOf(relayB, relayB), posted())
         assertTrue(codec.relayFailures.isEmpty())
+        // Both are refusals about the request itself: reported as answered, and never sent again.
+        assertEquals(listOf(relayB, relayB), codec.relayAnswered)
+        assertTrue(codec.relaySuccesses.isEmpty())
+    }
+
+    @Test
+    fun `a status that fails over is a failure, not an answered refusal`() {
+        codec.choices += listOf(relayB, relayC)
+        sender.queuePost { throw OhttpException("Relay/gateway returned HTTP 502", 502) }
+        sender.queuePost { throw OhttpException("Relay/gateway returned HTTP 404", 404) }
+        val transport = transport()
+
+        runBlocking {
+            assertFailsWith<OhttpException> { transport.roundTrip(request, 10_000) }
+            assertFailsWith<OhttpException> { transport.roundTrip(request, 10_000) }
+        }
+
+        assertEquals(listOf(relayB, relayC), posted())
+        assertTrue(codec.relayAnswered.isEmpty())
+        assertEquals(listOf(relayB, relayC), codec.relayFailures.map { it.first })
     }
 
     @Test
@@ -237,10 +259,49 @@ class OhttpTransportRelayListTest {
         runBlocking { transport(relayUrl = paused).roundTrip(request, 10_000) }
 
         assertEquals(listOf(other), posted())
-        assertEquals("sealed afresh for the post that went out", 2, codec.sealedBodies.size)
-        assertEquals("the sealing for the paused relay is freed", 1, codec.freed.size)
+        // The relay this transport paused is not eligible: the choice passes over it, so it spends no probe
+        // and no sealing is wasted on it.
+        assertEquals(listOf(setOf(paused)), codec.ineligibleSeen)
+        assertEquals(1, codec.sealedBodies.size)
+        assertTrue(codec.freed.isEmpty())
         assertTrue(codec.liveOpeners.isEmpty())
-        assertEquals("one choice: the move is not a new draw", 1, codec.chooseCalls)
+        assertEquals(1, codec.chooseCalls)
+    }
+
+    @Test
+    fun `a relay paused over Tor only is not eligible for a Tor post`() {
+        val torPaused = "https://relay-list-tor-paused.example/relay"
+        val other = "https://relay-list-tor-other.example/relay"
+        codec.relayList = listOf(torPaused, other)
+        // A pause over Tor is kept apart, and the native selector does not see it.
+        RelayBackoff.note("tor $torPaused", retryAfterSeconds = 30)
+        codec.choices += torPaused
+        val tor =
+            object : co.electriccoin.lightwallet.client.OhttpSender by sender {
+                override val viaTor = true
+            }
+        sender.queuePost { "answer".toByteArray() }
+
+        runBlocking {
+            OhttpTransport(torPaused, "ohttp-gateway-testnet.example", codec, tor, initialKey = FakeOhttpCodec.KEY)
+                .roundTrip(request, 10_000)
+        }
+
+        assertEquals(listOf(setOf(torPaused)), codec.ineligibleSeen)
+        assertEquals(listOf(other), posted())
+    }
+
+    @Test
+    fun `when no relay can take the request now it fails locally with nothing sent`() {
+        codec.noRelayCanTakeIt = true
+
+        val thrown = assertFailsWith<OhttpException> { runBlocking { transport().roundTrip(request, 10_000) } }
+
+        assertEquals(null, thrown.httpStatus)
+        assertTrue(sender.postCalls.isEmpty())
+        assertEquals("the sealing is freed", 1, codec.freed.size)
+        assertTrue(codec.liveOpeners.isEmpty())
+        assertTrue(codec.relayFailures.isEmpty())
     }
 
     @Test

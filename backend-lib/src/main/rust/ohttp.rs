@@ -28,8 +28,9 @@
 //! A network's relay may be a list. `nativeRelayUrlFor` is the stable first relay (gateway
 //! checks, health identity, key fetch), `nativeRelaysFor` all of them in configuration order
 //! (the key fetch's other sources), `nativeChooseRelayFor` the relay for one post, and
-//! `nativeRelayNoteFailure` / `nativeRelayNoteSuccess` report how that post went to the
-//! process-wide `RelaySelector`.
+//! `nativeRelayNoteFailure` / `nativeRelayNoteSuccess` / `nativeRelayNoteAnswered` report how
+//! that post went to the process-wide `RelaySelector`. `nativeChooseRelayForWhere` passes over the
+//! relays the caller cannot send to now (its own pause of a relay).
 //!
 //! Error text is only ever the fixed `Display` of a core `Error` variant (plus names of the
 //! arguments), never request or response content.
@@ -849,21 +850,45 @@ fn sent_at(now: Instant, sent_nanos_ago: jlong) -> Instant {
     now.checked_sub(ago).unwrap_or(now)
 }
 
-/// Reports the outcome of one request posted through `relay_url`, sent `sent_nanos_ago` before
-/// now, to `selector`: a success ends that relay's hold, a failure holds it out of the choice
-/// (only where its list has another relay).
+/// How one request posted through a relay went, as the relay selector is told.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RelayOutcome {
+    /// The sealed answer completed: ends that relay's hold.
+    Success,
+    /// The relay failed: holds it out of the choice (only where its list has another relay).
+    Failure,
+    /// An outer status about the request itself (`relay_status_answered`): the relay answered,
+    /// which ends its probe after a hold, neither a success nor a failure.
+    Answered,
+}
+
+/// Reports `outcome` of one request posted through `relay_url`, sent `sent_nanos_ago` before
+/// now, to `selector`.
 fn note_relay_outcome(
     selector: &RelaySelector,
     relay_url: &str,
-    success: bool,
+    outcome: RelayOutcome,
     sent_nanos_ago: jlong,
 ) {
     let sent_at = sent_at(Instant::now(), sent_nanos_ago);
-    if success {
-        selector.note_success_of(relay_url, sent_at);
-    } else {
-        selector.note_failure_of(relay_url, sent_at);
+    match outcome {
+        RelayOutcome::Success => selector.note_success_of(relay_url, sent_at),
+        RelayOutcome::Failure => selector.note_failure_of(relay_url, sent_at),
+        RelayOutcome::Answered => selector.note_answered_of(relay_url, sent_at),
     }
+}
+
+/// The relay to post one request to the gateway `gateway_host` through
+/// (`OhttpNetworks::choose_relay_for_where`), passing over the relays in `ineligible`, which the
+/// caller cannot send to now (its own pause of a relay, which the selector does not see): such a
+/// relay is never returned and never let through as the probe after its hold. `None` when no
+/// eligible relay can take the request now, or the host is not a configured gateway.
+fn choose_relay_excluding<'a>(
+    networks: &'a OhttpNetworks,
+    gateway_host: &str,
+    ineligible: &[String],
+) -> Option<&'a str> {
+    networks.choose_relay_for_where(gateway_host, |url| !ineligible.iter().any(|i| i == url))
 }
 
 /// The relays of the gateway `gateway_host` (see [`relays_of`]), as a `String[]`: empty when
@@ -928,7 +953,12 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustOhttpTool_nativeR
 ) {
     let res = catch_unwind(&mut env, |env| {
         let relay_url = java_string_to_rust(env, &relay_url)?;
-        note_relay_outcome(RelaySelector::global(), &relay_url, false, sent_nanos_ago);
+        note_relay_outcome(
+            RelaySelector::global(),
+            &relay_url,
+            RelayOutcome::Failure,
+            sent_nanos_ago,
+        );
         Ok(())
     });
     unwrap_exc_or(&mut env, res, ())
@@ -947,10 +977,87 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustOhttpTool_nativeR
 ) {
     let res = catch_unwind(&mut env, |env| {
         let relay_url = java_string_to_rust(env, &relay_url)?;
-        note_relay_outcome(RelaySelector::global(), &relay_url, true, sent_nanos_ago);
+        note_relay_outcome(
+            RelaySelector::global(),
+            &relay_url,
+            RelayOutcome::Success,
+            sent_nanos_ago,
+        );
         Ok(())
     });
     unwrap_exc_or(&mut env, res, ())
+}
+
+/// The relay for one post to the gateway `gateway_host`, passing over the relays of `ineligible`
+/// (a `String[]` of relay URLs the caller cannot send to now): see [`choose_relay_excluding`].
+/// Null when no eligible relay can take the request now: the request fails locally, nothing sent.
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustOhttpTool_nativeChooseRelayForWhere<
+    'local,
+>(
+    mut env: JNIEnv<'local>,
+    _: JClass<'local>,
+    gateway_host: JString<'local>,
+    ineligible: jni::objects::JObjectArray<'local>,
+) -> jstring {
+    let res = catch_unwind(&mut env, |env| {
+        let gateway_host = java_string_to_rust(env, &gateway_host)?;
+        let count = env.get_array_length(&ineligible)?;
+        let mut excluded = Vec::with_capacity(usize::try_from(count)?);
+        for i in 0..count {
+            let url = JString::from(env.get_object_array_element(&ineligible, i)?);
+            excluded.push(java_string_to_rust(env, &url)?);
+        }
+        let networks = installed_networks();
+        match choose_relay_excluding(&networks, &gateway_host, &excluded) {
+            Some(relay_url) => Ok(env.new_string(relay_url)?.into_raw()),
+            None => Ok(ptr::null_mut()),
+        }
+    });
+    unwrap_exc_or(&mut env, res, ptr::null_mut())
+}
+
+/// Reports that the request posted through `relay_url` `sent_nanos_ago` nanoseconds ago got an
+/// outer status about the request itself (`relay_status_answered`):
+/// `RelaySelector::note_answered_of`, which ends the relay's probe after a hold and is neither a
+/// success nor a failure. The request itself is not sent again.
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustOhttpTool_nativeRelayNoteAnswered<
+    'local,
+>(
+    mut env: JNIEnv<'local>,
+    _: JClass<'local>,
+    relay_url: JString<'local>,
+    sent_nanos_ago: jlong,
+) {
+    let res = catch_unwind(&mut env, |env| {
+        let relay_url = java_string_to_rust(env, &relay_url)?;
+        note_relay_outcome(
+            RelaySelector::global(),
+            &relay_url,
+            RelayOutcome::Answered,
+            sent_nanos_ago,
+        );
+        Ok(())
+    });
+    unwrap_exc_or(&mut env, res, ())
+}
+
+/// Whether an outer answer with `status` is a refusal about the request itself, reported with
+/// `nativeRelayNoteAnswered` (`relay_status_answered`: `400`, `409`, `413`, `415`, `422`, `426`).
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustOhttpTool_nativeRelayStatusAnswered<
+    'local,
+>(
+    mut env: JNIEnv<'local>,
+    _: JClass<'local>,
+    status: jint,
+) -> jboolean {
+    let res = catch_unwind(&mut env, |_| {
+        let answered = u16::try_from(status).is_ok_and(zodl_ohttp_client::relay_status_answered);
+        Ok(if answered { JNI_TRUE } else { JNI_FALSE })
+    });
+    unwrap_exc_or(&mut env, res, JNI_FALSE)
 }
 
 /// Whether an outer answer with `status` holds its relay out of the choice
@@ -2007,10 +2114,10 @@ mod tests {
         let both = draws(200);
         assert!(both.iter().any(|r| r == a) && both.iter().any(|r| r == b));
 
-        note_relay_outcome(RelaySelector::global(), a, false, 0);
+        note_relay_outcome(RelaySelector::global(), a, RelayOutcome::Failure, 0);
         assert!(draws(200).iter().all(|r| r == b), "a is held out");
 
-        note_relay_outcome(RelaySelector::global(), a, true, 0);
+        note_relay_outcome(RelaySelector::global(), a, RelayOutcome::Success, 0);
         assert!(
             draws(200).iter().any(|r| r == a),
             "the success ended the hold"
@@ -2023,14 +2130,19 @@ mod tests {
         let b = "https://relay-late-b.example/relay";
         let list = testnet_with_relays(&format!("{a},{b}"));
 
-        note_relay_outcome(RelaySelector::global(), a, false, 0);
+        note_relay_outcome(RelaySelector::global(), a, RelayOutcome::Failure, 0);
         // Sent a second before the failure that began the hold.
-        note_relay_outcome(RelaySelector::global(), a, true, 1_000_000_000);
+        note_relay_outcome(
+            RelaySelector::global(),
+            a,
+            RelayOutcome::Success,
+            1_000_000_000,
+        );
 
         for _ in 0..200 {
             assert_eq!(list.choose_relay_for(TESTNET_HOST), Some(b));
         }
-        note_relay_outcome(RelaySelector::global(), a, true, 0);
+        note_relay_outcome(RelaySelector::global(), a, RelayOutcome::Success, 0);
     }
 
     #[test]
@@ -2041,5 +2153,60 @@ mod tests {
         assert_eq!(sent_at(now, 1_500_000), now - Duration::from_micros(1_500));
         // An age longer than the clock can go back is now, not a panic.
         let _ = sent_at(now, jlong::MAX);
+    }
+
+    #[test]
+    fn an_ineligible_relay_is_never_chosen_and_none_is_left_when_every_relay_is() {
+        let a = "https://relay-where-a.example/relay";
+        let b = "https://relay-where-b.example/relay";
+        let list = testnet_with_relays(&format!("{a},{b}"));
+        let only_b = [a.to_owned()];
+        for _ in 0..200 {
+            assert_eq!(
+                choose_relay_excluding(&list, TESTNET_HOST, &only_b),
+                Some(b)
+            );
+        }
+        // Every relay out: no relay, the request fails locally with nothing sent.
+        let none = [a.to_owned(), b.to_owned()];
+        assert_eq!(choose_relay_excluding(&list, TESTNET_HOST, &none), None);
+        // Nothing excluded: both share the choice.
+        let both: Vec<&str> = (0..200)
+            .filter_map(|_| choose_relay_excluding(&list, TESTNET_HOST, &[]))
+            .collect();
+        assert!(both.contains(&a) && both.contains(&b));
+        assert_eq!(
+            choose_relay_excluding(&list, "lightwalletd.example", &[]),
+            None
+        );
+    }
+
+    #[test]
+    fn an_answered_status_neither_holds_a_relay_nor_ends_its_hold() {
+        let a = "https://relay-answered-a.example/relay";
+        let b = "https://relay-answered-b.example/relay";
+        let list = testnet_with_relays(&format!("{a},{b}"));
+        for status in [400, 409, 413, 415, 422, 426] {
+            assert!(zodl_ohttp_client::relay_status_answered(status), "{status}");
+            assert!(
+                !zodl_ohttp_client::relay_status_fails_over(status),
+                "{status}"
+            );
+        }
+
+        // Not a failure: the relay keeps its share.
+        note_relay_outcome(RelaySelector::global(), a, RelayOutcome::Answered, 0);
+        let drawn: Vec<&str> = (0..200)
+            .filter_map(|_| list.choose_relay_for(TESTNET_HOST))
+            .collect();
+        assert!(drawn.contains(&a));
+
+        // Not a success: a running hold stays.
+        note_relay_outcome(RelaySelector::global(), a, RelayOutcome::Failure, 0);
+        note_relay_outcome(RelaySelector::global(), a, RelayOutcome::Answered, 0);
+        for _ in 0..200 {
+            assert_eq!(list.choose_relay_for(TESTNET_HOST), Some(b));
+        }
+        note_relay_outcome(RelaySelector::global(), a, RelayOutcome::Success, 0);
     }
 }

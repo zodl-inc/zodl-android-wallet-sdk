@@ -527,8 +527,8 @@ internal class OhttpTransport(
      * Every post gets [request] sealed afresh to [key], and [post] spends or frees that opener. The relay is
      * chosen only once the request can be sent (the call's time is not up, the sealing worked): a choice may
      * make its request the relay's probe after a hold, and a probe that is never sent would keep the other
-     * requests off that relay until the probe window passes. A relay paused before the post still costs its
-     * choice, as in the native client.
+     * requests off that relay until the probe window passes. The choice passes over the relays this transport
+     * has paused ([chooseRelay]); the pause is still checked before the post, for one begun in between.
      */
     private suspend fun <T> throughRelay(
         key: ByteArray,
@@ -569,9 +569,23 @@ internal class OhttpTransport(
         }
     }
 
-    /** The relay of one post: [relayUrl] with one relay, else the codec's fresh choice among [relays]. */
-    private fun chooseRelay(): String =
-        if (severalRelays) codec.chooseRelayFor(gatewayHost)?.takeIf { it in relays } ?: relayUrl else relayUrl
+    /**
+     * The relay of one post: [relayUrl] with one relay, else the codec's fresh choice among [relays], passing
+     * over those this transport has paused itself ([RelayBackoff]: its Tor pauses, kept apart from the native
+     * table, included), so that a choice it cannot use never spends a relay's probe. When no relay of the list
+     * can take the request now, the request fails here, nothing sent: with the pause of a relay if one is
+     * paused, else as no relay available.
+     */
+    private fun chooseRelay(): String {
+        if (!severalRelays) return relayUrl
+        val paused = relays.filter(::isPaused).toSet()
+        val chosen = codec.chooseRelayFor(gatewayHost, paused)
+        if (chosen == null) {
+            throw relays.firstNotNullOfOrNull(::pauseOf)
+                ?: OhttpException("No relay of the list can take the request now; nothing was sent")
+        }
+        return chosen.takeIf { it in relays } ?: relayUrl
+    }
 
     /** The first relay after [relay] in list order (wrapping around) that is not paused, or null. */
     private fun nextUnpausedAfter(relay: String): String? {
@@ -649,6 +663,11 @@ internal class OhttpTransport(
         val status = checkNotNull(refused.httpStatus)
         RelayBackoff.noteIfRateLimited(backoffKeyOf(relay), refused, codec)
         if (severalRelays && codec.relayStatusFailsOver(status)) reportFailure(relay, sentAt)
+        // A refusal about the request itself: the relay answered (its probe ends), and the request is not
+        // sent again.
+        if (severalRelays && codec.relayStatusAnswered(status)) {
+            codec.noteRelayAnswered(relay, System.nanoTime() - sentAt)
+        }
         if (completion == OhttpCompletion.RefetchKeyConfig) {
             dropKey(key)
             logger("OHTTP gateway could not open the request (HTTP $status); the next request fetches the key config")
