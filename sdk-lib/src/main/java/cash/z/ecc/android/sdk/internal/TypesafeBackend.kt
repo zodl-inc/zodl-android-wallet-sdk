@@ -188,6 +188,18 @@ internal interface TypesafeBackend {
 
     suspend fun listTransparentReceivers(account: Account): List<String>
 
+    /**
+     * The signed Coinbase Onramp buy session body for a fresh external transparent address of [account].
+     * [fiat] and [amount] are both null or both set.
+     */
+    suspend fun createCoinbaseOnrampBuyRequest(
+        account: Account,
+        usk: UnifiedSpendingKey,
+        fiat: String?,
+        amount: String?,
+        previous: String?
+    ): String = throw UnsupportedOperationException("Coinbase Onramp is not supported by this backend")
+
     fun getBranchIdForHeight(height: BlockHeight): Long
 
     suspend fun rewindToHeight(height: BlockHeight): RewindResult

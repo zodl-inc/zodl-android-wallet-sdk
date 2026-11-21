@@ -277,6 +277,42 @@ class OhttpHttpClientTest {
         }
     }
 
+    @OptIn(InternalOhttpApi::class)
+    @Test
+    fun `an injected alias is sealed to the gateway with its own authority, and only over https`() {
+        val codec = FakeOhttpCodec()
+        val sender = RecordingSender()
+        sender.queueGet { "envelope".toByteArray() }
+        sender.queuePost { "answer".toByteArray() }
+        val client = OhttpHttpClient.create(codec, sender)
+        assertFalse(client.canHandle("https://onramp.example.com/v1/session"))
+
+        runBlocking {
+            client.executeForInjectedAlias(
+                OhttpHttpClient.Request(url = "https://onramp.example.com/v1/session", method = "POST")
+            )
+        }
+
+        val sealed = codec.sealedRequests.single()
+        assertEquals("onramp.example.com", sealed.authority)
+        assertEquals("/v1/session", sealed.path)
+        assertEquals("ohttp-gateway.example", codec.verified.single().first)
+        val refusedUrls =
+            listOf(
+                "http://onramp.example.com/v1",
+                "https://user@onramp.example.com/v1",
+                "https://onramp.example.com:8443/v1",
+            )
+        for (url in refusedUrls) {
+            val refused =
+                runCatching {
+                    runBlocking { client.executeForInjectedAlias(OhttpHttpClient.Request(url = url)) }
+                }.exceptionOrNull()
+            assertTrue(url, refused is IllegalArgumentException)
+        }
+        assertEquals(1, sender.postCalls.size)
+    }
+
     @Test
     fun `isOhttpGateway matches only exact configured gateway hosts`() {
         val endpoints = OhttpEndpoints

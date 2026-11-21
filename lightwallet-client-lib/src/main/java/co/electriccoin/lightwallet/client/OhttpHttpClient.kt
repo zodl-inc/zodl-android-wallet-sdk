@@ -144,6 +144,27 @@ class OhttpHttpClient private constructor(
     /** Sends [request] through the gateway and returns the whole inner response, within 30 s. */
     suspend fun execute(request: Request): Response = execute(request, DEFAULT_TIMEOUT_MS)
 
+    /**
+     * Sends [request] like [execute] to a host that is not in this library's list but that the app injected at
+     * build time as one of the gateway's aliases (for example its onramp alias). The inner `:authority` is the
+     * URL's host, unchanged; the gateway answers a host it does not serve with its own refusal. Nothing is ever sent
+     * anywhere but through the gateway. Requires an `https` URL.
+     */
+    @InternalOhttpApi
+    suspend fun executeForInjectedAlias(
+        request: Request,
+        timeoutMs: Int = DEFAULT_TIMEOUT_MS,
+    ): Response {
+        val transport = configuredTransport()
+        val uri = URI.create(request.url)
+        require(uri.scheme == "https" && uri.host != null && uri.userInfo == null && uri.port == -1) {
+            "An injected alias request needs a plain https URL"
+        }
+        val bReq = codecRequest(request, injectedAlias = uri.host)
+        val bRes = withOhttpDecisiveCall { withContext(Dispatchers.IO) { transport.roundTrip(bReq, timeoutMs) } }
+        return Response(status = bRes.status, body = bRes.body, headers = bRes.headers)
+    }
+
     /** Sends [request] through the gateway and returns the whole inner response, within [timeoutMs]. */
     suspend fun execute(
         request: Request,
@@ -196,7 +217,10 @@ class OhttpHttpClient private constructor(
         }
     }
 
-    private fun codecRequest(request: Request): OhttpCodecRequest {
+    private fun codecRequest(
+        request: Request,
+        injectedAlias: String? = null,
+    ): OhttpCodecRequest {
         val uri = URI.create(request.url)
         val originalHost = uri.host ?: error("No host in URL: ${request.url}")
         // The gateway proxies its allowlisted hosts directly (the inner request's
@@ -205,6 +229,7 @@ class OhttpHttpClient private constructor(
         val proxyHost = proxyGatewayHostFor(originalHost)
         val innerAuthority =
             when {
+                injectedAlias != null -> injectedAlias
                 proxyHost != null -> proxyHost
                 isOhttpProxyAllowedHost(originalHost) -> originalHost
                 else -> error("No OHTTP proxy for: $originalHost")

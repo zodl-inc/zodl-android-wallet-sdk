@@ -84,6 +84,10 @@ import cash.z.ecc.android.sdk.model.UnifiedSpendingKey
 import cash.z.ecc.android.sdk.model.Zatoshi
 import cash.z.ecc.android.sdk.model.ZcashNetwork
 import cash.z.ecc.android.sdk.model.voting.VotingTorLease
+import cash.z.ecc.android.sdk.onramp.CoinbaseOnrampBuyRequest
+import cash.z.ecc.android.sdk.onramp.CoinbaseOnrampException
+import cash.z.ecc.android.sdk.onramp.CoinbaseOnrampPreset
+import cash.z.ecc.android.sdk.onramp.ExperimentalCoinbaseOnrampApi
 import cash.z.ecc.android.sdk.tool.CheckpointTool
 import cash.z.ecc.android.sdk.tool.DerivationTool
 import cash.z.ecc.android.sdk.type.AddressType
@@ -95,6 +99,7 @@ import cash.z.ecc.android.sdk.type.ConsensusMatchType
 import cash.z.ecc.android.sdk.type.ServerValidation
 import cash.z.ecc.android.sdk.util.WalletClientFactory
 import co.electriccoin.lightwallet.client.CombinedWalletClient
+import co.electriccoin.lightwallet.client.InternalOhttpApi
 import co.electriccoin.lightwallet.client.OhttpSender
 import co.electriccoin.lightwallet.client.ServiceMode
 import co.electriccoin.lightwallet.client.health.OhttpHealthRoute
@@ -1159,6 +1164,40 @@ class SlipstreamSynchronizer internal constructor(
             val ua = backend.getCurrentAddress(account.accountUuid.value)
             requireNotNull(backend.getTransparentReceiver(ua)) { "No transparent receiver for this account's address" }
         }
+
+    /**
+     * Gated on full readiness like [getSingleUseTransparentAddress]: it takes a new address, so it writes to the
+     * address tables.
+     */
+    @ExperimentalCoinbaseOnrampApi
+    @OptIn(InternalOhttpApi::class)
+    override suspend fun createCoinbaseOnrampBuyRequest(
+        account: Account,
+        usk: UnifiedSpendingKey,
+        preset: CoinbaseOnrampPreset?,
+        previous: CoinbaseOnrampBuyRequest?
+    ): CoinbaseOnrampBuyRequest {
+        awaitReady()
+        val uskBytes = usk.copyBytes()
+        return try {
+            runCatchingCancellable {
+                CoinbaseOnrampBuyRequest.new(
+                    backend.createCoinbaseOnrampBuyRequest(
+                        account.accountUuid.value,
+                        uskBytes,
+                        preset?.fiat,
+                        preset?.amount,
+                        previous?.bodyText
+                    )
+                )
+            }.getOrElse {
+                // Not kept as the cause: a native message may name the database path or the network.
+                throw CoinbaseOnrampException.RequestNotCreated()
+            }
+        } finally {
+            uskBytes.fill(0)
+        }
+    }
 
     /**
      * The single readiness gate for all four address getters above; it sits OUTSIDE

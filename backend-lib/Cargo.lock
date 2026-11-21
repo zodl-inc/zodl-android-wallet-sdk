@@ -8624,6 +8624,7 @@ dependencies = [
  "rust_decimal",
  "sapling-crypto",
  "secp256k1 0.29.1",
+ "secp256k1 0.33.1",
  "secrecy",
  "serde",
  "serde_json",

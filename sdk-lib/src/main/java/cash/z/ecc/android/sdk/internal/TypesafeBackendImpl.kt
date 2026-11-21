@@ -265,6 +265,21 @@ internal class TypesafeBackendImpl(
     override suspend fun listTransparentReceivers(account: Account): List<String> =
         backend.listTransparentReceivers(account.accountUuid.value)
 
+    override suspend fun createCoinbaseOnrampBuyRequest(
+        account: Account,
+        usk: UnifiedSpendingKey,
+        fiat: String?,
+        amount: String?,
+        previous: String?
+    ): String {
+        val uskBytes = usk.copyBytes()
+        return try {
+            backend.createCoinbaseOnrampBuyRequest(account.accountUuid.value, uskBytes, fiat, amount, previous)
+        } finally {
+            uskBytes.clearContents()
+        }
+    }
+
     override fun getBranchIdForHeight(height: BlockHeight): Long = backend.getBranchIdForHeight(height.value)
 
     override suspend fun rewindToHeight(height: BlockHeight): RewindResult =

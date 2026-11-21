@@ -296,6 +296,21 @@ interface Backend {
         receiverFlags: Int
     ): String
 
+    /**
+     * Returns the signed `POST /v1/session` body of a Coinbase Onramp buy session for a fresh external transparent
+     * address of the account, signed with that address's key. [fiat] and [amount] are both null or both set.
+     * [previous] is null or the body of the account's last request, whose address is used again while it has
+     * received no funds; otherwise the call takes a new address. Every call takes a new partner reference.
+     */
+    @Throws(RuntimeException::class)
+    suspend fun createCoinbaseOnrampBuyRequest(
+        accountUuid: ByteArray,
+        unifiedSpendingKey: ByteArray,
+        fiat: String?,
+        amount: String?,
+        previous: String?
+    ): String = throw UnsupportedOperationException("Coinbase Onramp is not supported by this backend")
+
     fun getTransparentReceiver(ua: String): String?
 
     fun getSaplingReceiver(ua: String): String?
