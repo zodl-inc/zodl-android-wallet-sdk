@@ -533,6 +533,7 @@ internal class OhttpTransport(
      * requests off that relay until the probe window passes. The choice passes over the relays this transport
      * has paused ([chooseRelay]); the pause is still checked before the post, for one begun in between.
      */
+    @Suppress("ThrowsCount")
     private suspend fun <T> throughRelay(
         key: ByteArray,
         request: OhttpCodecRequest,
