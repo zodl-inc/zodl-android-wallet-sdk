@@ -12,6 +12,7 @@ import co.electriccoin.lightwallet.client.OhttpResponseDecoder
 import co.electriccoin.lightwallet.client.OhttpResponseEvents
 import co.electriccoin.lightwallet.client.OhttpResponseHead
 import co.electriccoin.lightwallet.client.OhttpResponseTooLargeException
+import co.electriccoin.lightwallet.client.OhttpSealedRequest
 import co.electriccoin.lightwallet.client.OhttpSender
 import co.electriccoin.lightwallet.client.OhttpVerifiedKey
 import co.electriccoin.lightwallet.client.health.OhttpHealthCenter
@@ -384,8 +385,8 @@ internal class OhttpTransport(
         val phases = OhttpTiming.phases("stream")
         val key = keyConfig(timeoutMs = deadline.remainingMs())
         phases?.mark("keyConfig")
-        return throughRelay(deadline) { relay, timeoutMs ->
-            exchangeStreaming(key, request, relay, timeoutMs, sink, retryStale, phases)
+        return throughRelay(key, request, deadline) { relay, timeoutMs, sealed ->
+            exchangeStreaming(key, sealed, relay, timeoutMs, sink, retryStale, phases)
         }
     }
 
@@ -396,14 +397,13 @@ internal class OhttpTransport(
     @Suppress("LongParameterList", "ThrowsCount")
     private suspend fun exchangeStreaming(
         key: ByteArray,
-        request: OhttpCodecRequest,
+        sealed: OhttpSealedRequest,
         relay: String,
         timeoutMs: Int,
         sink: OhttpResponseSink,
         retryStale: Boolean,
         phases: OhttpTiming.Phases? = null,
     ): Boolean {
-        val sealed = codec.encapsulate(key, request)
         val trace = traceHeaders(true)
         phases?.mark("encapsulate ${sealed.body.size} bytes${trace.traceSuffix()}")
         return sealed.opener.use { opener ->
@@ -508,7 +508,9 @@ internal class OhttpTransport(
         val phases = OhttpTiming.phases("roundTrip")
         val key = keyConfig(timeoutMs = deadline.remainingMs())
         phases?.mark("keyConfig")
-        return throughRelay(deadline) { relay, timeoutMs -> exchange(key, request, relay, timeoutMs, phases) }
+        return throughRelay(key, request, deadline) { relay, timeoutMs, sealed ->
+            exchange(key, sealed, relay, timeoutMs, phases)
+        }
     }
 
     /**
@@ -521,17 +523,28 @@ internal class OhttpTransport(
      * The move goes to the next relay in list order after the one that could not take the post (wrapping
      * around) that is not paused. It skips paused relays only: it may land on a relay the selector holds
      * out after a failure, since a hold is advice and nothing was sent yet.
+     *
+     * Every post gets [request] sealed afresh to [key], and [post] spends or frees that opener. The relay is
+     * chosen only once the request can be sent (the call's time is not up, the sealing worked): a choice may
+     * make its request the relay's probe after a hold, and a probe that is never sent would keep the other
+     * requests off that relay until the probe window passes. A relay paused before the post still costs its
+     * choice, as in the native client.
      */
     private suspend fun <T> throughRelay(
+        key: ByteArray,
+        request: OhttpCodecRequest,
         deadline: CallDeadline,
-        post: suspend (relay: String, timeoutMs: Int) -> T,
+        post: suspend (relay: String, timeoutMs: Int, sealed: OhttpSealedRequest) -> T,
     ): T {
-        var relay = chooseRelay()
+        var chosen: String? = null
         var moved = false
         while (true) {
+            val timeoutMs = deadline.remainingMs()
+            val sealed = codec.encapsulate(key, request)
+            val relay = chosen ?: chooseRelay()
             val failure =
-                pauseOf(relay) ?: try {
-                    return post(relay, deadline.remainingMs())
+                pauseOf(relay)?.also { sealed.opener.close() } ?: try {
+                    return post(relay, timeoutMs, sealed)
                 } catch (e: NotSent) {
                     e.error
                 }
@@ -542,7 +555,7 @@ internal class OhttpTransport(
                     ?: throw failure
             logger("OHTTP request not sent through its relay; moving it to another relay of the list")
             moved = true
-            relay = next
+            chosen = next
         }
     }
 
@@ -565,18 +578,17 @@ internal class OhttpTransport(
     private fun isPaused(relay: String): Boolean = pauseOf(relay) != null
 
     /**
-     * One sealing and one post through [relay]. The opener is spent by [OhttpResponseOpener.open] or
+     * One post of [sealed] through [relay]. The opener is spent by [OhttpResponseOpener.open] or
      * freed here, whichever way this ends (an exception or a cancelled coroutine included).
      */
     @Suppress("ThrowsCount")
     private suspend fun exchange(
         key: ByteArray,
-        request: OhttpCodecRequest,
+        sealed: OhttpSealedRequest,
         relay: String,
         timeoutMs: Int,
         phases: OhttpTiming.Phases? = null,
     ): OhttpCodecResponse {
-        val sealed = codec.encapsulate(key, request)
         val trace = traceHeaders(true)
         phases?.mark("encapsulate ${sealed.body.size} bytes${trace.traceSuffix()}")
         return sealed.opener.use { opener ->

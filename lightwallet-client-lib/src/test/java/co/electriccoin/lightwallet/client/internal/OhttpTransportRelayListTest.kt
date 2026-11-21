@@ -236,7 +236,32 @@ class OhttpTransportRelayListTest {
         runBlocking { transport(relayUrl = paused).roundTrip(request, 10_000) }
 
         assertEquals(listOf(other), posted())
-        assertEquals("one sealing, for the post that went out", 1, codec.sealedBodies.size)
+        assertEquals("sealed afresh for the post that went out", 2, codec.sealedBodies.size)
+        assertEquals("the sealing for the paused relay is freed", 1, codec.freed.size)
+        assertTrue(codec.liveOpeners.isEmpty())
+        assertEquals("one choice: the move is not a new draw", 1, codec.chooseCalls)
+    }
+
+    @Test
+    fun `no relay is chosen for a request that cannot be sent`() {
+        // A choice may make its request the probe of a relay whose hold ended: only a request that will be
+        // posted draws one.
+        val tooLarge = co.electriccoin.lightwallet.client.OhttpRequestTooLargeException("over the cap")
+        val failing =
+            object : co.electriccoin.lightwallet.client.OhttpCodec by codec {
+                override fun encapsulate(
+                    key: ByteArray,
+                    request: OhttpCodecRequest,
+                ) = throw tooLarge
+            }
+        val transport =
+            OhttpTransport(relayA, "ohttp-gateway-testnet.example", failing, sender, initialKey = FakeOhttpCodec.KEY)
+
+        assertSame(tooLarge, assertFailsWith<Exception> { runBlocking { transport.roundTrip(request, 10_000) } })
+        assertFailsWith<SocketTimeoutException> { runBlocking { transport().roundTrip(request, 0) } }
+
+        assertEquals(0, codec.chooseCalls)
+        assertTrue(sender.postCalls.isEmpty())
     }
 
     @Test

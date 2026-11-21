@@ -25,6 +25,8 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (the direct sender does, for a failure while connecting; a sender that does not mark, the Tor one included,
   never has its request moved). Never after an outer status or once its body may have left. With one relay
   nothing changes.
+  After a relay's hold ends, one request at a time probes it (`zodl-ohttp-client` 2.3.0); the transport draws
+  a relay only for a request it will send (sealed, within its time), so a probe is not drawn and then dropped.
 - `OhttpCodec.relaysFor`, `chooseRelayFor`, `noteRelayFailure`, `noteRelaySuccess` and `relayStatusFailsOver`,
   with defaults for a single relay, so an implementation of its own still compiles. `RustOhttpTool` implements
   them natively (`nativeRelaysFor`, `nativeChooseRelayFor`, `nativeRelayNoteFailure`, `nativeRelayNoteSuccess`,
@@ -39,7 +41,7 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   open).
 
 ### Changed
-- `zodl-ohttp-client` 2.2.0 (its CHANGELOG, sections "2.0.0" to "2.2.0"), and `zodl-slipstream` 0.6.0 built on it. Every
+- `zodl-ohttp-client` 2.3.0 (its CHANGELOG, sections "2.0.0" to "2.3.0"), and `zodl-slipstream` 0.6.0 built on it. Every
   Zodl client now sends the OHTTP relay the same headers, so they no longer tell the relay which client sent a request: the encapsulated request carries
   `Content-Type`, `Accept`, `Accept-Encoding: identity`, `Accept-Language: en` and `User-Agent: zodl-ohttp/1`,
   and the key configuration fetch `Accept: application/json`, `Accept-Encoding: identity`, `Accept-Language: en`

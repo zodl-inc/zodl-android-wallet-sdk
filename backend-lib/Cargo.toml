@@ -125,11 +125,12 @@ serde_json = "1"
 # preset the same relay headers; the Kotlin transport sends the preset's lists as they are
 # (`profileInfo`). zodl-slipstream must resolve the same crate (one copy): the engine takes the
 # `OhttpNetworks` this crate builds (a second version or source would make it a different
-# type), and both share one relay backoff table and one relay selector. 2.2.0 reads a relay list
+# type), and both share one relay backoff table and one relay selector. 2.2.0 and later read a relay list
 # (`relay_url` = `URL,URL`): the Kotlin transport chooses the relay of every post
-# (`nativeChooseRelayFor`) and reports its outcome. From crates.io; the engine's `^2.1.0` resolves to
-# the same 2.2.0, so the graph keeps one copy of the crate.
-zodl-ohttp-client = { version = "2.2.0", default-features = false }
+# (`nativeChooseRelayFor`, only for a post it will send: 2.3.0 may make it a relay's probe) and reports
+# its outcome. From crates.io; the engine's `^2.1.0` resolves to the same 2.3.0, so the graph keeps one
+# copy of the crate.
+zodl-ohttp-client = { version = "2.3.0", default-features = false }
 tonic = "0.14"
 
 # Logging
@@ -302,7 +303,7 @@ base64 = "0.22"
 ed25519-dalek = "2"
 sha2 = "0.10"
 # The gateway of zodl-ohttp-client 1.0.1: the wire protocol these tests exercise is the same in
-# 2.2.0, and the gateway reads none of the outer headers. The repository is public, so no token is
+# 2.3.0, and the gateway reads none of the outer headers. The repository is public, so no token is
 # needed.
 ohttp-gateway = { git = "https://github.com/zodl-inc/zodl-ohttp.git", rev = "98d3f87febdc005d0f5e2d5de399a1b0eabf9f85" }
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros"] }
