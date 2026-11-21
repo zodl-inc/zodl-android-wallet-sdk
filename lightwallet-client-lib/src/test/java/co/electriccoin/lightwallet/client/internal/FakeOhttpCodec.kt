@@ -232,12 +232,15 @@ internal class FakeOhttpCodec(
     ): OhttpRelayChoice? {
         chooseCalls++
         ineligibleSeen += ineligible
-        if (noRelayCanTakeIt) return null
-        foreignChoice?.let { return OhttpRelayChoice(it, OhttpRelayChoice.NO_PROBE) }
         val eligible = relaysFor(gatewayHost).filter { it !in ineligible }
         val preferred = eligible.filter { it !in held }.ifEmpty { eligible }
         val drawn = choices.removeFirstOrNull()
-        val relay = drawn?.takeIf { it in preferred } ?: preferred.firstOrNull()
+        val relay =
+            when {
+                noRelayCanTakeIt -> null
+                foreignChoice != null -> foreignChoice
+                else -> drawn?.takeIf { it in preferred } ?: preferred.firstOrNull()
+            }
         return relay?.let { OhttpRelayChoice(it, probes[it] ?: OhttpRelayChoice.NO_PROBE) }
     }
 
