@@ -1,6 +1,7 @@
 package co.electriccoin.lightwallet.client.internal
 
 import co.electriccoin.lightwallet.client.OhttpException
+import co.electriccoin.lightwallet.client.OhttpResponseTooLargeException
 import co.electriccoin.lightwallet.client.OhttpSender
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -59,7 +60,7 @@ class DirectOhttpSender internal constructor(
                 } catch (e: OutOfMemoryError) {
                     // A hostile or huge response: convert to OhttpException so the transport
                     // handles it as a failed request instead of crashing the app.
-                    throw OhttpException("Response too large: out of memory reading sealed response", cause = e)
+                    throw OhttpResponseTooLargeException("Response too large: out of memory reading sealed response", e)
                 }
             }
         }
@@ -119,8 +120,9 @@ class DirectOhttpSender internal constructor(
      * body [read] did not finish is discarded with its connection). An answer with a `priorResponse` was
      * obtained by a follow-up, i.e. the HTTP layer sent a request twice; it is not opened but reported
      * as a protocol failure (the two guards in [RelayConnections] make this unreachable, it is the last
-     * line). Whatever the outcome, the pools retired by a rotation are swept, so a connection that
-     * outlived its generation in flight is closed now.
+     * line). A failure before the request was handed to a connection is marked [RequestNotSent]. Whatever the
+     * outcome, the pools retired by a rotation are swept, so a connection that outlived its generation in
+     * flight is closed now.
      */
     private suspend fun <T> exchange(
         timeoutMs: Int,
@@ -146,6 +148,11 @@ class DirectOhttpSender internal constructor(
                     }
                 }
             }
+        } catch (e: IOException) {
+            // The ticket is taken on the connection, before the request is written: without it, nothing of the
+            // request left this device (DNS, connecting or the TLS handshake failed), and another relay may take it.
+            if (!ticket.sent.get()) RequestNotSent.mark(e)
+            throw e
         } finally {
             connections.reapRetired()
         }
@@ -472,4 +479,4 @@ private fun ByteArray.growFor(
 }
 
 private fun failResponseTooLarge(maxBytes: Int): Nothing =
-    throw OhttpException("Response exceeded the $maxBytes byte limit")
+    throw OhttpResponseTooLargeException("Response exceeded the $maxBytes byte limit")

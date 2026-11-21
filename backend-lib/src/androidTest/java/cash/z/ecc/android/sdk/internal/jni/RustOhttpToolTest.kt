@@ -119,7 +119,7 @@ class RustOhttpToolTest {
         }
 
     @Test
-    fun a_second_400_is_final_and_other_statuses_are_refused_with_their_body() =
+    fun a_second_400_is_final_and_other_statuses_are_refused_with_the_size_of_their_body() =
         runTest {
             val codec = RustOhttpTool.new()
 
@@ -130,10 +130,10 @@ class RustOhttpToolTest {
 
             assertIs<OhttpCompletion.Refused>(second)
             assertEquals(400, second.status)
-            assertEquals("nope", second.detail)
+            assertEquals("<4 bytes>", second.detail)
             assertIs<OhttpCompletion.Refused>(unavailable)
             assertEquals(503, unavailable.status)
-            assertEquals("busy", unavailable.detail)
+            assertEquals("<4 bytes>", unavailable.detail)
         }
 
     @Test

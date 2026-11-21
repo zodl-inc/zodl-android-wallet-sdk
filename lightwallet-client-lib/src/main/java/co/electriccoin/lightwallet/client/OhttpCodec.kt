@@ -4,13 +4,13 @@ package co.electriccoin.lightwallet.client
  * The protocol half of an Oblivious HTTP (RFC 9458) exchange, as implemented by the shared
  * `zodl-ohttp-client` core (Rust) for the Android profile: key selection, the signed key
  * configuration envelope, Binary HTTP, HPKE, the classification of the relay's answer and the size
- * caps. The Kotlin transport keeps the I/O, the key cache, the retry loop and the relay tables.
+ * caps. The Kotlin transport keeps the I/O, the key cache, the relay loop and the relay tables.
  *
  * This module does not depend on the native library; `backend-lib` provides the implementation
  * (`RustOhttpTool`) and the SDK wires it (`cash.z.ecc.android.sdk.util.OhttpCodecFactory`).
  *
  * **One sealing per attempt.** The gateway answers a repeated nonce with 409, so [encapsulate] must
- * be called again for every attempt, after a transport error and after a key refresh alike. The
+ * be called again for every attempt, a post moved to another relay before anything was sent included. The
  * [OhttpSealedRequest.opener] is single use: call its [OhttpResponseOpener.open] or
  * [OhttpResponseOpener.openStream] once, or [OhttpResponseOpener.close] it.
  *
@@ -28,6 +28,49 @@ interface OhttpCodec {
      * built-in values: the app installs them (`cash.z.ecc.android.sdk.Ohttp.configure`).
      */
     fun relayUrlFor(gatewayHost: String): String?
+
+    /**
+     * The relays of the gateway [gatewayHost] in configuration order, canonical; empty when OHTTP is
+     * unavailable for it. A network's relay may be a list: the first one is [relayUrlFor] (the stable
+     * relay: gateway checks, cache keys, health identity, the signed key configuration), the others are
+     * where the key configuration is fetched when that fails. One relay by default.
+     */
+    fun relaysFor(gatewayHost: String): List<String> = listOfNotNull(relayUrlFor(gatewayHost))
+
+    /**
+     * The relay to post ONE request to [gatewayHost] through: with a relay list a fresh random choice on
+     * every call, each relay an equal share, passed on while the relay drawn is held out after a failure
+     * or paused by a `Retry-After`; with one relay (the default), [relayUrlFor]. Use the string for that
+     * post, its pause check and its outcome report ([noteRelayFailure], [noteRelaySuccess]), never as a
+     * cache or connection pool key.
+     */
+    fun chooseRelayFor(gatewayHost: String): String? = relayUrlFor(gatewayHost)
+
+    /**
+     * Reports that the post through [relayUrl], sent [sentNanosAgo] ns ago (measured with
+     * [System.nanoTime]), failed at the relay: no connection, a broken exchange, an outer status for
+     * which [relayStatusFailsOver] holds, an answer that is no sealed response or does not open. The
+     * relay is then held out of [chooseRelayFor] for a while (only where its list has another relay).
+     * No-op by default.
+     */
+    fun noteRelayFailure(
+        relayUrl: String,
+        sentNanosAgo: Long,
+    ) = Unit
+
+    /** Reports that the sealed answer to the post through [relayUrl], sent [sentNanosAgo] ns ago, completed. */
+    fun noteRelaySuccess(
+        relayUrl: String,
+        sentNanosAgo: Long,
+    ) = Unit
+
+    /**
+     * Whether an outer answer with [status] counts as its relay's failure ([noteRelayFailure]): 429, any
+     * 5xx, a redirect, and 401, 403, 404, 405, 407, 421 (a relay that cannot deliver). Not 400, 409,
+     * 413, 415 or 422, which concern the request or its key and are the same through any relay.
+     */
+    fun relayStatusFailsOver(status: Int): Boolean =
+        status in REDIRECT_STATUSES || status in SERVER_ERROR_STATUSES || status in RELAY_REFUSAL_STATUSES
 
     /** The URL of the signed key configuration of the relay at [relayUrl]. */
     fun signedConfigUrl(relayUrl: String): String
@@ -93,6 +136,11 @@ interface OhttpCodec {
     fun dohResolvers(): Array<String>
 }
 
+// The outer statuses of [OhttpCodec.relayStatusFailsOver], as `relay_status_fails_over` of the native core.
+private val REDIRECT_STATUSES = 300..399
+private val SERVER_ERROR_STATUSES = 500..599
+private val RELAY_REFUSAL_STATUSES = setOf(401, 403, 404, 405, 407, 421, 429)
+
 /** The request of an [OhttpCodec.encapsulate]: what the gateway forwards to its backend. */
 class OhttpCodecRequest(
     val method: String,
@@ -140,8 +188,8 @@ class OhttpVerifiedKey(
 interface OhttpResponseOpener : java.io.Closeable {
     /**
      * Classifies the relay's answer (its outer [outerStatus], [contentType] and [body]) and, if it
-     * is a sealed response, opens it. [attempt] is 0 for the first post of a request and 1 for the
-     * post after an [OhttpCompletion.RefetchKeyConfig].
+     * is a sealed response, opens it. [attempt] is 0 for the post of a request (a request is never
+     * posted again after an [OhttpCompletion.RefetchKeyConfig]; 1 classifies an outer 400/422 as refused).
      *
      * The opener is consumed whatever happens, an exception included: never call [close] afterwards.
      *
@@ -232,21 +280,27 @@ sealed interface OhttpCompletion {
     ) : OhttpCompletion
 
     /**
-     * The gateway does not know the key configuration: fetch it again, seal the request again and
-     * post once more. Never returned for [OhttpResponseOpener.open] with an `attempt` of 1.
+     * An outer 400 or 422: the gateway could not open the request (a key rotation, among others). Drop the
+     * kept key configuration, so that the next request fetches it afresh, and fail this request as
+     * refused. Never send it again: an outer status, which anything between the client and the gateway
+     * can write, does not prove that the request did not run. Never returned for
+     * [OhttpResponseOpener.open] with an `attempt` of 1.
      */
     data object RefetchKeyConfig : OhttpCompletion
 
     /**
-     * The relay or the gateway refused the request; [detail] is a bounded prefix of the body: at most 120
-     * characters of printable ASCII, anything else replaced by `?`.
+     * The relay or the gateway refused the request; [detail] is the size of its body, `<N bytes>` (empty
+     * for none), never its text.
      */
     class Refused(
         val status: Int,
         val detail: String,
     ) : OhttpCompletion
 
-    /** A success status not labelled `message/ohttp-chunked-res`. */
+    /**
+     * A success status not labelled `message/ohttp-chunked-res`; [contentType] is a fixed media type
+     * (`text/html`, `text/*`, ...) or `<not a media type>`, never the relay's own text.
+     */
     class WrongMediaType(
         val contentType: String,
     ) : OhttpCompletion
@@ -263,7 +317,7 @@ sealed interface OhttpCompletion {
  * @property dropBeforeRefetch whether the cached key is discarded before the fetch that replaces it
  * @property traceOnKeyFetch whether the key fetch carries `X-Client-Trace-Id` too
  * @property bodyWindow how many bytes of a refusal body are read for [OhttpCompletion.Refused], -1 for all (its
- *   detail quotes at most 120 characters of them)
+ *   detail gives their count only)
  */
 @Suppress("LongParameterList")
 class OhttpProfileInfo(

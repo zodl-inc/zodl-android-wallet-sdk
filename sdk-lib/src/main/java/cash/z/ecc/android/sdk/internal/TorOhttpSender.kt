@@ -7,6 +7,7 @@ import cash.z.ecc.android.sdk.internal.model.TorHttpCancelledException
 import cash.z.ecc.android.sdk.internal.model.TorHttpTimeoutException
 import cash.z.ecc.android.sdk.internal.model.TorHttpTransportException
 import co.electriccoin.lightwallet.client.OhttpException
+import co.electriccoin.lightwallet.client.OhttpResponseTooLargeException
 import co.electriccoin.lightwallet.client.OhttpSender
 import java.io.InputStream
 import java.net.HttpURLConnection
@@ -174,7 +175,7 @@ class TorOhttpSender internal constructor(
      */
     private fun ByteArray.requireWithinSizeLimit(maxBytes: Int): ByteArray {
         if (size > maxBytes) {
-            throw OhttpException("Response exceeded the $maxBytes byte limit (Tor path)")
+            throw OhttpResponseTooLargeException("Response exceeded the $maxBytes byte limit (Tor path)")
         }
         return this
     }

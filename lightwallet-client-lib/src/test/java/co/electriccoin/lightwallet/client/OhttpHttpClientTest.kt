@@ -257,8 +257,8 @@ class OhttpHttpClientTest {
     fun `a testnet client seals to the testnet gateway through the testnet relay`() {
         val cases =
             listOf(
-                Triple(false, "ohttp-gateway.example", "https://relay-prod.zodl.com/relay"),
-                Triple(true, "ohttp-gateway-testnet.example", "https://relay-dev.zodl.com/relay"),
+                Triple(false, "ohttp-gateway.example", "https://relay-mainnet.example/relay"),
+                Triple(true, "ohttp-gateway-testnet.example", "https://relay-testnet.example/relay"),
             )
         for ((testnet, gateway, relay) in cases) {
             val codec = FakeOhttpCodec()

@@ -21,7 +21,10 @@ import java.util.Locale
  *   requests sent through it: a bare DNS host name (no scheme, port, path or trailing dot).
  * @param relayUrl the URL sealed requests are posted to: `https://`, a host (a DNS name or an IP
  *   literal), an optional numeric port and an optional path, without userinfo, query, fragment,
- *   backslash, whitespace or control characters.
+ *   backslash, whitespace or control characters. Or several relays in front of the gateway, separated
+ *   by `,` with each entry after the first starting `https://` (`https://relay-a.example/relay,` +
+ *   `https://relay-b.example/relay`, at most 8, no relay twice): the first is the stable relay (the key
+ *   configuration source, the route's identity), and every request goes to one of them.
  * @param keysDnsName the DNS TXT name of the gateway's signed key configuration, its last-resort
  *   source: a bare DNS host name.
  * @param signingPublicKey the key the gateway's key configuration is signed with: a raw Ed25519 public

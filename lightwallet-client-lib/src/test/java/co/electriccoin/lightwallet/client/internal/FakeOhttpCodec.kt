@@ -30,7 +30,10 @@ import java.util.concurrent.atomic.AtomicLong
  *   [OhttpResponseOpener.close], exactly once ([liveOpeners] is what is left); every stream must be
  *   closed ([liveStreams] is what is left);
  * - [complete] classifies like the core's Android profile: an outer 400 or 422 on the first
- *   attempt asks for a new key, another non-200 status is a refusal, 200 is [answer].
+ *   attempt asks for a new key, another non-200 status is a refusal (its detail the size of the body),
+ *   200 is [answer];
+ * - with a [relayList], the testnet gateway has several relays: [chooseRelayFor] answers [choices] in
+ *   turn, and the outcome reports are recorded.
  */
 internal class FakeOhttpCodec(
     private val profile: OhttpProfileInfo = PROFILE,
@@ -171,11 +174,51 @@ internal class FakeOhttpCodec(
     override fun profileInfo(): OhttpProfileInfo = profile
 
     override fun relayUrlFor(gatewayHost: String): String? =
-        when (gatewayHost) {
-            "ohttp-gateway.example" -> "https://relay-prod.zodl.com/relay"
-            "ohttp-gateway-testnet.example" -> "https://relay-dev.zodl.com/relay"
-            else -> null
-        }
+        relayList.firstOrNull()?.takeIf { gatewayHost == "ohttp-gateway-testnet.example" }
+            ?: when (gatewayHost) {
+                "ohttp-gateway.example" -> "https://relay-mainnet.example/relay"
+                "ohttp-gateway-testnet.example" -> "https://relay-testnet.example/relay"
+                else -> null
+            }
+
+    /**
+     * The relay list of the testnet gateway, as a configuration with several relays gives it; empty (the
+     * default) for the single relay of [relayUrlFor].
+     */
+    var relayList: List<String> = emptyList()
+
+    /** What [chooseRelayFor] answers, in turn (the native choice is random); then the first relay. */
+    val choices = ArrayDeque<String>()
+
+    /** Every [chooseRelayFor] call. */
+    var chooseCalls = 0
+
+    /** The relays reported by [noteRelayFailure] and [noteRelaySuccess], in order, with their age (ns). */
+    val relayFailures = mutableListOf<Pair<String, Long>>()
+    val relaySuccesses = mutableListOf<Pair<String, Long>>()
+
+    override fun relaysFor(gatewayHost: String): List<String> =
+        relayList.takeIf { it.isNotEmpty() && gatewayHost == "ohttp-gateway-testnet.example" }
+            ?: listOfNotNull(relayUrlFor(gatewayHost))
+
+    override fun chooseRelayFor(gatewayHost: String): String? {
+        chooseCalls++
+        return choices.removeFirstOrNull() ?: relayUrlFor(gatewayHost)
+    }
+
+    override fun noteRelayFailure(
+        relayUrl: String,
+        sentNanosAgo: Long,
+    ) {
+        relayFailures += relayUrl to sentNanosAgo
+    }
+
+    override fun noteRelaySuccess(
+        relayUrl: String,
+        sentNanosAgo: Long,
+    ) {
+        relaySuccesses += relayUrl to sentNanosAgo
+    }
 
     override fun signedConfigUrl(relayUrl: String): String {
         signedConfigUrls.add(relayUrl)
@@ -234,7 +277,8 @@ internal class FakeOhttpCodec(
             }
 
             outerStatus != HTTP_OK -> {
-                OhttpCompletion.Refused(outerStatus, String(body))
+                // As the core: the size of the body, never its text.
+                OhttpCompletion.Refused(outerStatus, if (body.isEmpty()) "" else "<${body.size} bytes>")
             }
 
             else -> {
@@ -406,5 +450,30 @@ class ExampleGatewaysRule : org.junit.rules.ExternalResource() {
 
     override fun after() {
         previous?.let { OhttpEndpoints.gatewayHosts = it }
+    }
+}
+
+/** An [OhttpResponseSink] that records what it gets; [failOnHead] makes its [onHead] throw that. */
+internal class RecordingSink(
+    private val failOnHead: Throwable? = null,
+) : OhttpResponseSink {
+    var status: Int? = null
+    val data = ByteArrayOutputStream()
+    var ended = false
+
+    override fun onHead(
+        status: Int,
+        headers: List<Pair<String, String>>,
+    ) {
+        failOnHead?.let { throw it }
+        this.status = status
+    }
+
+    override fun onData(bytes: ByteArray) = data.write(bytes)
+
+    override fun onTrailers(trailers: List<Pair<String, String>>) = Unit
+
+    override fun onEnd() {
+        ended = true
     }
 }

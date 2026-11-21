@@ -15,6 +15,7 @@ import co.electriccoin.lightwallet.client.OhttpException
 import co.electriccoin.lightwallet.client.OhttpInternalException
 import co.electriccoin.lightwallet.client.OhttpProfileInfo
 import co.electriccoin.lightwallet.client.OhttpRequestTooLargeException
+import co.electriccoin.lightwallet.client.OhttpResponseTooLargeException
 import co.electriccoin.lightwallet.client.OhttpResponseDecoder
 import co.electriccoin.lightwallet.client.OhttpResponseEvents
 import co.electriccoin.lightwallet.client.OhttpResponseHead
@@ -115,6 +116,22 @@ class RustOhttpTool private constructor() : OhttpCodec {
     override fun profileInfo(): OhttpProfileInfo = profile
 
     override fun relayUrlFor(gatewayHost: String): String? = nativeRelayUrlFor(gatewayHost)
+
+    override fun relaysFor(gatewayHost: String): List<String> = nativeRelaysFor(gatewayHost).toList()
+
+    override fun chooseRelayFor(gatewayHost: String): String? = nativeChooseRelayFor(gatewayHost)
+
+    override fun noteRelayFailure(
+        relayUrl: String,
+        sentNanosAgo: Long,
+    ) = nativeRelayNoteFailure(relayUrl, sentNanosAgo)
+
+    override fun noteRelaySuccess(
+        relayUrl: String,
+        sentNanosAgo: Long,
+    ) = nativeRelayNoteSuccess(relayUrl, sentNanosAgo)
+
+    override fun relayStatusFailsOver(status: Int): Boolean = nativeRelayStatusFailsOver(status)
 
     override fun noteRelayBackoff(
         relayUrl: String,
@@ -295,7 +312,8 @@ class RustOhttpTool private constructor() : OhttpCodec {
          * Maps a failure of the native core to the exceptions of the [OhttpCodec] contract: a rejected
          * key configuration is a [KeyConfigVerificationFailedException], an answer that does not open
          * (AEAD, chunk framing, Binary HTTP) an [OhttpInternalException], a request over the size cap
-         * ([sealing]) an [OhttpRequestTooLargeException], anything else an [OhttpException].
+         * ([sealing]) an [OhttpRequestTooLargeException], an answer over it an [OhttpResponseTooLargeException],
+         * anything else an [OhttpException].
          */
         internal fun mapFailure(
             e: JniOhttpException,
@@ -305,6 +323,7 @@ class RustOhttpTool private constructor() : OhttpCodec {
                 e.kind == KIND_KEY_CONFIG -> KeyConfigVerificationFailedException(e.message.orEmpty(), e)
                 e.kind in ANSWER_DOES_NOT_OPEN -> OhttpInternalException(e.message.orEmpty(), e)
                 sealing && e.kind == KIND_TOO_LARGE -> OhttpRequestTooLargeException(e.message.orEmpty(), e)
+                e.kind == KIND_TOO_LARGE -> OhttpResponseTooLargeException(e.message.orEmpty(), e)
                 else -> OhttpException(e.message.orEmpty(), cause = e)
             }
 
@@ -396,6 +415,35 @@ class RustOhttpTool private constructor() : OhttpCodec {
          */
         @JvmStatic
         private external fun nativeRelayUrlFor(gatewayHost: String): String?
+
+        /**
+         * The relays of the gateway [gatewayHost] in configuration order, the first being [nativeRelayUrlFor];
+         * empty when the host is not the gateway of a network the installed configuration turns on.
+         */
+        @JvmStatic
+        private external fun nativeRelaysFor(gatewayHost: String): Array<String>
+
+        /** The relay for one post to [gatewayHost] (a fresh choice per call with a relay list), or null. */
+        @JvmStatic
+        private external fun nativeChooseRelayFor(gatewayHost: String): String?
+
+        /** Reports a failure at the relay of the post sent [sentNanosAgo] ns ago through [relayUrl]. */
+        @JvmStatic
+        private external fun nativeRelayNoteFailure(
+            relayUrl: String,
+            sentNanosAgo: Long,
+        )
+
+        /** Reports that the answer to the post sent [sentNanosAgo] ns ago through [relayUrl] completed. */
+        @JvmStatic
+        private external fun nativeRelayNoteSuccess(
+            relayUrl: String,
+            sentNanosAgo: Long,
+        )
+
+        /** Whether an outer [status] counts as its relay's failure (`relay_status_fails_over`). */
+        @JvmStatic
+        private external fun nativeRelayStatusFailsOver(status: Int): Boolean
 
         @JvmStatic
         private external fun nativeRelayBackoffNote(
