@@ -1029,6 +1029,7 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustOhttpTool_nativeC
         for i in 0..count {
             let url = JString::from(env.get_object_array_element(&ineligible, i)?);
             excluded.push(java_string_to_rust(env, &url)?);
+            env.delete_local_ref(url)?;
         }
         let networks = installed_networks();
         match choose_relay_excluding(&networks, &gateway_host, &excluded) {
@@ -2292,7 +2293,7 @@ mod tests {
     }
 
     #[test]
-    fn a_relay_probe_crosses_the_jni_boundary_bit_for_bit() {
+    fn a_relay_probe_survives_the_rust_jlong_cast_round_trip_bit_for_bit() {
         for raw in [0, 1, 0x7fff_ffff_ffff_ffff, 0x8000_0000_0000_0000, u64::MAX] {
             let probe = RelayProbe::from_raw(raw);
             assert_eq!(probe_from_jni(probe_to_jni(probe)).to_raw(), raw);

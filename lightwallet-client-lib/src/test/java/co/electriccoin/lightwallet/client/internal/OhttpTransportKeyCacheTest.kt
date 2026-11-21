@@ -118,4 +118,37 @@ class OhttpTransportKeyCacheTest {
         assertArrayEquals(newer, runBlocking { transport.keyConfig() })
         assertEquals(2, sender.getCalls.size)
     }
+
+    @Test
+    fun `a refusal of the old key while a forced refresh is in flight keeps the refresh from installing`() {
+        // dropBeforeRefetch = true: the forced refresh empties the cache before it fetches.
+        val codec = FakeOhttpCodec()
+        val old = ByteArray(33) { 7 }
+        val fetching = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val refreshed = java.util.concurrent.CompletableFuture<ByteArray>()
+        val transport = transport(codec, initialKey = old)
+        sender.queueGet {
+            fetching.countDown()
+            release.await(10, java.util.concurrent.TimeUnit.SECONDS)
+            "envelope".toByteArray()
+        }
+        sender.queuePost {
+            // While this request (sealed to the old key) is in flight, a forced refresh empties the cache and
+            // starts its fetch; then the gateway refuses the old key.
+            Thread { refreshed.complete(runBlocking { transport.keyConfig(forceRefresh = true) }) }.start()
+            assertTrue(fetching.await(10, java.util.concurrent.TimeUnit.SECONDS))
+            throw OhttpException("Relay/gateway returned HTTP 400", 400)
+        }
+        sender.queueGet { "envelope".toByteArray() }
+
+        assertFailsWith<OhttpException> { runBlocking { transport.roundTrip(request, timeoutMs = 5_000) } }
+        assertArrayEquals(old, codec.sealedKeys.single())
+        release.countDown()
+        refreshed.get(10, java.util.concurrent.TimeUnit.SECONDS)
+
+        runBlocking { transport.keyConfig() }
+
+        assertEquals("the refresh that began before the refusal installed nothing", 2, sender.getCalls.size)
+    }
 }

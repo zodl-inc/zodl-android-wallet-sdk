@@ -216,7 +216,16 @@ internal class FakeOhttpCodec(
     /** The probe the choice of a relay hands out, per relay ([OhttpRelayChoice.NO_PROBE] when absent). */
     val probes = mutableMapOf<String, ULong>()
 
-    /** As the native selector: the next of [choices] unless ineligible, else the first eligible relay in order. */
+    /** Relays the native selector holds out after a failure: passed over while another eligible one is not. */
+    val held = mutableSetOf<String>()
+
+    /** A relay URL outside the list that [chooseRelayWhere] answers instead (a broken codec). */
+    var foreignChoice: String? = null
+
+    /**
+     * As the native selector: among the eligible relays (not in [ineligible]), those not [held] (all of them
+     * when every one is held); of these the next of [choices] if it is one, else the first in list order.
+     */
     override fun chooseRelayWhere(
         gatewayHost: String,
         ineligible: Set<String>,
@@ -224,8 +233,11 @@ internal class FakeOhttpCodec(
         chooseCalls++
         ineligibleSeen += ineligible
         if (noRelayCanTakeIt) return null
-        val drawn = choices.removeFirstOrNull() ?: relayUrlFor(gatewayHost)
-        val relay = drawn?.takeIf { it !in ineligible } ?: relaysFor(gatewayHost).firstOrNull { it !in ineligible }
+        foreignChoice?.let { return OhttpRelayChoice(it, OhttpRelayChoice.NO_PROBE) }
+        val eligible = relaysFor(gatewayHost).filter { it !in ineligible }
+        val preferred = eligible.filter { it !in held }.ifEmpty { eligible }
+        val drawn = choices.removeFirstOrNull()
+        val relay = drawn?.takeIf { it in preferred } ?: preferred.firstOrNull()
         return relay?.let { OhttpRelayChoice(it, probes[it] ?: OhttpRelayChoice.NO_PROBE) }
     }
 

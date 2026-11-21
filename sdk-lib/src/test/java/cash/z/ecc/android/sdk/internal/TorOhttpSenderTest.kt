@@ -167,7 +167,7 @@ class TorOhttpSenderTest {
     @Test
     fun `422 ohttp-key response carries status and the size of the problem body, not its text`(): Unit =
         runBlocking {
-            val problem = """{"type":"https://zodl.com/problems/ohttp-key","status":422}"""
+            val problem = """{"type":"https://example.com/problems/ohttp-key","status":422}"""
             val transport = FakeTransport { jniResponse(422, problem.toByteArray()) }
 
             val thrown =

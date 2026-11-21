@@ -521,11 +521,10 @@ internal class OhttpTransport(
      * before the request left ([RequestNotSent]: connecting, the TLS handshake), which [post] reports by
      * throwing [NotSent]. Never after anything was sent, and never on a failure the sender did not mark.
      *
-     * The move goes to the next relay in list order after the one that could not take the post (wrapping
-     * around) that is not paused and that the selector lets take it ([moveTarget]); it may land on a relay
-     * the selector holds out after a failure, since a hold is advice and nothing was sent yet. Every post
-     * carries the [OhttpRelayChoice.probe] of its own choice to its report, so that only the report of a
-     * relay's current probe ends that probe.
+     * The move is one more choice of the core ([moveTarget]), with the relay that could not take the post and
+     * the paused ones ineligible, so it follows the selector (a healthy relay before a held one) and carries the
+     * [OhttpRelayChoice.probe] of its own choice. Every post carries the probe of its own choice to its report,
+     * so that only the report of a relay's current probe ends that probe.
      *
      * Every post gets [request] sealed afresh to [key], and [post] spends or frees that opener. The relay is
      * chosen only once the request can be sent (the call's time is not up, the sealing worked): a choice may
@@ -567,7 +566,7 @@ internal class OhttpTransport(
                 movedFrom == null &&
                     currentCoroutineContext().isActive &&
                     deadline.remainingMsOrNull() != null &&
-                    moveCandidates(relay.url).isNotEmpty()
+                    relays.any { it != relay.url && !isPaused(it) }
             if (!canMove) throw failure
             logger("OHTTP request not sent through its relay; moving it to another relay of the list")
             movedFrom = relay.url to failure
@@ -579,7 +578,12 @@ internal class OhttpTransport(
      * over those this transport has paused itself ([RelayBackoff]: its Tor pauses, kept apart from the native
      * table, included), so that a choice it cannot use never spends a relay's probe. When no relay of the list
      * can take the request now, the request fails here, nothing sent: with the pause of a relay if one is
-     * paused, else as no relay available.
+     * paused, else as no relay available. A relay outside this transport's list fails closed the same way.
+     *
+     * A choice may make its request the relay's probe after a hold. A probe can still be abandoned without a
+     * report: the request moves off the relay because the relay was found paused just before the post, or the
+     * caller is cancelled before the post. The selector then lets the next probe through once its probe window
+     * passes; no request is sent twice for it.
      */
     private fun chooseRelay(): OhttpRelayChoice {
         if (!severalRelays) return OhttpRelayChoice(relayUrl, OhttpRelayChoice.NO_PROBE)
@@ -589,27 +593,24 @@ internal class OhttpTransport(
             throw relays.firstNotNullOfOrNull(::pauseOf)
                 ?: OhttpException("No relay of the list can take the request now; nothing was sent")
         }
-        return chosen.takeIf { it.url in relays } ?: OhttpRelayChoice(relayUrl, OhttpRelayChoice.NO_PROBE)
-    }
-
-    /** The relays after [failed] in list order (wrapping around) that are not paused: where a move may go. */
-    private fun moveCandidates(failed: String): List<String> {
-        val from = relays.indexOf(failed)
-        return (1 until relays.size)
-            .map { relays[(from + it) % relays.size] }
-            .filterNot(::isPaused)
+        return ofThisList(chosen)
     }
 
     /**
-     * The relay a request that could not go through [failed] moves to: the first of [moveCandidates] the
-     * selector lets take it, each asked alone (every other relay ineligible), so that the move keeps the list
-     * order and still gets the [OhttpRelayChoice.probe] of its own choice. Null when none can take it now
-     * (its probe is out).
+     * The relay a request that could not go through [failed] moves to: one more choice of the core, with
+     * [failed] and the paused relays ineligible, taken as the core returns it with its probe. Null when none can
+     * take it now (every eligible one has its probe out).
      */
     private fun moveTarget(failed: String): OhttpRelayChoice? =
-        moveCandidates(failed).firstNotNullOfOrNull { candidate ->
-            codec.chooseRelayWhere(gatewayHost, relays.toSet() - candidate)?.takeIf { it.url == candidate }
+        codec.chooseRelayWhere(gatewayHost, relays.filter(::isPaused).toSet() + failed)?.let(::ofThisList)
+
+    /** [choice], refused (nothing sent) when its relay is not one of this transport's list. */
+    private fun ofThisList(choice: OhttpRelayChoice): OhttpRelayChoice {
+        if (choice.url !in relays) {
+            throw OhttpException("The relay chosen is not one of this transport's relays; nothing was sent")
         }
+        return choice
+    }
 
     /** The refusal of a post through [relay] while it is paused, or null. */
     private fun pauseOf(relay: String): Throwable? =
@@ -691,17 +692,25 @@ internal class OhttpTransport(
         throw refused
     }
 
-    /** Drops [key] from the cache if it is still the cached one (another request may have fetched a newer one). */
+    /**
+     * Drops [key] from the cache if it is still the cached one (another request may have fetched a newer one),
+     * and moves the cache generation on unless a different key is cached.
+     */
     private fun dropKey(key: ByteArray) =
         synchronized(lock) {
-            if (cachedKey?.contentEquals(key) != true) return@synchronized
-            if (profile.dropBeforeRefetch) {
-                cachedKey = null
-                cachedExpiry = null
-            } else {
-                refetchDue = true
+            val cached = cachedKey
+            // Another request installed a newer key meanwhile: it stays.
+            if (cached != null && !cached.contentEquals(key)) return@synchronized
+            if (cached != null) {
+                if (profile.dropBeforeRefetch) {
+                    cachedKey = null
+                    cachedExpiry = null
+                } else {
+                    refetchDue = true
+                }
             }
-            // A fetch that began before this drop may bring the dropped key back: it installs nothing.
+            // A fetch that began before this drop (a refresh that already emptied the cache included) may bring
+            // the rejected key back: it installs nothing.
             cacheGeneration++
         }
 

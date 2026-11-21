@@ -154,7 +154,7 @@ class OhttpTransportRelayListTest {
     fun `a choice that is no probe reports none, and a move reports the probe of the move's own choice`() {
         val moveProbe = 42uL
         codec.probes[relayC] = moveProbe
-        codec.choices += relayB
+        codec.choices += listOf(relayB, relayC)
         sender.queuePost { throw notSent() }
         sender.queuePost { "answer".toByteArray() }
 
@@ -163,8 +163,8 @@ class OhttpTransportRelayListTest {
         assertEquals(listOf(relayB, relayC), posted())
         assertEquals(listOf(OhttpRelayChoice.NO_PROBE), codec.failureProbes)
         assertEquals(listOf(moveProbe), codec.successProbes)
-        // The move asked for exactly the next relay in list order: every other relay ineligible.
-        assertEquals(setOf(relayA, relayB), codec.ineligibleSeen.last())
+        // The move is one more choice of the core, with the relay that could not take the post ineligible.
+        assertEquals(setOf(relayB), codec.ineligibleSeen.last())
     }
 
     @Test
@@ -203,14 +203,14 @@ class OhttpTransportRelayListTest {
 
     @Test
     fun `a request whose connection failed moves once to another relay, sealed afresh`() {
-        codec.choices += relayB
+        codec.choices += listOf(relayB, relayC)
         sender.queuePost { throw notSent() }
         sender.queuePost { "answer".toByteArray() }
 
         val response = runBlocking { transport().roundTrip(request, 10_000) }
 
         assertSame(codec.answer, response)
-        assertEquals("the next relay in list order", listOf(relayB, relayC), posted())
+        assertEquals("the core's choice for the move", listOf(relayB, relayC), posted())
         assertEquals(2, codec.sealedBodies.size)
         assertNotEquals(String(codec.sealedBodies[0]), String(codec.sealedBodies[1]))
         assertEquals(listOf(relayB), codec.relayFailures.map { it.first })
@@ -219,7 +219,7 @@ class OhttpTransportRelayListTest {
     }
 
     @Test
-    fun `a move goes on in list order and wraps around, passing over paused relays`() {
+    fun `a move passes over the paused relays and the one that could not take the post`() {
         val first = "https://relay-list-wrap-1.example/relay"
         val second = "https://relay-list-wrap-2.example/relay"
         val third = "https://relay-list-wrap-3.example/relay"
@@ -231,8 +231,34 @@ class OhttpTransportRelayListTest {
 
         runBlocking { transport(relayUrl = first).roundTrip(request, 10_000) }
 
-        // After the last relay comes the first, which is paused: the second takes the post.
+        // The first is paused and the third could not take it: the second does.
         assertEquals(listOf(third, second), posted())
+        assertEquals(setOf(first, third), codec.ineligibleSeen.last())
+    }
+
+    @Test
+    fun `held B, healthy C - the move goes to C`() {
+        codec.held += relayB
+        codec.choices += relayA
+        sender.queuePost { throw notSent() }
+        sender.queuePost { "answer".toByteArray() }
+
+        runBlocking { transport().roundTrip(request, 10_000) }
+
+        // B comes next in list order, but the core holds it out while C is healthy: the move follows the core.
+        assertEquals(listOf(relayA, relayC), posted())
+    }
+
+    @Test
+    fun `a relay outside the list fails closed with nothing sent`() {
+        codec.foreignChoice = "https://relay-not-of-the-list.example/relay"
+
+        val thrown = assertFailsWith<OhttpException> { runBlocking { transport().roundTrip(request, 10_000) } }
+
+        assertEquals(null, thrown.httpStatus)
+        assertTrue(sender.postCalls.isEmpty())
+        assertEquals("the sealing is freed", 1, codec.freed.size)
+        assertTrue(codec.liveOpeners.isEmpty())
     }
 
     @Test
@@ -253,7 +279,7 @@ class OhttpTransportRelayListTest {
 
     @Test
     fun `a request moves at most once`() {
-        codec.choices += relayB
+        codec.choices += listOf(relayB, relayC)
         sender.queuePost { throw notSent() }
         val second = notSent()
         sender.queuePost { throw second }
