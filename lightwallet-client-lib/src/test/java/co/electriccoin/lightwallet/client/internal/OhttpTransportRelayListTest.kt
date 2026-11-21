@@ -244,6 +244,27 @@ class OhttpTransportRelayListTest {
     }
 
     @Test
+    fun `a call whose time runs out while sealing frees the opener and draws no relay`() {
+        val slow =
+            object : co.electriccoin.lightwallet.client.OhttpCodec by codec {
+                override fun encapsulate(
+                    key: ByteArray,
+                    request: OhttpCodecRequest,
+                ) = codec.encapsulate(key, request).also { Thread.sleep(300) }
+            }
+        val transport =
+            OhttpTransport(relayA, "ohttp-gateway-testnet.example", slow, sender, initialKey = FakeOhttpCodec.KEY)
+
+        assertFailsWith<SocketTimeoutException> { runBlocking { transport.roundTrip(request, 100) } }
+
+        assertEquals(1, codec.sealedBodies.size)
+        assertEquals("the sealing is freed", 1, codec.freed.size)
+        assertTrue(codec.liveOpeners.isEmpty())
+        assertEquals(0, codec.chooseCalls)
+        assertTrue(sender.postCalls.isEmpty())
+    }
+
+    @Test
     fun `no relay is chosen for a request that cannot be sent`() {
         // A choice may make its request the probe of a relay whose hold ended: only a request that will be
         // posted draws one.

@@ -539,9 +539,19 @@ internal class OhttpTransport(
         var chosen: String? = null
         var moved = false
         while (true) {
-            val timeoutMs = deadline.remainingMs()
+            // The call's time is checked before sealing, and the post's own time read after it.
+            deadline.remainingMs()
             val sealed = codec.encapsulate(key, request)
-            val relay = chosen ?: chooseRelay()
+            val (timeoutMs, relay) =
+                try {
+                    deadline.remainingMs() to (chosen ?: chooseRelay())
+                } catch (
+                    @Suppress("TooGenericExceptionCaught") e: Throwable
+                ) {
+                    // Not posted: the native opener is freed here, never left behind.
+                    sealed.opener.close()
+                    throw e
+                }
             val failure =
                 pauseOf(relay)?.also { sealed.opener.close() } ?: try {
                     return post(relay, timeoutMs, sealed)
