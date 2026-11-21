@@ -3,6 +3,7 @@ package co.electriccoin.lightwallet.client.internal
 import co.electriccoin.lightwallet.client.OhttpCodecRequest
 import co.electriccoin.lightwallet.client.OhttpException
 import co.electriccoin.lightwallet.client.OhttpInternalException
+import co.electriccoin.lightwallet.client.OhttpRequestTooLargeException
 import co.electriccoin.lightwallet.client.OhttpResponseTooLargeException
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertArrayEquals
@@ -246,7 +247,7 @@ class OhttpTransportRelayListTest {
     fun `no relay is chosen for a request that cannot be sent`() {
         // A choice may make its request the probe of a relay whose hold ended: only a request that will be
         // posted draws one.
-        val tooLarge = co.electriccoin.lightwallet.client.OhttpRequestTooLargeException("over the cap")
+        val tooLarge = OhttpRequestTooLargeException("over the cap")
         val failing =
             object : co.electriccoin.lightwallet.client.OhttpCodec by codec {
                 override fun encapsulate(
