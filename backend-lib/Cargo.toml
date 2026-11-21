@@ -128,9 +128,9 @@ serde_json = "1"
 # type), and both share one relay backoff table and one relay selector. 2.2.0 and later read a relay list
 # (`relay_url` = `URL,URL`): the Kotlin transport chooses the relay of every post
 # (`nativeChooseRelayForWhere`, only for a post it will send and never a relay it has paused itself:
-# 2.3.0 and later may make it a relay's probe) and reports its outcome. 2.4.0 is patched below until it
-# is published; the engine's `^2.1.0` resolves to the same 2.4.0, so the graph keeps one copy of the
-# crate.
+# 2.3.0 and later may make it a relay's probe) and reports its outcome with the probe token of its
+# choice (2.4.0). From crates.io; the engine's `^2.1.0` resolves to the same 2.4.0, so the graph keeps
+# one copy of the crate.
 zodl-ohttp-client = { version = "2.4.0", default-features = false }
 tonic = "0.14"
 
@@ -368,9 +368,6 @@ zip321 = { git = "https://github.com/zcash/librustzcash", rev = "9a3ffd33a8cd05b
 # and zodl-ohttp-client 2.x, so that the engine links the one copy of the crate this library uses.
 # Remove this and take the Slipstream release that carries them from crates.io before merging.
 zodl-slipstream = { git = "https://github.com/zodl-inc/slipstream-internal.git", rev = "2d23dd1fabcd4a0183fad171a46813934968df09" }
-# zodl-ohttp-client 2.4.0 (relay choice with the caller's criterion and probe tokens, answered
-# refusals), unreleased: the commit of zodl-inc/zodl-ohttp#64. Remove this and take 2.4.0 from crates.io once it is published.
-zodl-ohttp-client = { git = "https://github.com/zodl-inc/zodl-ohttp", rev = "be52a5b15e97220528f6e53897a4fdc159f4eb30" }
 
 # The Ledger tests build the Orchard proving key once, to extract and verify a proof-bearing
 # transaction a device signed. Key generation synthesizes the Orchard circuit, which takes minutes
