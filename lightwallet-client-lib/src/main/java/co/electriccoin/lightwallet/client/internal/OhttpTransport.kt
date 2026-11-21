@@ -86,6 +86,12 @@ internal class OhttpTransport(
      * that keeps the key until its replacement arrives: the next [keyConfig] fetches afresh.
      */
     private var refetchDue = false
+
+    /**
+     * Moves on with every change of the cached key (an install or a drop), so that a fetch that began before
+     * a change does not undo it: such a fetch installs nothing (see [keyConfig]).
+     */
+    private var cacheGeneration = 0L
     private val clientTrace: OhttpClientTrace? =
         if (OhttpDebugFlags.allowTracePrefix) {
             ohttpClientTraceIdPrefix?.let { OhttpClientTrace(it) }
@@ -139,26 +145,27 @@ internal class OhttpTransport(
      * most [KEY_FETCH_TIMEOUT_MS]) bounds every relay fetch and every DNS attempt together; with a list the
      * stable relay gets half of it (3 s to 10 s), each other relay an equal part of what is left. A failed
      * fetch does not hold a relay out of the choice of posts.
+     *
+     * A fetched key is cached only if the cache did not change while it was fetched (no install, no drop
+     * after an outer 400/422): otherwise a usable key another request installed meanwhile is returned, else
+     * the fetched key is used for this call without being cached.
      */
     suspend fun keyConfig(
         forceRefresh: Boolean = false,
         timeoutMs: Int = KEY_FETCH_TIMEOUT_MS,
     ): ByteArray {
         val nowSeconds = System.currentTimeMillis() / MILLIS_PER_SECOND
-        synchronized(lock) {
-            val force = forceRefresh || refetchDue
-            if (force && profile.dropBeforeRefetch) {
-                cachedKey = null
-                cachedExpiry = null
+        val startedAt =
+            synchronized(lock) {
+                val force = forceRefresh || refetchDue
+                if (force && profile.dropBeforeRefetch && cachedKey != null) {
+                    cachedKey = null
+                    cachedExpiry = null
+                    cacheGeneration++
+                }
+                cachedUsable(nowSeconds)?.takeIf { !force }?.let { return it }
+                cacheGeneration
             }
-            val cached = cachedKey
-            val expiry = cachedExpiry
-            // A pre-seeded key without an expiry (test-only) never expires.
-            val fresh = expiry == null || expiry - nowSeconds > profile.cacheRefreshMarginSecs
-            if (!force && cached != null && fresh) {
-                return cached
-            }
-        }
 
         // Configuration errors fail closed, before any request and without the DNS fallback.
         val sources = keySources
@@ -168,11 +175,25 @@ internal class OhttpTransport(
         logger("OHTTP signed key config verified: network=${verified.network}, valid_until=${verified.notAfter}")
 
         synchronized(lock) {
+            if (cacheGeneration != startedAt) {
+                // The cache changed while this fetch ran: keep what it holds now.
+                return cachedUsable(currentSeconds()) ?: verified.key
+            }
             cachedKey = verified.key
             cachedExpiry = verified.notAfter
             refetchDue = false
+            cacheGeneration++
         }
         return verified.key
+    }
+
+    /** The cached key if it may be used at [nowSeconds] (and no refetch is due), else null. Under [lock]. */
+    private fun cachedUsable(nowSeconds: Long): ByteArray? {
+        val cached = cachedKey ?: return null
+        val expiry = cachedExpiry
+        // A pre-seeded key without an expiry (test-only) never expires.
+        val fresh = expiry == null || expiry - nowSeconds > profile.cacheRefreshMarginSecs
+        return cached.takeIf { fresh && !refetchDue }
     }
 
     /** [keyConfig]'s fetch: every relay of [sources] (relay, envelope URL) in turn, then DNS. */
@@ -622,6 +643,8 @@ internal class OhttpTransport(
             } else {
                 refetchDue = true
             }
+            // A fetch that began before this drop may bring the dropped key back: it installs nothing.
+            cacheGeneration++
         }
 
     @Suppress("ThrowsCount")

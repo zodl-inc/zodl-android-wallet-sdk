@@ -6,6 +6,7 @@ import cash.z.ecc.android.sdk.internal.model.TorHttpCancelledException
 import cash.z.ecc.android.sdk.internal.model.TorHttpTimeoutException
 import cash.z.ecc.android.sdk.internal.model.TorHttpTransportException
 import co.electriccoin.lightwallet.client.OhttpException
+import co.electriccoin.lightwallet.client.OhttpResponseTooLargeException
 import co.electriccoin.lightwallet.client.OhttpSender
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
@@ -230,6 +231,28 @@ class TorOhttpSenderTest {
             assertEquals(
                 oversized.size,
                 TorOhttpSender(transport).post("https://relay.example/relay", byteArrayOf(), emptyList(), 1_000).size
+            )
+        }
+
+    @Test
+    fun `a sealed answer past the cap is a size error of this client, not a body cut short`(): Unit =
+        runBlocking {
+            fun sixAndSix() = FakeTransport(chunks = listOf({ ByteArray(6) }, { ByteArray(6) })) { jniResponse(200) }
+
+            // Cut at the cap, the answer would only fail to open, which counts against the relay; a size
+            // error is the client's own limit and never does.
+            assertFailsWith<OhttpResponseTooLargeException> {
+                TorOhttpSender(sixAndSix(), maxSealedResponseBytes = 10).post(RELAY, byteArrayOf(), emptyList(), 1_000)
+            }
+            assertFailsWith<OhttpResponseTooLargeException> {
+                TorOhttpSender(sixAndSix(), maxSealedResponseBytes = 10)
+                    .postStreaming(RELAY, byteArrayOf(), emptyList(), 1_000) { it.readBytes() }
+            }
+            assertEquals(
+                12,
+                TorOhttpSender(sixAndSix(), maxSealedResponseBytes = 12)
+                    .post(RELAY, byteArrayOf(), emptyList(), 1_000)
+                    .size
             )
         }
 

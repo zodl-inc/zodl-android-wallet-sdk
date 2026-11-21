@@ -30,7 +30,9 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   them natively (`nativeRelaysFor`, `nativeChooseRelayFor`, `nativeRelayNoteFailure`, `nativeRelayNoteSuccess`,
   `nativeRelayStatusFailsOver`), sharing the relay selector with the Slipstream engine.
 - `OhttpResponseTooLargeException` (`co.electriccoin.lightwallet.client`, an `OhttpException`): a relay answer
-  larger than the sealed response cap. A size limit of this client, it does not count against the relay.
+  larger than the sealed response cap. A size limit of this client, it does not count against the relay. The Tor
+  sender raises it too for a sealed answer past the cap, which it used to cut short (the answer then failed to
+  open).
 
 ### Changed
 - `zodl-ohttp-client` 2.2.0 (its CHANGELOG, sections "2.0.0" to "2.2.0"), and `zodl-slipstream` 0.6.0 built on it. Every

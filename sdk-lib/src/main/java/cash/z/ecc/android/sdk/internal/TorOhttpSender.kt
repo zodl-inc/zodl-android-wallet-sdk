@@ -26,7 +26,9 @@ import kotlin.coroutines.cancellation.CancellationException
  * [SocketTimeoutException]); a Kotlin-side `withTimeout` could not interrupt the blocking JNI call.
  */
 class TorOhttpSender internal constructor(
-    private val transport: TorHttpTransport
+    private val transport: TorHttpTransport,
+    /** The largest sealed response read (tests pass a small one). */
+    private val maxSealedResponseBytes: Int = OhttpSender.MAX_SEALED_RESPONSE_BYTES
 ) : OhttpSender {
     constructor(torClient: TorClient) : this(TorClientTransport(torClient))
 
@@ -45,13 +47,15 @@ class TorOhttpSender internal constructor(
         return asTransportFailure {
             transport.postStreaming(url, jniHeaders, body, timeoutMs.toLong()) { status, responseHeaders, next ->
                 // Status is known before any body bytes are pulled: choose the read limit now.
-                val maxBytes =
-                    if (status == HttpURLConnection.HTTP_OK) {
-                        OhttpSender.MAX_SEALED_RESPONSE_BYTES
+                val ok = status == HttpURLConnection.HTTP_OK
+                // A sealed answer past its cap is refused (a size error of this client, never the relay's
+                // failure); an error page is only cut at its cap.
+                val input =
+                    if (ok) {
+                        ChunkInputStream(next, maxSealedResponseBytes, refuseBeyond = true)
                     } else {
-                        MAX_ERROR_BODY_BYTES
+                        ChunkInputStream(next, MAX_ERROR_BODY_BYTES, refuseBeyond = false)
                     }
-                val input = ChunkInputStream(next, maxBytes)
                 if (status != HttpURLConnection.HTTP_OK) {
                     // Read at most 64 KiB of the error body. The ChunkInputStream ends at the cap
                     // without pulling another chunk from the native stream.
@@ -64,7 +68,7 @@ class TorOhttpSender internal constructor(
                         retryAfterSeconds = OhttpSender.retryAfterSeconds(retryAfter)
                     )
                 }
-                // 200: read the sealed response, up to MAX_SEALED_RESPONSE_BYTES.
+                // 200: read the sealed response, up to maxSealedResponseBytes.
                 input.readBytes()
             }
         }
@@ -82,13 +86,15 @@ class TorOhttpSender internal constructor(
         return asTransportFailure {
             transport.postStreaming(url, jniHeaders, body, timeoutMs.toLong()) { status, responseHeaders, next ->
                 // ZIP #10: error responses (non-2xx) are bounded to 64 KiB as they are read.
-                val maxBytes =
-                    if (status == HttpURLConnection.HTTP_OK) {
-                        OhttpSender.MAX_SEALED_RESPONSE_BYTES
+                val ok = status == HttpURLConnection.HTTP_OK
+                // A sealed answer past its cap is refused (a size error of this client, never the relay's
+                // failure); an error page is only cut at its cap.
+                val input =
+                    if (ok) {
+                        ChunkInputStream(next, maxSealedResponseBytes, refuseBeyond = true)
                     } else {
-                        MAX_ERROR_BODY_BYTES
+                        ChunkInputStream(next, MAX_ERROR_BODY_BYTES, refuseBeyond = false)
                     }
-                val input = ChunkInputStream(next, maxBytes)
                 if (status != HttpURLConnection.HTTP_OK) {
                     // The status and Retry-After are known from the head; the diagnostic body is read
                     // best-effort, so one that stalls or breaks off does not lose them. The input is
@@ -230,10 +236,15 @@ private fun InputStream.readUpTo(maxBytes: Int): ByteArray {
     return buffer.copyOf(n)
 }
 
-/** A body read from [next] chunk by chunk, refused past [maxBytes]. */
+/**
+ * A body read from [next] chunk by chunk, never pulled past [maxBytes]. With [refuseBeyond] a body longer
+ * than that fails with an [OhttpResponseTooLargeException] (a sealed answer: cut short, it would only fail to
+ * open); without, it ends there (an error page, of which only the start is wanted).
+ */
 private class ChunkInputStream(
     private val next: () -> ByteArray?,
-    private val maxBytes: Int
+    private val maxBytes: Int,
+    private val refuseBeyond: Boolean
 ) : InputStream() {
     private var chunk = ByteArray(0)
     private var pos = 0
@@ -261,7 +272,7 @@ private class ChunkInputStream(
     private fun fill() {
         // ZIP #10: end the stream at maxBytes without pulling another chunk.
         // This prevents the native stream from being read past the cap.
-        if (total >= maxBytes) {
+        if (total >= maxBytes && !refuseBeyond) {
             ended = true
             return
         }
@@ -271,6 +282,9 @@ private class ChunkInputStream(
             return
         }
         val newTotal = total + more.size
+        if (newTotal > maxBytes && refuseBeyond) {
+            throw OhttpResponseTooLargeException("Response exceeded the $maxBytes byte limit (Tor path)")
+        }
         if (newTotal > maxBytes) {
             // This chunk would exceed the limit. Take only what fits.
             val available = (maxBytes - total).toInt()

@@ -311,6 +311,24 @@ class OhttpTransportRelayListTest {
     }
 
     @Test
+    fun `a sender's size refusal while a streamed answer is read is not the relay's failure`() {
+        codec.choices += relayB
+        sender.queuePostStream {
+            object : java.io.InputStream() {
+                override fun read(): Int = throw OhttpResponseTooLargeException("Response exceeded the limit")
+            }
+        }
+
+        assertFailsWith<OhttpResponseTooLargeException> {
+            runBlocking { transport().stream(request, 10_000, RecordingSink()) }
+        }
+
+        assertEquals(listOf(relayB), posted())
+        assertTrue(codec.relayFailures.isEmpty())
+        assertTrue(codec.relaySuccesses.isEmpty())
+    }
+
+    @Test
     fun `a streamed answer is reported once it completed`() {
         codec.choices += relayB
         sender.queuePostStream {
