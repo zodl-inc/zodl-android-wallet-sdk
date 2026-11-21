@@ -174,17 +174,18 @@ internal class OhttpTransport(
 
         logger("OHTTP signed key config verified: network=${verified.network}, valid_until=${verified.notAfter}")
 
-        synchronized(lock) {
+        return synchronized(lock) {
             if (cacheGeneration != startedAt) {
                 // The cache changed while this fetch ran: keep what it holds now.
-                return cachedUsable(currentSeconds()) ?: verified.key
+                cachedUsable(currentSeconds()) ?: verified.key
+            } else {
+                cachedKey = verified.key
+                cachedExpiry = verified.notAfter
+                refetchDue = false
+                cacheGeneration++
+                verified.key
             }
-            cachedKey = verified.key
-            cachedExpiry = verified.notAfter
-            refetchDue = false
-            cacheGeneration++
         }
-        return verified.key
     }
 
     /** The cached key if it may be used at [nowSeconds] (and no refetch is due), else null. Under [lock]. */
