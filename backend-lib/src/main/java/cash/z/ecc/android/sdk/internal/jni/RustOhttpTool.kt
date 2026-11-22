@@ -314,18 +314,29 @@ class RustOhttpTool private constructor() : OhttpCodec {
             testnetRelayUrl: String?,
             testnetKeysDnsName: String?,
             testnetSigningPublicKey: String?,
+            mainnetRelayWeightsPublicKey: String? = null,
+            testnetRelayWeightsPublicKey: String? = null,
         ) {
             nativeConfigure(
                 mainnetGatewayHost,
                 mainnetRelayUrl,
                 mainnetKeysDnsName,
                 mainnetSigningPublicKey,
+                mainnetRelayWeightsPublicKey,
                 testnetGatewayHost,
                 testnetRelayUrl,
                 testnetKeysDnsName,
                 testnetSigningPublicKey,
+                testnetRelayWeightsPublicKey,
             )
         }
+
+        /**
+         * The id of the relay weights block in force for testnet ([isTestnet] true) or mainnet, for a
+         * diagnostics screen; empty when the relays have the app's own shares (no relay weights key, no
+         * valid block held, or OHTTP off for the network). The library must be loaded.
+         */
+        fun relayWeightsBlockIdNative(isTestnet: Boolean): String = nativeRelayWeightsBlockId(isTestnet)
 
         /**
          * Maps a failure of the native core to the exceptions of the [OhttpCodec] contract: a rejected
@@ -412,7 +423,8 @@ class RustOhttpTool private constructor() : OhttpCodec {
 
         /**
          * Installs the OHTTP configuration in the native library; a null gateway host turns OHTTP off
-         * for that network. Throws [IllegalArgumentException] or [IllegalStateException], see [configure].
+         * for that network, and a null or empty relay weights key means none. Throws
+         * [IllegalArgumentException] or [IllegalStateException], see [configure].
          */
         @JvmStatic
         @Suppress("LongParameterList")
@@ -421,11 +433,17 @@ class RustOhttpTool private constructor() : OhttpCodec {
             mainnetRelayUrl: String?,
             mainnetKeysDnsName: String?,
             mainnetSigningPublicKey: String?,
+            mainnetRelayWeightsPublicKey: String?,
             testnetGatewayHost: String?,
             testnetRelayUrl: String?,
             testnetKeysDnsName: String?,
             testnetSigningPublicKey: String?,
+            testnetRelayWeightsPublicKey: String?,
         )
+
+        /** The relay weights block id of the network, empty for the app's own shares; never null. */
+        @JvmStatic
+        private external fun nativeRelayWeightsBlockId(isTestnet: Boolean): String
 
         /**
          * Returns the relay URL for a given gateway host, or null if the host is not the gateway of a

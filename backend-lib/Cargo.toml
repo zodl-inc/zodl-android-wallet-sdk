@@ -129,9 +129,11 @@ serde_json = "1"
 # (`relay_url` = `URL,URL`): the Kotlin transport chooses the relay of every post
 # (`nativeChooseRelayForWhere`, only for a post it will send and never a relay it has paused itself:
 # 2.3.0 and later may make it a relay's probe) and reports its outcome with the probe token of its
-# choice (2.4.0). From crates.io; the engine's `^2.1.0` resolves to the same 2.4.0, so the graph keeps
-# one copy of the crate.
-zodl-ohttp-client = { version = "2.4.0", default-features = false }
+# choice (2.4.0). 2.5.0 adds relay weights: with a network's relay weights key
+# (`OhttpNetworkConfiguration.relayWeightsPublicKey`), the signed block of the key configuration
+# sets the relays' shares. From crates.io; the engine's `^2.1.0` resolves to the same 2.5.0, so the
+# graph keeps one copy of the crate.
+zodl-ohttp-client = { version = "2.5.0", default-features = false }
 tonic = "0.14"
 
 # Logging
