@@ -1314,7 +1314,9 @@ mod tests {
     };
     use sha2::{Digest, Sha256};
     use std::{collections::HashMap, time::Duration};
-    use zodl_ohttp_client::{CONTENT_TYPE_CHUNKED_RES, EncodeOptions, encode_bhttp_request};
+    use zodl_ohttp_client::{
+        CONTENT_TYPE_CHUNKED_RES, EncodeOptions, RelayWeightsStatus, encode_bhttp_request,
+    };
 
     use super::*;
 
@@ -2313,5 +2315,95 @@ mod tests {
             assert_eq!(probe.to_raw(), RelayProbe::NONE.to_raw());
             assert!(!probe.is_probe());
         }
+    }
+
+    /// The relay weights test vector of `zodl-ohttp-client` (its
+    /// `docs/relay-weights-test-vector.json`, copied unchanged).
+    fn relay_weights_vector() -> serde_json::Value {
+        serde_json::from_str(include_str!("fixtures/relay-weights-test-vector.json"))
+            .expect("the relay weights test vector")
+    }
+
+    /// `envelope` carrying `block` (raw JSON, as the gateway serves it) as its `relay_weights`
+    /// field. The envelope's signature does not cover the block, so it stays valid.
+    fn with_relay_weights(envelope: &[u8], block: &str) -> Vec<u8> {
+        let text = std::str::from_utf8(envelope).unwrap();
+        let open = text.strip_suffix('}').expect("a JSON object");
+        format!(r#"{open},"relay_weights":{block}}}"#).into_bytes()
+    }
+
+    /// A signed relay weights block in a real envelope is taken through the path the JNI uses:
+    /// the configuration installed by `ohttp_config::install` (as `nativeConfigure` does) and
+    /// the envelope checked by `verify_key_config_with` without a test signer (as the JNI entry
+    /// point does), at the vector's `seq`. Without a key the block is not taken, and a tampered
+    /// block is ignored while the envelope still opens.
+    #[test]
+    fn a_signed_relay_weights_block_is_taken_through_the_installed_configuration() {
+        let vector = relay_weights_vector();
+        let field = |name: &str| vector[name].as_str().unwrap().to_owned();
+        let now = vector["seq"].as_u64().unwrap();
+        let relays = vector["relay_urls_canonical"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|url| url.as_str().unwrap())
+            .collect::<Vec<_>>()
+            .join(",");
+        let block = field("block_json");
+        let values = |weights_key: &str| {
+            Some([
+                TESTNET_HOST.to_string(),
+                relays.clone(),
+                "testnet.ohttp-keys.example".to_string(),
+                hex::encode(signer().verifying_key().as_bytes()),
+                weights_key.to_string(),
+            ])
+        };
+        let envelope = envelope(&signer(), "testnet", now - 3600, now + 3600);
+        let verify = |json: &[u8]| {
+            verify_key_config_with(
+                &android(),
+                &installed_networks(),
+                TESTNET_HOST,
+                json,
+                now,
+                None,
+            )
+        };
+        let weights_at_seq = || {
+            installed_networks()
+                .get(Network::Testnet)
+                .unwrap()
+                .relay_weights_at(now)
+        };
+
+        // No relay weights key: the envelope opens and its block is not read.
+        {
+            let _guard = crate::ohttp_config::lock_installed();
+            crate::ohttp_config::install(None, values("")).unwrap();
+            assert!(verify(&with_relay_weights(&envelope, &block)).is_ok());
+            assert_eq!(weights_at_seq(), RelayWeightsStatus::AppDefaults);
+        }
+
+        let _guard = crate::ohttp_config::lock_installed();
+        crate::ohttp_config::install(None, values(&field("public_key_hex"))).unwrap();
+
+        // A tampered block (other weights under the same signature): ignored, and the
+        // envelope still opens.
+        let tampered = block.replace(r#""weights":[70,30]"#, r#""weights":[30,70]"#);
+        assert_ne!(tampered, block);
+        assert!(verify(&with_relay_weights(&envelope, &tampered)).is_ok());
+        assert_eq!(weights_at_seq(), RelayWeightsStatus::AppDefaults);
+
+        // The signed block: taken, with the vector's block id.
+        assert!(verify(&with_relay_weights(&envelope, &block)).is_ok());
+        let RelayWeightsStatus::Block(held) = weights_at_seq() else {
+            panic!("the signed block was not taken");
+        };
+        assert_eq!(held.id(), field("block_id"));
+        assert_eq!(held.weights(), [70, 30]);
+        // The vector's block expired long before the wall clock now: the diagnostic, which reads
+        // the clock, shows the app's own shares.
+        assert_eq!(crate::ohttp_config::relay_weights_block_id(true), "");
     }
 }
