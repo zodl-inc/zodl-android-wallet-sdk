@@ -98,7 +98,9 @@ class OhttpConfigurationTest {
         val shown = withKey.toString()
         assertFalse(shown.contains(withKey.relayWeightsPublicKey), shown)
         assertTrue(shown.contains("relayWeightsPublicKey=<set>"), shown)
-        assertTrue(mainnet.toString().contains("relayWeightsPublicKey=<empty>"), mainnet.toString())
+        assertTrue(shown.endsWith("signingPublicKey=<set>, relayWeightsPublicKey=<set>)"), shown)
+        assertFalse(mainnet.toString().contains("relayWeightsPublicKey"), mainnet.toString())
+        assertTrue(mainnet.toString().endsWith("signingPublicKey=<set>)"), mainnet.toString())
     }
 
     @Test

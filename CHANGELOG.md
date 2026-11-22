@@ -52,8 +52,9 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `relayWeightsPublicKey` (default `""`): the key the gateway's relay weights block, carried in its signed key
   configuration, is signed with (64 hex digits, trimmed and lower-cased like `signingPublicKey`). With a key, a
   valid block sets the shares of the network's relays while it is valid; without one nothing changes.
-  `Ohttp.configure` throws `IllegalArgumentException` naming `relay_weights_pubkey` (never the value) for a
-  malformed key, the network's signing key, or a key of the other network. `Ohttp.relayWeightsBlockId(isTestnet)`
+  `Ohttp.configure` throws `IllegalArgumentException` (never quoting the value) naming `relay_weights_pubkey` for a
+  malformed key or the network's own signing key; a key of the other network (its signing or relay weights key) is
+  refused as shared between the networks, naming `signing_pubkey`. `Ohttp.relayWeightsBlockId(isTestnet)`
   returns the id of the block in force, or `""` for the app's own shares, for a diagnostics screen.
 
 ### Changed

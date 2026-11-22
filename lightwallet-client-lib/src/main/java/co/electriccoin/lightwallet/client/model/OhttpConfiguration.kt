@@ -61,8 +61,11 @@ class OhttpNetworkConfiguration(
 
     override fun toString(): String =
         "OhttpNetworkConfiguration(gatewayHost=${shown(gatewayHost)}, relayUrl=${shown(relayUrl)}, " +
-            "keysDnsName=${shown(keysDnsName)}, signingPublicKey=${shown(signingPublicKey)}, " +
-            "relayWeightsPublicKey=${shown(relayWeightsPublicKey)})"
+            "keysDnsName=${shown(keysDnsName)}, signingPublicKey=${shown(signingPublicKey)}$shownRelayWeightsKey)"
+
+    /** The relay weights key is named only when set, so that a configuration without one is shown as before. */
+    private val shownRelayWeightsKey: String
+        get() = if (relayWeightsPublicKey.isEmpty()) "" else ", relayWeightsPublicKey=${shown(relayWeightsPublicKey)}"
 
     private fun shown(value: String) = if (value.isEmpty()) "<empty>" else "<set>"
 }
