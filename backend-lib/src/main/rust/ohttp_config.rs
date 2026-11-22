@@ -528,14 +528,17 @@ mod tests {
         assert!(message.starts_with("mainnet: "), "{message}");
         assert!(message.contains("relay_weights_pubkey"), "{message}");
         assert!(!message.contains(MAINNET.signing_pubkey), "{message}");
-        // The other network's signing key.
-        assert!(matches!(
-            install(
-                values_with_weights_key(MAINNET, TESTNET.signing_pubkey),
-                values(TESTNET)
-            ),
-            Err(InstallError::Invalid(_))
-        ));
+        // The other network's signing key: refused for the network whose relay weights key it
+        // is, naming that key's field.
+        let Err(InstallError::Invalid(message)) = install(
+            values_with_weights_key(MAINNET, TESTNET.signing_pubkey),
+            values(TESTNET),
+        ) else {
+            panic!("the other network's signing key must not be the relay weights key");
+        };
+        assert!(message.contains("mainnet"), "{message}");
+        assert!(message.contains("relay_weights_pubkey"), "{message}");
+        assert!(!message.contains(TESTNET.signing_pubkey), "{message}");
         assert!(installed_networks().get(Network::Mainnet).is_none());
     }
 }

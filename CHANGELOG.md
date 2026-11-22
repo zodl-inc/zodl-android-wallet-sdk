@@ -48,17 +48,18 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   sender raises it too for a sealed answer past the cap, which it used to cut short (the answer then failed to
   open).
 
-- OHTTP relay weights (`zodl-ohttp-client` 2.5.0). `OhttpNetworkConfiguration` takes an optional
+- OHTTP relay weights (`zodl-ohttp-client` 2.5.0 and later). `OhttpNetworkConfiguration` takes an optional
   `relayWeightsPublicKey` (default `""`): the key the gateway's relay weights block, carried in its signed key
   configuration, is signed with (64 hex digits, trimmed and lower-cased like `signingPublicKey`). With a key, a
   valid block sets the shares of the network's relays while it is valid; without one nothing changes.
-  `Ohttp.configure` throws `IllegalArgumentException` (never quoting the value) naming `relay_weights_pubkey` for a
-  malformed key or the network's own signing key; a key of the other network (its signing or relay weights key) is
-  refused as shared between the networks, naming `signing_pubkey`. `Ohttp.relayWeightsBlockId(isTestnet)`
+  `Ohttp.configure` throws `IllegalArgumentException` naming the network and `relay_weights_pubkey` (never the
+  value) for a malformed key, the network's own signing key, or a key of the other network (its signing or relay
+  weights key). `Ohttp.relayWeightsBlockId(isTestnet)`
   returns the id of the block in force, or `""` for the app's own shares, for a diagnostics screen.
 
 ### Changed
-- `zodl-ohttp-client` 2.5.0 (relay weights, see Added; no other change).
+- `zodl-ohttp-client` 2.6.0 (relay weights, see Added; a relay weights key of the other network is refused naming
+  `relay_weights_pubkey`; no other change).
 - `zodl-ohttp-client` 2.4.0 (its CHANGELOG, sections "2.0.0" to "2.4.0"), and `zodl-slipstream` 0.6.0 built on it. Every
   Zodl client now sends the OHTTP relay the same headers, so they no longer tell the relay which client sent a request: the encapsulated request carries
   `Content-Type`, `Accept`, `Accept-Encoding: identity`, `Accept-Language: en` and `User-Agent: zodl-ohttp/1`,
