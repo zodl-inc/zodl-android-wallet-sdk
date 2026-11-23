@@ -9,6 +9,7 @@ import cash.z.ecc.android.sdk.model.TransactionState
 import com.zodl.slipstream.internal.SlipstreamEngine
 import com.zodl.slipstream.model.SlipstreamSnapshot
 import com.zodl.slipstream.model.SlipstreamTransactionRow
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
@@ -213,6 +214,56 @@ class TransactionsControllerFlowTest {
             assertEquals(TransactionState.Confirmed, emissions.nextState())
             assertEquals(2, queries.get(), "a scan advance over an unmined row must re-read the rows")
         }
+    }
+
+    /**
+     * The first read is still in flight when the scan records the send's mined height and the fully
+     * scanned height advances. That advance must not be dropped: the read finishes with the rows it
+     * took before the scan, and the send would stay Pending until a later scan advance.
+     */
+    @Test
+    fun scan_advance_during_the_first_read_is_not_lost() {
+        val stored = AtomicReference(listOf(sentRow(minedHeight = null)))
+        val firstReadStarted = CompletableDeferred<Unit>()
+        val releaseFirstRead = CompletableDeferred<Unit>()
+        val source =
+            VisibleTransactionRows { _, _ ->
+                val read = queries.incrementAndGet()
+                val rowsAtStart = stored.get()
+                if (read == 1) {
+                    firstReadStarted.complete(Unit)
+                    releaseFirstRead.await()
+                    rowsAtStart
+                } else {
+                    stored.get()
+                }
+            }
+        val controller = TransactionsController(source, engine, mock(TypesafeBackend::class.java))
+        fullyScannedHeight.value = BlockHeight.new(SENT - 1)
+        withEmissions(controller.allTransactions, tip = EXPIRY + 100) { emissions ->
+            withTimeout(TIMEOUT_MS) { firstReadStarted.await() }
+
+            stored.set(listOf(sentRow(minedHeight = SENT)))
+            fullyScannedHeight.value = BlockHeight.new(SENT + 1)
+            releaseFirstRead.complete(Unit)
+
+            // The first read may still publish its stale Pending rows before the re-read lands.
+            withTimeout(TIMEOUT_MS) {
+                while (emissions.receive().single().transactionState != TransactionState.Confirmed) {
+                    // keep draining until the re-read's rows arrive
+                }
+            }
+            assertTrue(queries.get() >= 2, "the advance during the first read must trigger a second read")
+        }
+    }
+
+    @Test
+    fun needs_read_on_scan_advance_during_the_first_read_only_above_its_start_height() {
+        assertFalse(needsReadOnScanAdvanceDuringFirstRead(BlockHeight.new(SENT), null))
+        assertFalse(needsReadOnScanAdvanceDuringFirstRead(BlockHeight.new(SENT), BlockHeight.new(SENT)))
+        assertTrue(needsReadOnScanAdvanceDuringFirstRead(BlockHeight.new(SENT), BlockHeight.new(SENT + 1)))
+        assertTrue(needsReadOnScanAdvanceDuringFirstRead(null, BlockHeight.new(SENT)))
+        assertFalse(needsReadOnScanAdvanceDuringFirstRead(null, null))
     }
 
     /** A send that is never mined still expires, once the scan reaches its expiry height. */

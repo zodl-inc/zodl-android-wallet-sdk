@@ -81,16 +81,23 @@ internal class TransactionsController(
         flow {
             val cache = ScannedHeightCache()
             val lastRead = AtomicReference<RowsRead?>(null)
-            val readTriggers =
-                merge(
-                    engine.requeryTicks.onStart { emit(Unit) },
-                    engine.fullyScannedHeight
-                        .filter { fullyScanned -> needsReadOnScanAdvance(lastRead.get(), fullyScanned) }
-                        .map { }
-                )
+            // The fully scanned height the newest read started at, so that a scan advance arriving while the
+            // first read is still in flight is not lost: lastRead is empty until that read finishes.
+            val readStartHeight = AtomicReference(engine.fullyScannedHeight.value)
+            val scanAdvances =
+                engine.fullyScannedHeight.filter { fullyScanned ->
+                    val read = lastRead.get()
+                    if (read == null) {
+                        needsReadOnScanAdvanceDuringFirstRead(readStartHeight.get(), fullyScanned)
+                    } else {
+                        needsReadOnScanAdvance(read, fullyScanned)
+                    }
+                }
+            val readTriggers = merge(engine.requeryTicks.onStart { emit(Unit) }, scanAdvances.map { })
             val reads =
                 readTriggers.mapLatest {
                     val scannedHeight = engine.fullyScannedHeight.value
+                    readStartHeight.set(scannedHeight)
                     RowsRead(reader.queryVisibleRows(isRecovering(), accountUuid), scannedHeight)
                         .also(lastRead::set)
                 }
@@ -172,6 +179,18 @@ internal fun needsReadOnScanAdvance(
         fullyScanned != null &&
         (lastRead.scannedHeight == null || fullyScanned > lastRead.scannedHeight) &&
         lastRead.rows.any { it.minedHeight == null && !it.isExpiredAt(lastRead.scannedHeight) }
+
+/**
+ * Whether a scan advance to [fullyScanned] must restart the first read of a collection, which is
+ * still in flight and began at [readStartHeight] (`null` when no height was known yet). Without a
+ * finished read [needsReadOnScanAdvance] has nothing to judge, and the advance would be dropped:
+ * the read can then finish with rows taken before the scan recorded a mined height, and a mined
+ * send would stay Pending until a later scan advance.
+ */
+internal fun needsReadOnScanAdvanceDuringFirstRead(
+    readStartHeight: BlockHeight?,
+    fullyScanned: BlockHeight?
+): Boolean = fullyScanned != null && (readStartHeight == null || fullyScanned > readStartHeight)
 
 /** An unmined row has expired at [scannedHeight] when its expiry height is set and not above it. */
 private fun SlipstreamTransactionRow.isExpiredAt(scannedHeight: BlockHeight?): Boolean {
