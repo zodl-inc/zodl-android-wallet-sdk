@@ -261,6 +261,21 @@ class TransactionsControllerFlowTest {
         assertTrue(needsReadOnScanAdvance(RowsRead(unmined, scannedHeight = null), fullyScanned = at))
     }
 
+    /** A row already expired at the last read never gets mined, so it must not re-read on every block. */
+    @Test
+    fun needs_read_on_scan_advance_ignores_rows_already_expired_at_the_last_read() {
+        val expiredAtRead = listOf(sentRow(minedHeight = null).copy(expiryHeight = SENT))
+        val expiresLater = listOf(sentRow(minedHeight = null).copy(expiryHeight = SENT + 5))
+        val neverExpires = listOf(sentRow(minedHeight = null).copy(expiryHeight = 0))
+        val at = BlockHeight.new(SENT)
+        val above = BlockHeight.new(SENT + 1)
+
+        assertFalse(needsReadOnScanAdvance(RowsRead(expiredAtRead, at), fullyScanned = above))
+        assertTrue(needsReadOnScanAdvance(RowsRead(expiredAtRead, scannedHeight = null), fullyScanned = above))
+        assertTrue(needsReadOnScanAdvance(RowsRead(expiresLater, at), fullyScanned = above))
+        assertTrue(needsReadOnScanAdvance(RowsRead(neverExpires, at), fullyScanned = above))
+    }
+
     @Test
     fun needs_scanned_height_first_and_without_a_trustworthy_live_tip() {
         assertTrue(needsScannedHeight(liveChainTip = null, lastResolved = null))

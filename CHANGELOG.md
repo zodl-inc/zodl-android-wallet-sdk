@@ -6,6 +6,14 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- With the Slipstream synchronizer, a sent transaction that was mined while the synchronizer was
+  stopped no longer shows `TransactionState.Expired` once the chain tip passes its expiry height on
+  resume. An unmined transaction now becomes `Expired` only after the wallet has scanned up to its
+  expiry height; the `expired_unmined` flag of `v_transactions`, which can read true above an
+  unscanned gap, is no longer used for it. The transaction list picks up a mined height recorded
+  by the scan without a relaunch. No change is needed at call sites.
+
 ## [8.1.0] - 2026-11-16
 
 The OHTTP configuration moves from the SDK build to the app at runtime. This changes the public API and the
@@ -521,13 +529,6 @@ published artifacts carry no configuration: the app installs it with `Ohttp.conf
 - `ZcashSdk.EXPIRY_OFFSET`: the Rust backend chooses the expiry delta from the consensus branch (20, 40 or, from
   NU7, 120 blocks).
 - `ZcashSdk.BLOCK_INTERVAL_MILLIS`: it is only right between Blossom and NU7. Use `BlockSpacing`.
-
-### Fixed
-- With the Slipstream synchronizer, a sent transaction that was mined while the synchronizer was
-  stopped no longer shows `TransactionState.Expired` once the chain tip passes its expiry height on
-  resume. An unmined transaction now becomes `Expired` only after the wallet has scanned up to its
-  expiry height, and the transaction list picks up a mined height recorded by the scan without a
-  relaunch. No change is needed at call sites.
 
 ## [5.3.0] - 2026-10-23
 

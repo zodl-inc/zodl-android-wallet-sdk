@@ -69,9 +69,10 @@ internal class TransactionsController(
      * A scan that records the mined height of a transaction the wallet already stores changes
      * neither count behind `txSetVersion`, so no requery tick follows it. The rows are therefore
      * also re-read when [SlipstreamEngine.fullyScannedHeight] rises past the height of the last
-     * read while that read holds an unmined row (see [needsReadOnScanAdvance]); a scan advance
-     * with every cached row mined re-reads nothing. Each read keeps the fully scanned height it
-     * was taken at, and an unmined row is judged Expired against that height rather than the live
+     * read while that read holds an unmined row not yet expired (see [needsReadOnScanAdvance]); a
+     * scan advance with every cached row mined or already expired re-reads nothing. Each read
+     * keeps the fully scanned height it was taken at, and an unmined row is judged Expired
+     * against that height rather than the live
      * tip: the tip runs far ahead of the scan after the engine resumes, and a send mined in a block
      * not scanned yet must stay Pending until the scan reaches it.
      */
@@ -158,8 +159,10 @@ internal class RowsRead(
 /**
  * Whether [TransactionsController] must re-read the rows because the engine's fully scanned
  * height moved to [fullyScanned]: only once a read exists, the new height is known and above the
- * height of that read, and the read holds an unmined row, whose mined height the scan may just
- * have recorded without bumping `txSetVersion`.
+ * height of that read, and the read holds an unmined row that had not expired at that read's
+ * height, whose mined height the scan may just have recorded without bumping `txSetVersion`. A
+ * row already expired at the last read stays expired, so it does not keep the re-read armed; a
+ * wallet with one old expired send would otherwise re-read on every block.
  */
 internal fun needsReadOnScanAdvance(
     lastRead: RowsRead?,
@@ -168,7 +171,13 @@ internal fun needsReadOnScanAdvance(
     lastRead != null &&
         fullyScanned != null &&
         (lastRead.scannedHeight == null || fullyScanned > lastRead.scannedHeight) &&
-        lastRead.rows.any { it.minedHeight == null }
+        lastRead.rows.any { it.minedHeight == null && !it.isExpiredAt(lastRead.scannedHeight) }
+
+/** An unmined row has expired at [scannedHeight] when its expiry height is set and not above it. */
+private fun SlipstreamTransactionRow.isExpiredAt(scannedHeight: BlockHeight?): Boolean {
+    val expiry = expiryHeight?.takeIf { it != 0L } ?: return false
+    return scannedHeight != null && expiry <= scannedHeight.value
+}
 
 /**
  * Whether [TransactionsController] must read the wallet DB's max scanned height again: on the

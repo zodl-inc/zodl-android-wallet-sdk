@@ -279,6 +279,7 @@ class TransactionOverviewCursorTest {
             TransactionOverviewCursor.fromRow(
                 row = expiredRowAt(3_000_000),
                 latestHeight = BlockHeight.new(3_000_100),
+                scannedHeight = BlockHeight.new(3_000_100),
                 nowEpochSeconds = 1_800_000_000L,
                 network = ZcashNetwork.Mainnet
             )
@@ -293,6 +294,7 @@ class TransactionOverviewCursorTest {
             TransactionOverviewCursor.fromRow(
                 row = expiredRowAt(nu7 + 100),
                 latestHeight = BlockHeight.new(nu7 + 200),
+                scannedHeight = BlockHeight.new(nu7 + 200),
                 nowEpochSeconds = 1_800_000_000L,
                 network = ZcashNetwork.Mainnet
             )
@@ -307,6 +309,7 @@ class TransactionOverviewCursorTest {
             TransactionOverviewCursor.fromRow(
                 row = expiredRowAt(nu7 - 40),
                 latestHeight = BlockHeight.new(nu7 + 60),
+                scannedHeight = BlockHeight.new(nu7 + 60),
                 nowEpochSeconds = 1_800_000_000L,
                 network = ZcashNetwork.Mainnet
             )
