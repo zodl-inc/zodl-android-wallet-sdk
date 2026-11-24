@@ -202,6 +202,22 @@ pub(crate) fn system_rng() -> SystemRng {
     rand::rand_core::UnwrapErr(rand::rngs::SysRng)
 }
 
+/// Contention settings for the wallet connection that JNI entry points open per call.
+///
+/// `busy_timeout` makes a statement wait for a transient write lock instead of failing at once.
+/// It does not help a *deferred* transaction (rusqlite's default for `transaction()`, which is
+/// what `WalletDb::transactionally` uses): such a transaction reads first and upgrades to a
+/// write later, and if another connection (the synchronizer engine) committed in between, SQLite
+/// fails the upgrade immediately with "database is locked" and never calls the busy handler. So
+/// every transaction on this connection is also started `IMMEDIATE`: it takes the write lock up
+/// front, and `busy_timeout` then applies — see PRO-502.
+fn configure_wallet_connection(conn: &mut rusqlite::Connection) -> anyhow::Result<()> {
+    conn.busy_timeout(std::time::Duration::from_secs(15))
+        .map_err(|e| anyhow!("Error setting wallet busy_timeout: {}", e))?;
+    conn.set_transaction_behavior(rusqlite::TransactionBehavior::Immediate);
+    Ok(())
+}
+
 fn wallet_db<P: Parameters, R: CryptoRng>(
     rng: R,
     env: &mut JNIEnv,
@@ -217,12 +233,11 @@ fn wallet_db<P: Parameters, R: CryptoRng>(
     // connection with no way to reach it afterwards, so this replicates its internals (open +
     // load the array vtab module) by hand instead, matching the established pattern in
     // `migration.rs`'s `open_at`.
-    let conn = rusqlite::Connection::open(&db_path)
+    let mut conn = rusqlite::Connection::open(&db_path)
         .map_err(|e| anyhow!("Error opening wallet database connection: {}", e))?;
     rusqlite::vtab::array::load_module(&conn)
         .map_err(|e| anyhow!("Error loading SQLite array module: {}", e))?;
-    conn.busy_timeout(std::time::Duration::from_secs(15))
-        .map_err(|e| anyhow!("Error setting wallet busy_timeout: {}", e))?;
+    configure_wallet_connection(&mut conn)?;
     Ok(WalletDb::from_connection(conn, params, SystemClock, rng)
         .with_anchor_retention_interval(retention_interval))
 }
@@ -5406,6 +5421,55 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_proposeOr
 
 #[cfg(test)]
 mod tests {
+    /// A deferred transaction that reads, loses the race to another connection's commit and then
+    /// writes fails at once with "database is locked", whatever the busy timeout is. The wallet
+    /// connection starts its transactions IMMEDIATE, so it waits for the other writer instead.
+    #[test]
+    fn wallet_connection_transaction_survives_a_concurrent_commit() {
+        use std::time::Duration;
+
+        let dir = std::env::temp_dir().join(format!("wallet-conn-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("wallet.db");
+        {
+            let setup = rusqlite::Connection::open(&path).unwrap();
+            setup.pragma_update(None, "journal_mode", "WAL").unwrap();
+            setup
+                .execute_batch("CREATE TABLE t(x); INSERT INTO t VALUES (1);")
+                .unwrap();
+        }
+
+        let mut wallet = rusqlite::Connection::open(&path).unwrap();
+        super::configure_wallet_connection(&mut wallet).unwrap();
+
+        let tx = wallet.transaction().unwrap();
+        let _: i64 = tx
+            .query_row("SELECT count(*) FROM t", [], |r| r.get(0))
+            .unwrap();
+
+        // The synchronizer engine commits while the wallet transaction is open.
+        let engine_path = path.clone();
+        let engine = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            let c = rusqlite::Connection::open(&engine_path).unwrap();
+            c.busy_timeout(Duration::from_secs(15)).unwrap();
+            c.execute("INSERT INTO t VALUES (2)", []).unwrap();
+        });
+        std::thread::sleep(Duration::from_millis(600));
+
+        tx.execute("INSERT INTO t VALUES (3)", [])
+            .expect("the wallet transaction must be able to write");
+        tx.commit().unwrap();
+        engine.join().unwrap();
+
+        let count: i64 = rusqlite::Connection::open(&path)
+            .unwrap()
+            .query_row("SELECT count(*) FROM t", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 3);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn tor_http_body_within_the_limit_is_returned_whole() {
         let rt = tokio::runtime::Builder::new_current_thread()
