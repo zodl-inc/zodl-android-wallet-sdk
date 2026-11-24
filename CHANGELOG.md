@@ -6,6 +6,11 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- A send no longer fails at once with "database is locked" when the synchronizer commits to the wallet database
+  while the transaction is being created. The wallet connection now starts its transactions with the write lock,
+  so its existing 15 s busy timeout applies (PRO-502).
+
 ## [8.1.0] - 2026-11-16
 
 The OHTTP configuration moves from the SDK build to the app at runtime. This changes the public API and the
