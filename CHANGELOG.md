@@ -8,8 +8,9 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - A send no longer fails at once with "database is locked" when the synchronizer commits to the wallet database
-  while the transaction is being created. The wallet connection now starts its transactions with the write lock,
-  so its existing 15 s busy timeout applies (PRO-502).
+  while the transaction is being created. The wallet connection that creates and stores a transaction now starts
+  it with the write lock, so its existing 15 s busy timeout applies. Read-only calls such as the wallet summary
+  keep their deferred transactions and still run next to a writer (PRO-502).
 - With the Slipstream synchronizer, a sent transaction that was mined while the synchronizer was
   stopped no longer shows `TransactionState.Expired` once the chain tip passes its expiry height on
   resume. An unmined transaction now becomes `Expired` only after the wallet has scanned up to its
