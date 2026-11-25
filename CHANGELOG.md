@@ -12,6 +12,12 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `vote.infra.cypherpunk.com`) were refused by the OHTTP client: 8.1.0 added them to the voting route's host
   list in the Rust backend but not to the Kotlin one. Both lists now carry every vote and PIR host, and a test
   keeps them in step.
+- With the Slipstream synchronizer, a sent transaction that was mined while the synchronizer was
+  stopped no longer shows `TransactionState.Expired` once the chain tip passes its expiry height on
+  resume. An unmined transaction now becomes `Expired` only after the wallet has scanned up to its
+  expiry height; the `expired_unmined` flag of `v_transactions`, which can read true above an
+  unscanned gap, is no longer used for it. The transaction list picks up a mined height recorded
+  by the scan without a relaunch. No change is needed at call sites.
 
 ## [8.1.0] - 2026-11-16
 
