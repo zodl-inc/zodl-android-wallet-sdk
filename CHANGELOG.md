@@ -7,6 +7,11 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- With Tor off, the app's own requests to six production vote servers (`svote.zcashlabs.com`,
+  `207-180-214-226.sslip.io`, `vote.atlasstaking.com`, `zvote.polkachu.com`, `zvote.cros-nest.net`,
+  `vote.infra.cypherpunk.com`) were refused by the OHTTP client: 8.1.0 added them to the voting route's host
+  list in the Rust backend but not to the Kotlin one. Both lists now carry every vote and PIR host, and a test
+  keeps them in step.
 - A send no longer fails at once with "database is locked" when the synchronizer commits to the wallet database
   while the transaction is being created. The wallet connection that creates and stores a transaction now starts
   it with the write lock, so its existing 15 s busy timeout applies. Read-only calls such as the wallet summary
