@@ -123,9 +123,7 @@ internal object OhttpThirdPartyHosts {
         exchange: Exchange,
     ) {
         if (isFixedDestination(host)) return
-        if (!scheme.equals("https", ignoreCase = true) || (port != -1 && port != HTTPS_PORT)) {
-            throw OhttpUnsupportedHostException(host)
-        }
+        if (!isRoutableForm(scheme, port)) throw OhttpUnsupportedHostException(host)
 
         refresh(codec, testnet, exchange)
         if (isCarried(codec, testnet, host)) return
@@ -142,6 +140,15 @@ internal object OhttpThirdPartyHosts {
 
         if (!isCarried(codec, testnet, host)) throw OhttpUnsupportedHostException(host)
     }
+
+    /**
+     * Whether a URL with [scheme] and [port] has the form a third-party host can be routed in: `https` on port 443
+     * (or no port), since the request is sent under the host alone.
+     */
+    fun isRoutableForm(
+        scheme: String?,
+        port: Int,
+    ): Boolean = scheme.equals("https", ignoreCase = true) && (port == -1 || port == HTTPS_PORT)
 
     /** Whether the gateway of the network carries [host] as a third-party host now. */
     fun isCarried(

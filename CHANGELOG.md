@@ -60,8 +60,7 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   their own name) are no longer compiled into the SDK twice (Rust and Kotlin): the gateway publishes them
   (`GET /ohttp-gateway/v1/third-party-hosts`, over OHTTP), `zodl-ohttp-client` 2.1.0 holds the list, and the
   SDK starts from one compiled list (`ohttp_hosts.rs`) until the gateway's own was fetched. The list is kept
-  in memory per network, is forgotten when another configuration is installed, and a failed fetch keeps the list
-  held. It is fetched only through OHTTP, on the route of the request that needs it (over Tor when that request
+  in memory per network, and a failed fetch keeps the list held. It is fetched only through OHTTP, on the route of the request that needs it (over Tor when that request
   rides Tor), and never refreshes by itself.
 - `OhttpUnsupportedHostException` (`co.electriccoin.lightwallet.client`): `OhttpHttpClient.execute` and
   `executeStreaming` throw it, before anything is sent, for a host the gateway does not carry (after at most one
@@ -77,11 +76,11 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   servers the gateway's host list does not carry, and the open fails only when a kind is left without any (it
   failed when any server was not carried). Every request of the session is checked against the list again,
   after at most one refresh, and a `403 unknown authority` answer for a listed host asks for a refresh.
-  `VotingSdk.openRoundSession` refreshes the list first when the session is on that route. A voting server on a
+  `VotingSdk.openRoundSession` and `VotingShareTrackingSession.run` refresh the list first when the session is on that route. A voting server on a
   port other than 443, or with an `http://` URL, is refused through OHTTP. Tor-on, custom-server and OHTTP-off
   routes are unchanged.
-- `OhttpHttpClient.canHandle` asks the gateway's list as it is (a fixed destination, or a carried host) and
-  fetches nothing.
+- `OhttpHttpClient.canHandle` asks the gateway's list as it is (a fixed destination, or a carried host on `https`
+  and port 443, the only form `execute` admits) and fetches nothing.
 - `zodl-ohttp-client` 2.6.0 (relay weights, see Added; a relay weights key of the other network is refused naming
   `relay_weights_pubkey`; no other change).
 - `zodl-ohttp-client` 2.6.0 (its CHANGELOG, sections "2.0.0" to "2.6.0"), and `zodl-slipstream` 0.6.0 built on it, taken from a

@@ -1124,7 +1124,7 @@ mod tests {
     fn resolve_session_route_tor_off_custom_server_pir_not_in_list_uses_direct() {
         let _ohttp = configured();
         use voting::types::Network;
-        // Custom voting configs can have PIR endpoints not in OHTTP_VOTE_HOSTS.
+        // Custom voting configs can have PIR endpoints that the gateway's host list does not carry.
         // With Tor OFF + is_custom_server=true, these must route to Direct (user decision
         // to use custom server), not fail closed. This is the privacy/usability tradeoff
         // for custom servers: user accepts direct routing by choosing a custom endpoint.

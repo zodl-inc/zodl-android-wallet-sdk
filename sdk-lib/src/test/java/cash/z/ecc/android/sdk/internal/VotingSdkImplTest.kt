@@ -283,6 +283,41 @@ class VotingSdkImplTest {
         }
 
     @Test
+    fun shareTrackingSession_run_refreshes_the_host_list_first_on_the_ohttp_route() =
+        runBlocking {
+            val order = mutableListOf<String>()
+            val trackingSession = mock(TypesafeShareTrackingSession::class.java)
+            `when`(trackingSession.run(0L, false, listOf("https://helper.example"), -1L)).thenAnswer {
+                order += "run"
+                shareTrackingReportFixture()
+            }
+            val session = VotingShareTrackingSessionImpl(trackingSession) { order += "refresh" }
+
+            session.run(null, false, listOf("https://helper.example"), -1L)
+
+            assertEquals(listOf("refresh", "run"), order)
+        }
+
+    @Test
+    fun shareTrackingSession_run_does_not_refresh_with_tor_on_or_a_custom_server() =
+        runBlocking {
+            var refreshes = 0
+            val trackingSession = mock(TypesafeShareTrackingSession::class.java)
+            `when`(trackingSession.run(7L, false, listOf("https://helper.example"), -1L)).thenReturn(
+                shareTrackingReportFixture()
+            )
+            `when`(trackingSession.run(0L, true, listOf("https://helper.example"), -1L)).thenReturn(
+                shareTrackingReportFixture()
+            )
+            val session = VotingShareTrackingSessionImpl(trackingSession) { refreshes++ }
+
+            session.run(torLease(7L), false, listOf("https://helper.example"), -1L)
+            session.run(null, true, listOf("https://helper.example"), -1L)
+
+            assertEquals(0, refreshes)
+        }
+
+    @Test
     fun shareTrackingSession_close_and_cancel_forward_to_the_session() =
         runBlocking {
             val trackingSession = mock(TypesafeShareTrackingSession::class.java)

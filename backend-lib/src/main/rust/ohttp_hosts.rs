@@ -475,8 +475,14 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustOhttpTool_nativeT
     refresh: jlong,
 ) {
     // SAFETY: the Kotlin wrapper passes each handle once (see `take_refresh`).
-    drop(unsafe { take_refresh(refresh) });
-    let _ = &mut env;
+    let refresh = unsafe { take_refresh(refresh) };
+    // Dropping a handle that was not ended ends it as failed, which takes the list's lock: a panic in there
+    // must not unwind across the FFI boundary.
+    let res = catch_unwind(&mut env, |_| {
+        drop(refresh);
+        Ok(())
+    });
+    unwrap_exc_or(&mut env, res, ());
 }
 
 #[cfg(test)]

@@ -817,7 +817,7 @@ mod tests {
     }
 
     #[test]
-    fn ohttp_vote_hosts_matches_gateway_backends() {
+    fn bootstrap_third_party_hosts_match_gateway_backends() {
         // This test verifies BOOTSTRAP_THIRD_PARTY_HOSTS matches the gateway's BACKENDS
         // (infra repo, kubernetes/apps/ohttp-gateway/deployment.yaml).
         // Source of truth: BACKENDS env var in mainnet and testnet gateway pods.

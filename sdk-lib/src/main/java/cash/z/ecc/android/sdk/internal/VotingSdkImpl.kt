@@ -283,7 +283,10 @@ internal class VotingDbSessionImpl(
         db.getKeystoneSignatures(roundId).map { it.toPublic() }
 
     override suspend fun openShareTrackingSession(roundId: String): VotingShareTrackingSession =
-        VotingShareTrackingSessionImpl(db.openShareTrackingSession(roundId))
+        VotingShareTrackingSessionImpl(
+            session = db.openShareTrackingSession(roundId),
+            refreshHostList = { refreshOhttpHostList(testnet) }
+        )
 
     override suspend fun openRoundSession(
         torLease: VotingTorLease?,
@@ -322,24 +325,26 @@ internal class VotingDbSessionImpl(
         )
     }
 
-    /**
-     * Runs one refresh of the gateway's host list of the wallet's network over a direct OHTTP client (Tor is
-     * off here), when one is due. A failure keeps the list held, which then decides; it never blocks the open.
-     */
-    @Suppress("TooGenericExceptionCaught")
-    private suspend fun refreshHostListBeforeOpen() {
+    private suspend fun refreshHostListBeforeOpen() = refreshOhttpHostList(testnet)
+}
+
+/**
+ * Runs one refresh of the gateway's host list of the wallet's network over a direct OHTTP client (Tor is
+ * off here), when one is due. A failure keeps the list held, which then decides; it never blocks the caller.
+ */
+@Suppress("TooGenericExceptionCaught")
+private suspend fun refreshOhttpHostList(testnet: Boolean) {
+    try {
+        val client = OhttpHttpClient.create(OhttpCodecFactory.create(), testnet = testnet)
         try {
-            val client = OhttpHttpClient.create(OhttpCodecFactory.create(), testnet = testnet)
-            try {
-                client.refreshThirdPartyHosts()
-            } finally {
-                client.dispose()
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Twig.warn { "OHTTP host list refresh before opening a voting session failed: ${e.javaClass.simpleName}" }
+            client.refreshThirdPartyHosts()
+        } finally {
+            client.dispose()
         }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Twig.warn { "OHTTP host list refresh before a voting session failed: ${e.javaClass.simpleName}" }
     }
 }
 
@@ -388,7 +393,9 @@ internal class VotingRoundSessionImpl(
 }
 
 internal class VotingShareTrackingSessionImpl(
-    private val session: TypesafeShareTrackingSession
+    private val session: TypesafeShareTrackingSession,
+    /** Refreshes the gateway's host list; share tracking after a restart would otherwise start on the compiled one. */
+    private val refreshHostList: suspend () -> Unit = {}
 ) : VotingShareTrackingSession {
     override suspend fun close() = session.close()
 
@@ -399,6 +406,10 @@ internal class VotingShareTrackingSessionImpl(
         isCustomServer: Boolean,
         helperUrls: List<String>,
         voteEndTimeSeconds: Long
-    ): VotingShareTrackingReport? =
-        session.run(torLease.rawHandle(), isCustomServer, helperUrls, voteEndTimeSeconds)?.toPublic()
+    ): VotingShareTrackingReport? {
+        // The run keeps the helper servers the gateway's host list carries when Tor is off and the server is
+        // predefined, and reaches no network to decide it: refresh the list first, as opening a round session does.
+        if (torLease == null && !isCustomServer) refreshHostList()
+        return session.run(torLease.rawHandle(), isCustomServer, helperUrls, voteEndTimeSeconds)?.toPublic()
+    }
 }

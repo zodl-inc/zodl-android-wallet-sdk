@@ -347,12 +347,11 @@ crate-type = ["staticlib", "cdylib"]
 #zcash_transparent = { git = "https://github.com/zcash/librustzcash", rev = "REPLACE_ME" }
 #zip321 = { git = "https://github.com/zcash/librustzcash", rev = "REPLACE_ME" }
 
-# Tor hotfix: librustzcash 0.25.0 (branch michal/zcb-0.25.0-arti-0.44) and zodl-slipstream 0.6.0
-# (branch michal/slipstream-0.6.0-arti-0.44), each moved to Arti 0.44. Arti 0.43's guard sampler
+# Tor hotfix: librustzcash 0.25.0 (branch michal/zcb-0.25.0-arti-0.44) moved to Arti 0.44 (zodl-slipstream
+# has its own pin below). Arti 0.43's guard sampler
 # returns no guards while the Tor consensus omits its bandwidth-weights line, so Tor never builds a
 # circuit. Every librustzcash crate in the graph is pinned to the same revision, because they
-# depend on each other by path. Remove these pins once releases of librustzcash and zodl-slipstream
-# ship Arti 0.44 or later.
+# depend on each other by path. Remove these pins once a librustzcash release ships Arti 0.44 or later.
 equihash = { git = "https://github.com/zcash/librustzcash", rev = "9a3ffd33a8cd05be03d3fddceeeb571cb3208b61" }
 f4jumble = { git = "https://github.com/zcash/librustzcash", rev = "9a3ffd33a8cd05be03d3fddceeeb571cb3208b61" }
 pczt = { git = "https://github.com/zcash/librustzcash", rev = "9a3ffd33a8cd05be03d3fddceeeb571cb3208b61" }

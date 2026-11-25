@@ -133,6 +133,15 @@ class OhttpHttpClientTest {
     }
 
     @Test
+    fun `canHandle refuses the forms execute refuses for a carried host`() {
+        val client = client()
+        assertTrue(client.canHandle("https://zvote.zfnd.org:443/path"))
+        assertFalse(client.canHandle("http://zvote.zfnd.org/path"))
+        assertFalse(client.canHandle("https://zvote.zfnd.org:8443/path"))
+        assertTrue(client.canHandle("https://near.zodl.com/v0/tokens"))
+    }
+
+    @Test
     fun `canHandle follows the list the gateway published, not a compiled copy`() {
         val client = client()
         assertTrue(client.canHandle("https://zvote.zfnd.org/path"))
