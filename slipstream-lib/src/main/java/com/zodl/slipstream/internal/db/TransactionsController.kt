@@ -9,17 +9,16 @@ import com.zodl.slipstream.internal.SlipstreamEngine
 import com.zodl.slipstream.model.SlipstreamTransactionRow
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.emitAll
-import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.mapLatest
-import kotlinx.coroutines.flow.merge
-import kotlinx.coroutines.flow.onStart
-import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Owns `allTransactions` (R18) and backs `getTransactions(accountUuid)` (R23).
@@ -27,7 +26,7 @@ import java.util.concurrent.atomic.AtomicReference
  * Deliberately deviates from `SDK_ADAPTER_PLAN.md` section 2.1's literal shape - a
  * `MutableStateFlow<List<TransactionOverview>>`, re-set ONLY on [SlipstreamEngine.requeryTicks]
  * and shared hot across every collector. What's actually implemented is a COLD
- * `combine(requeryTicks.onStart { emit(Unit) }.mapLatest { queryVisibleRows }, networkHeight)`
+ * `combine(<sequential reads>, networkHeight)`
  * chain on [Dispatchers.Default]: each collector re-runs its own query on the section 3.2/5.4
  * re-query rule rather than observing one shared re-set value, and re-maps those rows (no SQL)
  * whenever the chain tip moves - full-list replace, never diffed, is still true, just
@@ -80,26 +79,34 @@ internal class TransactionsController(
     private fun visibleTransactions(accountUuid: AccountUuid?): Flow<List<TransactionOverview>> =
         flow {
             val cache = ScannedHeightCache()
-            val lastRead = AtomicReference<RowsRead?>(null)
-            // The fully scanned height the newest read started at, so that a scan advance arriving while the
-            // first read is still in flight is not lost: lastRead is empty until that read finishes.
-            val readStartHeight = AtomicReference(engine.fullyScannedHeight.value)
-            val scanAdvances =
-                engine.fullyScannedHeight.filter { fullyScanned ->
-                    val read = lastRead.get()
-                    if (read == null) {
-                        needsReadOnScanAdvanceDuringFirstRead(readStartHeight.get(), fullyScanned)
-                    } else {
-                        needsReadOnScanAdvance(read, fullyScanned)
-                    }
-                }
-            val readTriggers = merge(engine.requeryTicks.onStart { emit(Unit) }, scanAdvances.map { })
             val reads =
-                readTriggers.mapLatest {
-                    val scannedHeight = engine.fullyScannedHeight.value
-                    readStartHeight.set(scannedHeight)
-                    RowsRead(reader.queryVisibleRows(isRecovering(), accountUuid), scannedHeight)
-                        .also(lastRead::set)
+                channelFlow {
+                    // One read at a time, never cancelled by a later trigger: with reads slower than the scan
+                    // updates, cancelling the running read on every advance would starve the first result.
+                    // A trigger that arrives meanwhile is kept (conflated) and judged once the read finishes.
+                    val wake = Channel<Unit>(Channel.CONFLATED)
+                    val requeryPending = AtomicBoolean(false)
+                    // The first read happens whatever the engine publishes: lastRead is still empty.
+                    wake.trySend(Unit)
+                    launch {
+                        engine.requeryTicks.collect {
+                            requeryPending.set(true)
+                            wake.trySend(Unit)
+                        }
+                    }
+                    launch { engine.fullyScannedHeight.collect { wake.trySend(Unit) } }
+                    var lastRead: RowsRead? = null
+                    while (true) {
+                        wake.receive()
+                        val force = requeryPending.getAndSet(false)
+                        val scannedHeight = engine.fullyScannedHeight.value
+                        // A scan advance alone re-reads only when the rows of the newest read still hold an
+                        // unmined, not yet expired row (see needsReadOnScanAdvance).
+                        if (!force && lastRead != null && !needsReadOnScanAdvance(lastRead, scannedHeight)) continue
+                        val read = RowsRead(reader.queryVisibleRows(isRecovering(), accountUuid), scannedHeight)
+                        lastRead = read
+                        send(read)
+                    }
                 }
             emitAll(
                 combine(reads, engine.networkHeight) { read, networkHeight ->
@@ -179,18 +186,6 @@ internal fun needsReadOnScanAdvance(
         fullyScanned != null &&
         (lastRead.scannedHeight == null || fullyScanned > lastRead.scannedHeight) &&
         lastRead.rows.any { it.minedHeight == null && !it.isExpiredAt(lastRead.scannedHeight) }
-
-/**
- * Whether a scan advance to [fullyScanned] must restart the first read of a collection, which is
- * still in flight and began at [readStartHeight] (`null` when no height was known yet). Without a
- * finished read [needsReadOnScanAdvance] has nothing to judge, and the advance would be dropped:
- * the read can then finish with rows taken before the scan recorded a mined height, and a mined
- * send would stay Pending until a later scan advance.
- */
-internal fun needsReadOnScanAdvanceDuringFirstRead(
-    readStartHeight: BlockHeight?,
-    fullyScanned: BlockHeight?
-): Boolean = fullyScanned != null && (readStartHeight == null || fullyScanned > readStartHeight)
 
 /** An unmined row has expired at [scannedHeight] when its expiry height is set and not above it. */
 private fun SlipstreamTransactionRow.isExpiredAt(scannedHeight: BlockHeight?): Boolean {

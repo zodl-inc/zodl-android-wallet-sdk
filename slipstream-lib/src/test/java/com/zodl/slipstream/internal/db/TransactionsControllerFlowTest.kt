@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.produceIn
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Test
@@ -257,13 +258,81 @@ class TransactionsControllerFlowTest {
         }
     }
 
+    /**
+     * Reads slower than the scan updates: a running read must not be cancelled by every advance, or
+     * the first result never arrives until the updates stop.
+     */
     @Test
-    fun needs_read_on_scan_advance_during_the_first_read_only_above_its_start_height() {
-        assertFalse(needsReadOnScanAdvanceDuringFirstRead(BlockHeight.new(SENT), null))
-        assertFalse(needsReadOnScanAdvanceDuringFirstRead(BlockHeight.new(SENT), BlockHeight.new(SENT)))
-        assertTrue(needsReadOnScanAdvanceDuringFirstRead(BlockHeight.new(SENT), BlockHeight.new(SENT + 1)))
-        assertTrue(needsReadOnScanAdvanceDuringFirstRead(null, BlockHeight.new(SENT)))
-        assertFalse(needsReadOnScanAdvanceDuringFirstRead(null, null))
+    fun repeated_scan_advances_do_not_starve_the_first_read() {
+        val stored = AtomicReference(listOf(sentRow(minedHeight = null)))
+        val source =
+            VisibleTransactionRows { _, _ ->
+                queries.incrementAndGet()
+                delay(SLOW_READ_MS)
+                stored.get()
+            }
+        val controller = TransactionsController(source, engine, mock(TypesafeBackend::class.java))
+        fullyScannedHeight.value = BlockHeight.new(SENT - 10)
+        withEmissions(controller.allTransactions, tip = EXPIRY + 100) { emissions ->
+            // The scan keeps advancing faster than a read takes, until the first result arrives.
+            val advancing =
+                CoroutineScope(Dispatchers.Default).launch {
+                    var height = SENT - 9
+                    while (true) {
+                        delay(SLOW_READ_MS / 3)
+                        fullyScannedHeight.value = BlockHeight.new(height++)
+                    }
+                }
+            try {
+                assertEquals(TransactionState.Pending, emissions.nextState())
+            } finally {
+                advancing.cancel()
+            }
+        }
+    }
+
+    /**
+     * A scan advance arrives during a later read, whose previous result held only confirmed rows
+     * and that read captured a newly visible send as pending: the advance must still be judged
+     * against the rows that read returned, so the send is re-read once the scan records its mined height.
+     */
+    @Test
+    fun scan_advance_during_a_later_read_is_judged_against_that_reads_rows() {
+        val stored = AtomicReference(listOf(receivedRow(MINED, null)))
+        val secondReadStarted = CompletableDeferred<Unit>()
+        val releaseSecondRead = CompletableDeferred<Unit>()
+        val source =
+            VisibleTransactionRows { _, _ ->
+                val read = queries.incrementAndGet()
+                val rowsAtStart = stored.get()
+                if (read == 2) {
+                    secondReadStarted.complete(Unit)
+                    releaseSecondRead.await()
+                }
+                rowsAtStart
+            }
+        val controller = TransactionsController(source, engine, mock(TypesafeBackend::class.java))
+        fullyScannedHeight.value = BlockHeight.new(SENT - 1)
+        withEmissions(controller.allTransactions, tip = EXPIRY + 100) { emissions ->
+            withTimeout(TIMEOUT_MS) { emissions.receive() }
+
+            // The new send is visible but not mined yet; the second read captures it as pending.
+            stored.set(listOf(sentRow(minedHeight = null)))
+            requeryTicks.emit(Unit)
+            withTimeout(TIMEOUT_MS) { secondReadStarted.await() }
+
+            // The scan records the mined height and advances while that read is still running.
+            stored.set(listOf(sentRow(minedHeight = SENT)))
+            fullyScannedHeight.value = BlockHeight.new(SENT + 1)
+            releaseSecondRead.complete(Unit)
+
+            withTimeout(TIMEOUT_MS) {
+                while (emissions.receive().single().transactionState != TransactionState.Confirmed) {
+                    // keep draining until the follow-up read's rows arrive
+                }
+            }
+            assertTrue(queries.get() >= 3, "the advance during the later read must queue a follow-up read")
+        }
     }
 
     /** A send that is never mined still expires, once the scan reaches its expiry height. */
@@ -433,6 +502,7 @@ class TransactionsControllerFlowTest {
         private const val SENT = MINED + 100
         private const val EXPIRY = SENT + 40
         private const val SETTLE_MS = 200L
+        private const val SLOW_READ_MS = 300L
         private const val TIMEOUT_MS = 5_000L
         private const val TRUSTED = ConfirmationsPolicy.TRUSTED_CONFIRMATIONS
         private const val UNTRUSTED = ConfirmationsPolicy.UNTRUSTED_CONFIRMATIONS
