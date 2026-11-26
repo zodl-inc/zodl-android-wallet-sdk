@@ -13,6 +13,86 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   compares it with the round id a vote server reported, so a server cannot show different ballot content under a
   signed round id. Throws when an argument is not 32 bytes, the height or end time is negative, or a root is not a canonical Pallas field element.
   Any custom `VotingSdk` implementation or test fake must now provide this method.
+- Several OHTTP relays per network. A network's `relayUrl` in `Ohttp.configure` may list relays separated by
+  `,` (each entry after the first starting `https://`, at most 8), for example
+  `https://relay-a.example/relay,https://relay-b.example/relay`; any other value is one relay, as before. The
+  first relay is the stable one: `OhttpCodec.relayUrlFor` returns it, and it identifies the route for health and
+  the relay pause of the DNS fallback. Every request is posted to the relay `zodl-ohttp-client` chooses for it
+  (each relay an equal share; a relay that failed lately or is paused by a `Retry-After` is passed over), and its
+  outcome is reported back. The signed key configuration is fetched through the first relay, then through the
+  others in list order, then from DNS. A request moves to another relay once, and only when nothing of it was
+  sent: the relay was paused before posting, or the sender marked the failure as one before the request left
+  (the direct sender does, for a failure while connecting; a sender that does not mark, the Tor one included,
+  never has its request moved). Never after an outer status or once its body may have left. With one relay
+  nothing changes.
+  After a relay's hold ends, one request at a time probes it (`zodl-ohttp-client` 2.3.0); the transport draws
+  a relay only for a request it will send (sealed, within its time) and passes over the relays it has paused
+  itself (its Tor pauses included, which the native selector does not see), so a probe is never drawn and then
+  dropped. When no relay of the list can take the request now, it fails locally and nothing is sent. An outer
+  refusal about the request itself (`400`, `409`, `413`, `415`, `422`, `426`) is reported as answered, which ends
+  the relay's probe; the request is still not sent again. Every request carries the probe token of its own choice
+  (a move to another relay included) to its report, so that a late report never ends a newer probe.
+- `OhttpCodec.relaysFor`, `chooseRelayFor`, `chooseRelayWhere` (with a set of ineligible relays, returning an
+  `OhttpRelayChoice` of the relay and its probe token), `noteRelayFailure` and `noteRelaySuccess` (with the probe
+  token), `noteRelayAnswered`, `relayStatusFailsOver` and `relayStatusAnswered`,
+  with defaults for a single relay, so an implementation of its own still compiles. `RustOhttpTool` implements
+  them natively (`nativeRelaysFor`, `nativeChooseRelayFor`, `nativeChooseRelayForWhere`, `nativeRelayNoteFailure`,
+  `nativeRelayNoteSuccess`, `nativeRelayNoteAnswered`, `nativeRelayStatusFailsOver`, `nativeRelayStatusAnswered`),
+  sharing the relay selector with the Slipstream engine.
+- A key configuration fetch that began before the cached key was dropped (after an outer `400`/`422`) or
+  replaced no longer brings the dropped key back or replaces the newer one: the transport caches a fetched key
+  only if the cache did not change while it was fetched, and otherwise uses the key cached meanwhile (or the
+  fetched one for that call alone).
+- `OhttpResponseTooLargeException` (`co.electriccoin.lightwallet.client`, an `OhttpException`): a relay answer
+  larger than the sealed response cap. A size limit of this client, it does not count against the relay. The Tor
+  sender raises it too for a sealed answer past the cap, which it used to cut short (the answer then failed to
+  open).
+
+- OHTTP relay weights (`zodl-ohttp-client` 2.5.0 and later). `OhttpNetworkConfiguration` takes an optional
+  `relayWeightsPublicKey` (default `""`): the key the gateway's relay weights block, carried in its signed key
+  configuration, is signed with (64 hex digits, trimmed and lower-cased like `signingPublicKey`). With a key, a
+  valid block sets the shares of the network's relays while it is valid; without one nothing changes.
+  `Ohttp.configure` throws `IllegalArgumentException` naming the network and `relay_weights_pubkey` (never the
+  value) for a malformed key, the network's own signing key, or a key of the other network (its signing or relay
+  weights key). `Ohttp.relayWeightsBlockId(isTestnet)`
+  returns the id of the block in force, or `""` for the app's own shares, for a diagnostics screen.
+
+### Changed
+- `zodl-ohttp-client` 2.6.0 (relay weights, see Added; a relay weights key of the other network is refused naming
+  `relay_weights_pubkey`; no other change).
+- `zodl-ohttp-client` 2.6.0 (its CHANGELOG, sections "2.0.0" to "2.6.0"), and `zodl-slipstream` 0.6.0 built on it, taken from a
+  git `[patch.crates-io]` entry pinned by revision until a Slipstream release is on crates.io. Every
+  Zodl client now sends the OHTTP relay the same headers, so they no longer tell the relay which client sent a request: the encapsulated request carries
+  `Content-Type`, `Accept`, `Accept-Encoding: identity`, `Accept-Language: en` and `User-Agent: zodl-ohttp/1`,
+  and the key configuration fetch `Accept: application/json`, `Accept-Encoding: identity`, `Accept-Language: en`
+  and the same `User-Agent` (the DNS-over-HTTPS lookups the same, with `Accept: application/dns-json`); both
+  gain `Accept-Language: en`. The transport sends the native core's header lists (`OhttpProfileInfo`) as they
+  are instead of adding headers of its own.
+- `Ohttp.configure` checks relay URLs by `zodl-ohttp-client` 2.0's stricter rules and throws
+  `IllegalArgumentException` for a relay on the gateway host, non-ASCII text (write a host in its `xn--` form),
+  an encoded `/` or `\` (`%2F`, `%5C`), an empty path segment (`//`) or a `%` not followed by two hex digits;
+  two spellings of one relay (`https://h/relay` and `https://h:443/relay/`) for mainnet and testnet are refused
+  as shared. A gateway host written as a numeric alias of an IPv4 address, and a relay whose host is an IPv6
+  literal embedding the gateway's IPv4 address, are refused too. The relay URL is used in its canonical form, which `OhttpCodec.relayUrlFor` returns: one trailing
+  `/` removed, the host in lower case, no `:443`, dot segments resolved.
+- `OhttpCompletion.Refused.detail` is the size of the refusal's body, `<N bytes>` (empty for none), never its
+  text, and `OhttpCompletion.WrongMediaType.contentType` a fixed media type or `<not a media type>` (both quoted
+  the relay's body or header as received).
+- The exceptions of `DirectOhttpSender` and of the Tor sender for a relay answer other than 200 give the status
+  and the size of the body (`Relay/gateway returned HTTP 503: <N bytes>`), never its text (they quoted up to 200
+  characters of it), so their messages can be logged. `OhttpSender.refusalDetail(bytesRead)` renders it.
+- An outer `400` or `422` (the gateway could not open the request, e.g. after a key rotation) is no longer
+  answered by refetching the key configuration and posting the request again: the cached key is dropped, so
+  that the next request fetches it afresh, and the call fails with that status (gRPC `UNAVAILABLE`). An outer
+  status, which anything between the client and the gateway can write, does not prove that the request did
+  not run, and a `SendTransaction` must not run twice. Requests already sealed to a rotated key may fail
+  once. `OhttpCompletion.RefetchKeyConfig` documents the same rule.
+
+### Migration
+- Check the relay URLs you pass to `Ohttp.configure` against the `zodl-ohttp-client` 2.0 rules above; one
+  that ends in `/relay/` keeps working.
+- A caller that relied on the SDK sending a request again after an outer `400`/`422` retries at its own level,
+  where it knows whether the request may run twice.
 
 ## [8.1.0] - 2026-11-16
 

@@ -6,6 +6,7 @@ import cash.z.ecc.android.sdk.internal.model.JniOhttpOutcome
 import cash.z.ecc.android.sdk.internal.model.JniOhttpProfile
 import cash.z.ecc.android.sdk.internal.model.JniOhttpSealed
 import cash.z.ecc.android.sdk.internal.model.JniOhttpStreamEvents
+import cash.z.ecc.android.sdk.internal.model.JniRelayChoice
 import co.electriccoin.lightwallet.client.KeyConfigVerificationFailedException
 import co.electriccoin.lightwallet.client.OhttpCodec
 import co.electriccoin.lightwallet.client.OhttpCodecRequest
@@ -14,11 +15,13 @@ import co.electriccoin.lightwallet.client.OhttpCompletion
 import co.electriccoin.lightwallet.client.OhttpException
 import co.electriccoin.lightwallet.client.OhttpInternalException
 import co.electriccoin.lightwallet.client.OhttpProfileInfo
+import co.electriccoin.lightwallet.client.OhttpRelayChoice
 import co.electriccoin.lightwallet.client.OhttpRequestTooLargeException
 import co.electriccoin.lightwallet.client.OhttpResponseDecoder
 import co.electriccoin.lightwallet.client.OhttpResponseEvents
 import co.electriccoin.lightwallet.client.OhttpResponseHead
 import co.electriccoin.lightwallet.client.OhttpResponseOpener
+import co.electriccoin.lightwallet.client.OhttpResponseTooLargeException
 import co.electriccoin.lightwallet.client.OhttpSealedRequest
 import co.electriccoin.lightwallet.client.OhttpVerifiedKey
 import java.util.concurrent.atomic.AtomicLong
@@ -115,6 +118,39 @@ class RustOhttpTool private constructor() : OhttpCodec {
     override fun profileInfo(): OhttpProfileInfo = profile
 
     override fun relayUrlFor(gatewayHost: String): String? = nativeRelayUrlFor(gatewayHost)
+
+    override fun relaysFor(gatewayHost: String): List<String> = nativeRelaysFor(gatewayHost).toList()
+
+    override fun chooseRelayFor(gatewayHost: String): String? = nativeChooseRelayFor(gatewayHost)
+
+    override fun chooseRelayWhere(
+        gatewayHost: String,
+        ineligible: Set<String>,
+    ): OhttpRelayChoice? =
+        nativeChooseRelayForWhere(gatewayHost, ineligible.toTypedArray())
+            // The same 64 bits, passed back unchanged with the report.
+            ?.let { OhttpRelayChoice(it.url, it.probe.toULong()) }
+
+    override fun noteRelayAnswered(
+        relayUrl: String,
+        probe: ULong,
+    ) = nativeRelayNoteAnswered(relayUrl, probe.toLong())
+
+    override fun relayStatusAnswered(status: Int): Boolean = nativeRelayStatusAnswered(status)
+
+    override fun noteRelayFailure(
+        relayUrl: String,
+        sentNanosAgo: Long,
+        probe: ULong,
+    ) = nativeRelayNoteFailure(relayUrl, sentNanosAgo, probe.toLong())
+
+    override fun noteRelaySuccess(
+        relayUrl: String,
+        sentNanosAgo: Long,
+        probe: ULong,
+    ) = nativeRelayNoteSuccess(relayUrl, sentNanosAgo, probe.toLong())
+
+    override fun relayStatusFailsOver(status: Int): Boolean = nativeRelayStatusFailsOver(status)
 
     override fun noteRelayBackoff(
         relayUrl: String,
@@ -278,24 +314,36 @@ class RustOhttpTool private constructor() : OhttpCodec {
             testnetRelayUrl: String?,
             testnetKeysDnsName: String?,
             testnetSigningPublicKey: String?,
+            mainnetRelayWeightsPublicKey: String? = null,
+            testnetRelayWeightsPublicKey: String? = null,
         ) {
             nativeConfigure(
                 mainnetGatewayHost,
                 mainnetRelayUrl,
                 mainnetKeysDnsName,
                 mainnetSigningPublicKey,
+                mainnetRelayWeightsPublicKey,
                 testnetGatewayHost,
                 testnetRelayUrl,
                 testnetKeysDnsName,
                 testnetSigningPublicKey,
+                testnetRelayWeightsPublicKey,
             )
         }
+
+        /**
+         * The id of the relay weights block in force for testnet ([isTestnet] true) or mainnet, for a
+         * diagnostics screen; empty when the relays have the app's own shares (no relay weights key, no
+         * valid block held, or OHTTP off for the network). The library must be loaded.
+         */
+        fun relayWeightsBlockIdNative(isTestnet: Boolean): String = nativeRelayWeightsBlockId(isTestnet)
 
         /**
          * Maps a failure of the native core to the exceptions of the [OhttpCodec] contract: a rejected
          * key configuration is a [KeyConfigVerificationFailedException], an answer that does not open
          * (AEAD, chunk framing, Binary HTTP) an [OhttpInternalException], a request over the size cap
-         * ([sealing]) an [OhttpRequestTooLargeException], anything else an [OhttpException].
+         * ([sealing]) an [OhttpRequestTooLargeException], an answer over it an [OhttpResponseTooLargeException],
+         * anything else an [OhttpException].
          */
         internal fun mapFailure(
             e: JniOhttpException,
@@ -305,6 +353,7 @@ class RustOhttpTool private constructor() : OhttpCodec {
                 e.kind == KIND_KEY_CONFIG -> KeyConfigVerificationFailedException(e.message.orEmpty(), e)
                 e.kind in ANSWER_DOES_NOT_OPEN -> OhttpInternalException(e.message.orEmpty(), e)
                 sealing && e.kind == KIND_TOO_LARGE -> OhttpRequestTooLargeException(e.message.orEmpty(), e)
+                e.kind == KIND_TOO_LARGE -> OhttpResponseTooLargeException(e.message.orEmpty(), e)
                 else -> OhttpException(e.message.orEmpty(), cause = e)
             }
 
@@ -374,7 +423,8 @@ class RustOhttpTool private constructor() : OhttpCodec {
 
         /**
          * Installs the OHTTP configuration in the native library; a null gateway host turns OHTTP off
-         * for that network. Throws [IllegalArgumentException] or [IllegalStateException], see [configure].
+         * for that network, and a null or empty relay weights key means none. Throws
+         * [IllegalArgumentException] or [IllegalStateException], see [configure].
          */
         @JvmStatic
         @Suppress("LongParameterList")
@@ -383,11 +433,17 @@ class RustOhttpTool private constructor() : OhttpCodec {
             mainnetRelayUrl: String?,
             mainnetKeysDnsName: String?,
             mainnetSigningPublicKey: String?,
+            mainnetRelayWeightsPublicKey: String?,
             testnetGatewayHost: String?,
             testnetRelayUrl: String?,
             testnetKeysDnsName: String?,
             testnetSigningPublicKey: String?,
+            testnetRelayWeightsPublicKey: String?,
         )
+
+        /** The relay weights block id of the network, empty for the app's own shares; never null. */
+        @JvmStatic
+        private external fun nativeRelayWeightsBlockId(isTestnet: Boolean): String
 
         /**
          * Returns the relay URL for a given gateway host, or null if the host is not the gateway of a
@@ -396,6 +452,58 @@ class RustOhttpTool private constructor() : OhttpCodec {
          */
         @JvmStatic
         private external fun nativeRelayUrlFor(gatewayHost: String): String?
+
+        /**
+         * The relays of the gateway [gatewayHost] in configuration order, the first being [nativeRelayUrlFor];
+         * empty when the host is not the gateway of a network the installed configuration turns on.
+         */
+        @JvmStatic
+        private external fun nativeRelaysFor(gatewayHost: String): Array<String>
+
+        /** The relay for one post to [gatewayHost] (a fresh choice per call with a relay list), or null. */
+        @JvmStatic
+        private external fun nativeChooseRelayFor(gatewayHost: String): String?
+
+        /**
+         * The relay for one post to [gatewayHost], passing over the relays of [ineligible], with the raw bits of
+         * its probe; null when no eligible relay can take the request now.
+         */
+        @JvmStatic
+        private external fun nativeChooseRelayForWhere(
+            gatewayHost: String,
+            ineligible: Array<String>,
+        ): JniRelayChoice?
+
+        /** Reports an outer status about the request itself for the post with the raw probe bits [probe]. */
+        @JvmStatic
+        private external fun nativeRelayNoteAnswered(
+            relayUrl: String,
+            probe: Long,
+        )
+
+        /** Whether an outer [status] is a refusal about the request itself (`relay_status_answered`). */
+        @JvmStatic
+        private external fun nativeRelayStatusAnswered(status: Int): Boolean
+
+        /** Reports a failure at the relay of the post sent [sentNanosAgo] ns ago through [relayUrl], with [probe]. */
+        @JvmStatic
+        private external fun nativeRelayNoteFailure(
+            relayUrl: String,
+            sentNanosAgo: Long,
+            probe: Long,
+        )
+
+        /** Reports that the answer to the post through [relayUrl] (sent [sentNanosAgo] ns ago, [probe]) completed. */
+        @JvmStatic
+        private external fun nativeRelayNoteSuccess(
+            relayUrl: String,
+            sentNanosAgo: Long,
+            probe: Long,
+        )
+
+        /** Whether an outer [status] counts as its relay's failure (`relay_status_fails_over`). */
+        @JvmStatic
+        private external fun nativeRelayStatusFailsOver(status: Int): Boolean
 
         @JvmStatic
         private external fun nativeRelayBackoffNote(

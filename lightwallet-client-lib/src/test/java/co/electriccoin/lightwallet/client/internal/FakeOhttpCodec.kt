@@ -8,6 +8,7 @@ import co.electriccoin.lightwallet.client.OhttpCompletion
 import co.electriccoin.lightwallet.client.OhttpException
 import co.electriccoin.lightwallet.client.OhttpInternalException
 import co.electriccoin.lightwallet.client.OhttpProfileInfo
+import co.electriccoin.lightwallet.client.OhttpRelayChoice
 import co.electriccoin.lightwallet.client.OhttpResponseDecoder
 import co.electriccoin.lightwallet.client.OhttpResponseEvents
 import co.electriccoin.lightwallet.client.OhttpResponseHead
@@ -30,7 +31,10 @@ import java.util.concurrent.atomic.AtomicLong
  *   [OhttpResponseOpener.close], exactly once ([liveOpeners] is what is left); every stream must be
  *   closed ([liveStreams] is what is left);
  * - [complete] classifies like the core's Android profile: an outer 400 or 422 on the first
- *   attempt asks for a new key, another non-200 status is a refusal, 200 is [answer].
+ *   attempt asks for a new key, another non-200 status is a refusal (its detail the size of the body),
+ *   200 is [answer];
+ * - with a [relayList], the testnet gateway has several relays: [chooseRelayFor] answers [choices] in
+ *   turn, and the outcome reports are recorded.
  */
 internal class FakeOhttpCodec(
     private val profile: OhttpProfileInfo = PROFILE,
@@ -171,11 +175,108 @@ internal class FakeOhttpCodec(
     override fun profileInfo(): OhttpProfileInfo = profile
 
     override fun relayUrlFor(gatewayHost: String): String? =
-        when (gatewayHost) {
-            "ohttp-gateway.example" -> "https://relay-prod.zodl.com/relay"
-            "ohttp-gateway-testnet.example" -> "https://relay-dev.zodl.com/relay"
-            else -> null
-        }
+        relayList.firstOrNull()?.takeIf { gatewayHost == "ohttp-gateway-testnet.example" }
+            ?: when (gatewayHost) {
+                "ohttp-gateway.example" -> "https://relay-mainnet.example/relay"
+                "ohttp-gateway-testnet.example" -> "https://relay-testnet.example/relay"
+                else -> null
+            }
+
+    /**
+     * The relay list of the testnet gateway, as a configuration with several relays gives it; empty (the
+     * default) for the single relay of [relayUrlFor].
+     */
+    var relayList: List<String> = emptyList()
+
+    /** What [chooseRelayFor] answers, in turn (the native choice is random); then the first relay. */
+    val choices = ArrayDeque<String>()
+
+    /** Every [chooseRelayFor] call. */
+    var chooseCalls = 0
+
+    /** The relays reported by [noteRelayFailure] and [noteRelaySuccess], in order, with their age (ns). */
+    val relayFailures = mutableListOf<Pair<String, Long>>()
+    val relaySuccesses = mutableListOf<Pair<String, Long>>()
+
+    override fun relaysFor(gatewayHost: String): List<String> =
+        relayList.takeIf { it.isNotEmpty() && gatewayHost == "ohttp-gateway-testnet.example" }
+            ?: listOfNotNull(relayUrlFor(gatewayHost))
+
+    override fun chooseRelayFor(gatewayHost: String): String? {
+        chooseCalls++
+        return choices.removeFirstOrNull() ?: relayUrlFor(gatewayHost)
+    }
+
+    /** The `ineligible` set of every [chooseRelayFor] with a criterion, in order. */
+    val ineligibleSeen = mutableListOf<Set<String>>()
+
+    /** Makes [chooseRelayFor] with a criterion find no relay (every eligible one with its probe out). */
+    var noRelayCanTakeIt = false
+
+    /** The probe the choice of a relay hands out, per relay ([OhttpRelayChoice.NO_PROBE] when absent). */
+    val probes = mutableMapOf<String, ULong>()
+
+    /** Relays the native selector holds out after a failure: passed over while another eligible one is not. */
+    val held = mutableSetOf<String>()
+
+    /** A relay URL outside the list that [chooseRelayWhere] answers instead (a broken codec). */
+    var foreignChoice: String? = null
+
+    /**
+     * As the native selector: among the eligible relays (not in [ineligible]), those not [held] (all of them
+     * when every one is held); of these the next of [choices] if it is one, else the first in list order.
+     */
+    override fun chooseRelayWhere(
+        gatewayHost: String,
+        ineligible: Set<String>,
+    ): OhttpRelayChoice? {
+        chooseCalls++
+        ineligibleSeen += ineligible
+        val eligible = relaysFor(gatewayHost).filter { it !in ineligible }
+        val preferred = eligible.filter { it !in held }.ifEmpty { eligible }
+        val drawn = choices.removeFirstOrNull()
+        val relay =
+            when {
+                noRelayCanTakeIt -> null
+                foreignChoice != null -> foreignChoice
+                else -> drawn?.takeIf { it in preferred } ?: preferred.firstOrNull()
+            }
+        return relay?.let { OhttpRelayChoice(it, probes[it] ?: OhttpRelayChoice.NO_PROBE) }
+    }
+
+    /** The relays reported by [noteRelayAnswered], in order, and the probe of each report. */
+    val relayAnswered = mutableListOf<String>()
+    val answeredProbes = mutableListOf<ULong>()
+
+    override fun noteRelayAnswered(
+        relayUrl: String,
+        probe: ULong,
+    ) {
+        relayAnswered += relayUrl
+        answeredProbes += probe
+    }
+
+    /** The probe of every [noteRelayFailure] and [noteRelaySuccess], in order. */
+    val failureProbes = mutableListOf<ULong>()
+    val successProbes = mutableListOf<ULong>()
+
+    override fun noteRelayFailure(
+        relayUrl: String,
+        sentNanosAgo: Long,
+        probe: ULong,
+    ) {
+        relayFailures += relayUrl to sentNanosAgo
+        failureProbes += probe
+    }
+
+    override fun noteRelaySuccess(
+        relayUrl: String,
+        sentNanosAgo: Long,
+        probe: ULong,
+    ) {
+        relaySuccesses += relayUrl to sentNanosAgo
+        successProbes += probe
+    }
 
     override fun signedConfigUrl(relayUrl: String): String {
         signedConfigUrls.add(relayUrl)
@@ -234,7 +335,8 @@ internal class FakeOhttpCodec(
             }
 
             outerStatus != HTTP_OK -> {
-                OhttpCompletion.Refused(outerStatus, String(body))
+                // As the core: the size of the body, never its text.
+                OhttpCompletion.Refused(outerStatus, if (body.isEmpty()) "" else "<${body.size} bytes>")
             }
 
             else -> {
@@ -263,8 +365,16 @@ internal class FakeOhttpCodec(
                         "Content-Type" to "message/ohttp-chunked-req",
                         "Accept" to "message/ohttp-chunked-res",
                         "Accept-Encoding" to "identity",
+                        "Accept-Language" to "en",
+                        "User-Agent" to "zodl-ohttp/1",
                     ),
-                keyFetchHeaders = listOf("Accept" to "application/json"),
+                keyFetchHeaders =
+                    listOf(
+                        "Accept" to "application/json",
+                        "Accept-Encoding" to "identity",
+                        "Accept-Language" to "en",
+                        "User-Agent" to "zodl-ohttp/1",
+                    ),
                 maxSealedResponseBytes = 268_500_992,
                 maxKeyConfigBytes = 65_536,
                 cacheRefreshMarginSecs = 0,
@@ -398,5 +508,30 @@ class ExampleGatewaysRule : org.junit.rules.ExternalResource() {
 
     override fun after() {
         previous?.let { OhttpEndpoints.gatewayHosts = it }
+    }
+}
+
+/** An [OhttpResponseSink] that records what it gets; [failOnHead] makes its [onHead] throw that. */
+internal class RecordingSink(
+    private val failOnHead: Throwable? = null,
+) : OhttpResponseSink {
+    var status: Int? = null
+    val data = ByteArrayOutputStream()
+    var ended = false
+
+    override fun onHead(
+        status: Int,
+        headers: List<Pair<String, String>>,
+    ) {
+        failOnHead?.let { throw it }
+        this.status = status
+    }
+
+    override fun onData(bytes: ByteArray) = data.write(bytes)
+
+    override fun onTrailers(trailers: List<Pair<String, String>>) = Unit
+
+    override fun onEnd() {
+        ended = true
     }
 }
