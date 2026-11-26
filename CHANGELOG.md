@@ -60,7 +60,8 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - `zodl-ohttp-client` 2.6.0 (relay weights, see Added; a relay weights key of the other network is refused naming
   `relay_weights_pubkey`; no other change).
-- `zodl-ohttp-client` 2.4.0 (its CHANGELOG, sections "2.0.0" to "2.4.0"), and `zodl-slipstream` 0.6.0 built on it. Every
+- `zodl-ohttp-client` 2.6.0 (its CHANGELOG, sections "2.0.0" to "2.6.0"), and `zodl-slipstream` 0.6.0 built on it, taken from a
+  git `[patch.crates-io]` entry pinned by revision until a Slipstream release is on crates.io. Every
   Zodl client now sends the OHTTP relay the same headers, so they no longer tell the relay which client sent a request: the encapsulated request carries
   `Content-Type`, `Accept`, `Accept-Encoding: identity`, `Accept-Language: en` and `User-Agent: zodl-ohttp/1`,
   and the key configuration fetch `Accept: application/json`, `Accept-Encoding: identity`, `Accept-Language: en`
