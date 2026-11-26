@@ -94,6 +94,17 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A caller that relied on the SDK sending a request again after an outer `400`/`422` retries at its own level,
   where it knows whether the request may run twice.
 
+### Fixed
+- The Slipstream engine's background resubmission no longer resends ZIP 318 migration transactions
+  (preparations and transfers). Only the migration broadcaster sends them, over the migration's own
+  `NetworkPrivacyOptions.useTor` choice. Before, a migration transaction that stayed unmined could be
+  resent over the app-wide Tor setting, so with migration Tor on and app-wide Tor off it went directly to
+  the lightwalletd server, which could link the user's IP to that pool crossing. No change at call sites.
+- `Synchronizer.enhanceTransaction` on the Slipstream engine now decrypts a transaction whose raw bytes the
+  wallet already stores (one it created or broadcast) from those bytes, with no `GetTransaction` request.
+  Before, the lookup of the exact txid used the app-wide Tor setting, so calling it right after a migration
+  transfer sent over Tor revealed the user's IP next to that transfer. No change at call sites.
+
 ## [8.1.0] - 2026-11-16
 
 The OHTTP configuration moves from the SDK build to the app at runtime. This changes the public API and the
