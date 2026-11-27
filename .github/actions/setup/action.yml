@@ -146,9 +146,15 @@ runs:
     # Self-hosted runners carry SCCACHE_BUCKET (a shared S3 compilation cache that every run and
     # pull request reads; the Actions cache above is per ref). Rust jobs only.
     - name: Shared Rust compilation cache (self-hosted runners)
-      if: inputs.rust-cache == 'true' && env.SCCACHE_BUCKET != ''
+      if: inputs.rust-cache == 'true'
       shell: bash
       run: |
+        # SCCACHE_BUCKET comes from the runner pod's environment, which the `env` expression
+        # context does not see, so the check is here.
+        if [ -z "${SCCACHE_BUCKET:-}" ] || ! command -v sccache >/dev/null; then
+          echo "No shared compilation cache on this runner"
+          exit 0
+        fi
         # The server reads its settings at start; later rustc calls (cargo, also when Gradle
         # spawns it) get the same values from GITHUB_ENV and reuse it, or restart it.
         export SCCACHE_S3_KEY_PREFIX="${GITHUB_REPOSITORY#*/}"
