@@ -76,7 +76,9 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   servers the gateway's host list does not carry, and the open fails only when a kind is left without any (it
   failed when any server was not carried). Every request of the session is checked against the list again,
   after at most one refresh, and a `403 unknown authority` answer for a listed host asks for a refresh.
-  `VotingSdk.openRoundSession` and `VotingShareTrackingSession.run` refresh the list first when the session is on that route. A voting server on a
+  `VotingSdk.openRoundSession`, `VotingShareTrackingSession.run`, `syncVoteTree`,
+  `precomputeDelegationPir`, `precomputePirProofs` and `precomputeSnapshotBundles` refresh the list first when the
+  call is on that route. A voting server on a
   port other than 443, or with an `http://` URL, is refused through OHTTP. Tor-on, custom-server and OHTTP-off
   routes are unchanged.
 - `OhttpHttpClient.canHandle` asks the gateway's list as it is (a fixed destination, or a carried host on `https`
