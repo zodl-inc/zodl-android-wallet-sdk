@@ -228,6 +228,10 @@ jobs:
           ORG_GRADLE_PROJECT_IS_MINIFY_APP_ENABLED: false
         run: |
           make lint-android
+      - name: Rust compilation cache statistics
+        if: ${{ always() && env.RUSTC_WRAPPER == 'sccache' }}
+        timeout-minutes: 1
+        run: sccache --show-stats
       - name: Collect Artifacts
         if: ${{ always() }}
         timeout-minutes: 1
@@ -274,6 +278,10 @@ jobs:
         timeout-minutes: 15
         run: |
           make test-rust
+      - name: Rust compilation cache statistics
+        if: ${{ always() && env.RUSTC_WRAPPER == 'sccache' }}
+        timeout-minutes: 1
+        run: sccache --show-stats
 
   # --all-features matters: code behind a cargo feature (for example the
   # android-test-fixtures gate the Android build enables) is invisible to a
@@ -306,6 +314,10 @@ jobs:
         timeout-minutes: 15
         run: |
           make lint-rust
+      - name: Rust compilation cache statistics
+        if: ${{ always() && env.RUSTC_WRAPPER == 'sccache' }}
+        timeout-minutes: 1
+        run: sccache --show-stats
 
   # Checks that the Rust sources are rustfmt-clean. `--check` only reports; it never
   # rewrites the tree, so this job cannot mask an unformatted commit by fixing it.
@@ -397,6 +409,10 @@ jobs:
         timeout-minutes: 120
         run: |
           ./gradlew :sdk-incubator-lib:compileDebugKotlin :sdk-lib:compileDebugKotlin -PIS_SLIPSTREAM_ENABLED=false
+      - name: Rust compilation cache statistics
+        if: ${{ always() && env.RUSTC_WRAPPER == 'sccache' }}
+        timeout-minutes: 1
+        run: sccache --show-stats
 
   test_android_modules_unit:
     environment: deployment
@@ -428,6 +444,10 @@ jobs:
         timeout-minutes: 120
         run: |
           make test-unit
+      - name: Rust compilation cache statistics
+        if: ${{ always() && env.RUSTC_WRAPPER == 'sccache' }}
+        timeout-minutes: 1
+        run: sccache --show-stats
       - name: Collect Artifacts
         if: ${{ always() }}
         timeout-minutes: 1
@@ -706,6 +726,10 @@ jobs:
         timeout-minutes: 120
         run: |
           make build-release
+      - name: Rust compilation cache statistics
+        if: ${{ always() && env.RUSTC_WRAPPER == 'sccache' }}
+        timeout-minutes: 1
+        run: sccache --show-stats
       - name: Collect Artifacts
         timeout-minutes: 1
         env:
