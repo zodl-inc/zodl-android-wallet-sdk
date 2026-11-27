@@ -38,3 +38,13 @@ class OhttpResponseTooLargeException(
     message: String,
     cause: Throwable? = null,
 ) : OhttpException(message, null, cause)
+
+/**
+ * The gateway of the network does not carry the host of the request, so it was not sent, and nothing was
+ * reached directly. The host list was refreshed first when that was worthwhile. Not a failure of the
+ * connection: another server of the same service may be carried.
+ */
+class OhttpUnsupportedHostException(
+    val host: String,
+    message: String = "The OHTTP gateway does not carry this host",
+) : OhttpException(message)

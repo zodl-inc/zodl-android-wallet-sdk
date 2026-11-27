@@ -6,6 +6,8 @@ import co.electriccoin.lightwallet.client.OhttpCodecRequest
 import co.electriccoin.lightwallet.client.OhttpCodecResponse
 import co.electriccoin.lightwallet.client.OhttpCompletion
 import co.electriccoin.lightwallet.client.OhttpException
+import co.electriccoin.lightwallet.client.OhttpHostListRefresh
+import co.electriccoin.lightwallet.client.OhttpHostListRefreshOutcome
 import co.electriccoin.lightwallet.client.OhttpInternalException
 import co.electriccoin.lightwallet.client.OhttpProfileInfo
 import co.electriccoin.lightwallet.client.OhttpRelayChoice
@@ -307,6 +309,100 @@ internal class FakeOhttpCodec(
 
     override fun dohResolvers(): Array<String> = resolvers
 
+    // ---- The gateway's third-party host list, as a test double ----
+
+    /** The hosts the (single, both networks) list carries; a refresh replaces them. Lower case. */
+    val carriedHosts: MutableSet<String> = ConcurrentHashMap.newKeySet<String>().apply { addAll(DEFAULT_CARRIED) }
+
+    /** Whether a refresh is due: [thirdPartyBeginRefresh] hands out a handle only then and only if none runs. */
+    @Volatile
+    var refreshDue = false
+
+    /** What [thirdPartyRefreshBeforeRefusing] answers. */
+    @Volatile
+    var refreshWorthwhile = false
+
+    /** Whether a refresh is running (begun, not ended). */
+    private val refreshRunning =
+        java.util.concurrent.atomic
+            .AtomicBoolean(false)
+
+    val beganRefreshes = AtomicLong()
+    val finishedRefreshes = mutableListOf<Pair<Int, String>>()
+    val failedRefreshes = AtomicLong()
+    val noted = mutableListOf<Triple<String, Int, String>>()
+
+    /** Answers [thirdPartyNoteAnswer] with true for a `403 unknown authority` of a carried host. */
+    override fun thirdPartyNoteAnswer(
+        testnet: Boolean,
+        host: String,
+        status: Int,
+        body: ByteArray,
+    ): Boolean {
+        noted += Triple(host, status, String(body))
+        return status == 403 && String(body) == "unknown authority" && host.lowercase() in carriedHosts
+    }
+
+    override fun thirdPartyCarriedAuthority(
+        testnet: Boolean,
+        host: String,
+    ): String? = host.lowercase().takeIf { it in carriedHosts }
+
+    override fun thirdPartyRefreshBeforeRefusing(testnet: Boolean): Boolean = refreshWorthwhile
+
+    override fun thirdPartyIsRefreshing(testnet: Boolean): Boolean = refreshRunning.get()
+
+    override fun thirdPartyBeginRefresh(testnet: Boolean): OhttpHostListRefresh? {
+        if (!refreshDue || !refreshRunning.compareAndSet(false, true)) return null
+        // Begun: it is not due again until a test says so.
+        refreshDue = false
+        beganRefreshes.incrementAndGet()
+        return object : OhttpHostListRefresh {
+            private val ended =
+                java.util.concurrent.atomic
+                    .AtomicBoolean(false)
+            override val authority = "ohttp-gateway.example"
+            override val path = "/ohttp-gateway/v1/third-party-hosts"
+            override val ifNoneMatch: String? = null
+
+            override fun finish(
+                status: Int,
+                body: ByteArray,
+            ): OhttpHostListRefreshOutcome {
+                if (!ended.compareAndSet(false, true)) return OhttpHostListRefreshOutcome.UNCHANGED
+                refreshRunning.set(false)
+                finishedRefreshes += status to String(body)
+                return when (status) {
+                    200 -> {
+                        carriedHosts.clear()
+                        val hosts = String(body).split(',').map { it.trim().lowercase() }
+                        carriedHosts.addAll(hosts.filter { it.isNotEmpty() })
+                        OhttpHostListRefreshOutcome.UPDATED
+                    }
+
+                    304 -> {
+                        OhttpHostListRefreshOutcome.NOT_MODIFIED
+                    }
+
+                    else -> {
+                        OhttpHostListRefreshOutcome.KEPT
+                    }
+                }
+            }
+
+            override fun fail(): OhttpHostListRefreshOutcome {
+                if (!ended.compareAndSet(false, true)) return OhttpHostListRefreshOutcome.UNCHANGED
+                refreshRunning.set(false)
+                failedRefreshes.incrementAndGet()
+                return OhttpHostListRefreshOutcome.KEPT
+            }
+
+            override fun close() {
+                fail()
+            }
+        }
+    }
+
     override fun encapsulate(
         key: ByteArray,
         request: OhttpCodecRequest,
@@ -351,6 +447,15 @@ internal class FakeOhttpCodec(
     }
 
     companion object {
+        /** The vote and PIR hosts the double carries until a refresh replaces them. */
+        val DEFAULT_CARRIED =
+            listOf(
+                "prod.vote-chain-primary.valargroup.org",
+                "voting.valargroup.dev",
+                "lb-pir-primary.valargroup.org",
+                "zvote.zfnd.org",
+            )
+
         const val ONE_HOUR_SECONDS = 3600L
         private const val HTTP_OK = 200
         private const val HTTP_BAD_REQUEST = 400
