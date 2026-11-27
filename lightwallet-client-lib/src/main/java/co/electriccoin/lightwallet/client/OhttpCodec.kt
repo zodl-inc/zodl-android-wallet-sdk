@@ -178,6 +178,51 @@ interface OhttpCodec {
      * Returns the DNS-over-HTTPS resolvers tried in order: Cloudflare, then Google.
      */
     fun dohResolvers(): Array<String>
+
+    /**
+     * The `:authority` to send a request for [host] with, in lower case, when the gateway of the network
+     * (testnet when [testnet], else mainnet) carries [host] as a third-party host: an exact, case-insensitive
+     * match against the host list that gateway published (the compiled list until it was fetched). Null when
+     * it does not, and while OHTTP is off for the network. Nothing is reached directly: a host that is not
+     * carried has no route.
+     */
+    fun thirdPartyCarriedAuthority(
+        testnet: Boolean,
+        host: String,
+    ): String? = null
+
+    /**
+     * Whether a refresh of the network's host list is worth running before a host that is not carried is
+     * refused. When true, [thirdPartyBeginRefresh] and ask [thirdPartyCarriedAuthority] again before refusing.
+     * False while OHTTP is off for the network.
+     */
+    fun thirdPartyRefreshBeforeRefusing(testnet: Boolean): Boolean = false
+
+    /**
+     * Whether a refresh of the network's host list is running. A host that is not carried may be in the list
+     * it brings, so a refusal while one runs is temporary. False while OHTTP is off for the network.
+     */
+    fun thirdPartyIsRefreshing(testnet: Boolean): Boolean = false
+
+    /**
+     * Reports the gateway's answer to a request for [host] (the inner `status` and `body`). Returns true when
+     * it is `403 unknown authority` for a host of the list held and a refresh was asked for: use another
+     * server of the service now, and the list is fetched again at the next [thirdPartyBeginRefresh].
+     */
+    fun thirdPartyNoteAnswer(
+        testnet: Boolean,
+        host: String,
+        status: Int,
+        body: ByteArray,
+    ): Boolean = false
+
+    /**
+     * Begins a refresh of the network's host list when one is due. Null when none is due, when one is
+     * running, or while OHTTP is off for the network. The caller sends the request the handle describes over
+     * its own OHTTP transport, and ends the handle with [OhttpHostListRefresh.finish] or
+     * [OhttpHostListRefresh.fail] (a handle that is only [OhttpHostListRefresh.close]d fails).
+     */
+    fun thirdPartyBeginRefresh(testnet: Boolean): OhttpHostListRefresh? = null
 }
 
 // The outer statuses of the default [OhttpCodec.relayStatusFailsOver]. `relay_status_fails_over` of the native
@@ -400,3 +445,46 @@ class OhttpProfileInfo(
     val traceOnKeyFetch: Boolean,
     val bodyWindow: Int,
 )
+
+/**
+ * A refresh of one network's third-party host list that is running: the request to send (a `GET` to the
+ * gateway's own host), and the means to end it. Always end it: [finish] with the gateway's answer, [fail]
+ * when the exchange failed or was given up, or [close], which counts as failed when it was not ended. The
+ * list held stays in use whatever the outcome.
+ */
+interface OhttpHostListRefresh : java.io.Closeable {
+    /** The `:authority` of the request: the gateway's own host. */
+    val authority: String
+
+    /** The path of the request. */
+    val path: String
+
+    /** The `if-none-match` header value of the request, quoted as it is sent; null when it carries none. */
+    val ifNoneMatch: String?
+
+    /** Ends the refresh with the inner [status] and [body] of the gateway's answer. */
+    fun finish(
+        status: Int,
+        body: ByteArray,
+    ): OhttpHostListRefreshOutcome
+
+    /** Ends the refresh as failed: the list held is kept and a backoff begins. */
+    fun fail(): OhttpHostListRefreshOutcome
+
+    override fun close()
+}
+
+/** How a refresh of a host list ended. */
+enum class OhttpHostListRefreshOutcome {
+    /** The list was replaced by the one the gateway published. */
+    UPDATED,
+
+    /** The gateway confirmed the list held (`304`). */
+    NOT_MODIFIED,
+
+    /** The list held was kept, and a backoff began. */
+    KEPT,
+
+    /** Nothing was changed: the refresh was already ended or superseded. */
+    UNCHANGED,
+}

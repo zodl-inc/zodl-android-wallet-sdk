@@ -56,12 +56,36 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   value) for a malformed key, the network's own signing key, or a key of the other network (its signing or relay
   weights key). `Ohttp.relayWeightsBlockId(isTestnet)`
   returns the id of the block in force, or `""` for the app's own shares, for a diagnostics screen.
+- The gateway's third-party host list. The vote and PIR servers the OHTTP gateway forwards to (reached under
+  their own name) are no longer compiled into the SDK twice (Rust and Kotlin): the gateway publishes them
+  (`GET /ohttp-gateway/v1/third-party-hosts`, over OHTTP), `zodl-ohttp-client` 2.1.0 holds the list, and the
+  SDK starts from one compiled list (`ohttp_hosts.rs`) until the gateway's own was fetched. The list is kept
+  in memory per network, and a failed fetch keeps the list held. It is fetched only through OHTTP, on the route of the request that needs it (over Tor when that request
+  rides Tor), and never refreshes by itself.
+- `OhttpUnsupportedHostException` (`co.electriccoin.lightwallet.client`): `OhttpHttpClient.execute` and
+  `executeStreaming` throw it, before anything is sent, for a host the gateway does not carry (after at most one
+  refresh of the list, which a running refresh of another caller can delay by up to 10 s). A host that is not
+  carried is never reached directly.
+- `OhttpHttpClient.refreshThirdPartyHosts()` runs one refresh of the list when one is due.
+- `OhttpCodec` gains the list's calls (`thirdPartyCarriedAuthority`, `thirdPartyRefreshBeforeRefusing`,
+  `thirdPartyIsRefreshing`, `thirdPartyNoteAnswer`, `thirdPartyBeginRefresh`), with defaults that carry nothing,
+  so an implementation of its own still compiles.
 
 ### Changed
+- A voting session with Tor off and predefined servers leaves out the chain, helper, vote-tree-node and PIR
+  servers the gateway's host list does not carry, and the open fails only when a kind is left without any (it
+  failed when any server was not carried). Every request of the session is checked against the list again,
+  after at most one refresh, and a `403 unknown authority` answer for a listed host asks for a refresh.
+  `VotingSdk.openRoundSession`, `VotingShareTrackingSession.run`, `syncVoteTree`,
+  `precomputeDelegationPir`, `precomputePirProofs` and `precomputeSnapshotBundles` refresh the list first when the
+  call is on that route. A voting server on a
+  port other than 443, or with an `http://` URL, is refused through OHTTP. Tor-on, custom-server and OHTTP-off
+  routes are unchanged.
+- `OhttpHttpClient.canHandle` asks the gateway's list as it is (a fixed destination, or a carried host on `https`
+  and port 443, the only form `execute` admits) and fetches nothing.
 - `zodl-ohttp-client` 2.6.0 (relay weights, see Added; a relay weights key of the other network is refused naming
   `relay_weights_pubkey`; no other change).
-- `zodl-ohttp-client` 2.6.0 (its CHANGELOG, sections "2.0.0" to "2.6.0"), and `zodl-slipstream` 0.6.0 built on it, taken from a
-  git `[patch.crates-io]` entry pinned by revision until a Slipstream release is on crates.io. Every
+- `zodl-ohttp-client` 2.6.0 (its CHANGELOG, sections "2.0.0" to "2.6.0"), and `zodl-slipstream` 0.7.0 (from crates.io) built on it. Every
   Zodl client now sends the OHTTP relay the same headers, so they no longer tell the relay which client sent a request: the encapsulated request carries
   `Content-Type`, `Accept`, `Accept-Encoding: identity`, `Accept-Language: en` and `User-Agent: zodl-ohttp/1`,
   and the key configuration fetch `Accept: application/json`, `Accept-Encoding: identity`, `Accept-Language: en`
@@ -88,11 +112,16 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   not run, and a `SendTransaction` must not run twice. Requests already sealed to a rotated key may fail
   once. `OhttpCompletion.RefetchKeyConfig` documents the same rule.
 
+### Removed
+- `OHTTP_PROXY_ALLOWED_HOSTS` and `isOhttpProxyAllowedHost` (internal): ask the list instead.
+
 ### Migration
 - Check the relay URLs you pass to `Ohttp.configure` against the `zodl-ohttp-client` 2.0 rules above; one
   that ends in `/relay/` keeps working.
 - A caller that relied on the SDK sending a request again after an outer `400`/`422` retries at its own level,
   where it knows whether the request may run twice.
+- An app that sends its own requests through `OhttpHttpClient` handles `OhttpUnsupportedHostException`: a host
+  the gateway does not carry is refused, never reached another way. For a voting server, try the next one.
 
 ### Fixed
 - The Slipstream engine's background resubmission no longer resends ZIP 318 migration transactions
