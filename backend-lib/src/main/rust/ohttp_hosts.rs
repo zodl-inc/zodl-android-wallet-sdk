@@ -141,14 +141,23 @@ fn network_of(is_testnet: jboolean) -> Network {
     }
 }
 
+/// A refresh updated the list held with the gateway's new one.
+const REFRESH_UPDATED: jint = 0;
+/// The gateway said its list is as the one held.
+const REFRESH_NOT_MODIFIED: jint = 1;
+/// The refresh failed or was refused, and the list held is kept.
+const REFRESH_KEPT: jint = 2;
+/// There was nothing to end: a null handle, or a refresh that another one superseded.
+const REFRESH_SUPERSEDED: jint = 3;
+
 /// The code `nativeThirdPartyFinishRefresh` and `nativeThirdPartyFailRefresh` answer. Mirrored by
 /// `RustOhttpTool.kt`.
 fn outcome_code(outcome: RefreshOutcome) -> jint {
     match outcome {
-        RefreshOutcome::Updated => 0,
-        RefreshOutcome::NotModified => 1,
-        RefreshOutcome::Kept(_) => 2,
-        _ => 3,
+        RefreshOutcome::Updated => REFRESH_UPDATED,
+        RefreshOutcome::NotModified => REFRESH_NOT_MODIFIED,
+        RefreshOutcome::Kept(_) => REFRESH_KEPT,
+        _ => REFRESH_SUPERSEDED,
     }
 }
 
@@ -433,7 +442,7 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustOhttpTool_nativeT
     let refresh = unsafe { take_refresh(refresh) };
     let res = catch_unwind(&mut env, |env| {
         let Some(mut refresh) = refresh else {
-            return Ok(3);
+            return Ok(REFRESH_SUPERSEDED);
         };
         // A body that cannot be read fails the refresh, as an exchange that failed would.
         let response = java_bytes_to_rust(env, &body).ok().map(|body| Response {
@@ -443,7 +452,7 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustOhttpTool_nativeT
         });
         Ok(outcome_code(refresh.end(response.as_ref())))
     });
-    unwrap_exc_or(&mut env, res, 3)
+    unwrap_exc_or(&mut env, res, REFRESH_SUPERSEDED)
 }
 
 /// Ends the refresh as failed (the exchange failed or was given up) and consumes the handle: the
@@ -460,9 +469,11 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustOhttpTool_nativeT
     // SAFETY: the Kotlin wrapper passes each handle once (see `take_refresh`).
     let refresh = unsafe { take_refresh(refresh) };
     let res = catch_unwind(&mut env, |_| {
-        Ok(refresh.map_or(3, |mut refresh| outcome_code(refresh.end(None))))
+        Ok(refresh.map_or(REFRESH_SUPERSEDED, |mut refresh| {
+            outcome_code(refresh.end(None))
+        }))
     });
-    unwrap_exc_or(&mut env, res, 3)
+    unwrap_exc_or(&mut env, res, REFRESH_SUPERSEDED)
 }
 
 /// Frees a refresh handle. A refresh that was not ended counts as failed. 0 is a no-op.
@@ -625,7 +636,7 @@ mod tests {
             headers: vec![("etag".into(), "\"r1\"".into())],
             body,
         }));
-        assert_eq!(outcome_code(outcome), 0);
+        assert_eq!(outcome_code(outcome), REFRESH_UPDATED);
         assert!(carried(Network::Mainnet, "new-vote.example.org"));
         // The list the gateway published replaces the bootstrap one.
         assert!(!carried(Network::Mainnet, "vote.zodl.com"));
@@ -669,7 +680,7 @@ mod tests {
             headers: Vec::new(),
             body: b"not json".to_vec(),
         }));
-        assert_eq!(outcome_code(outcome), 2);
+        assert_eq!(outcome_code(outcome), REFRESH_KEPT);
         assert!(carried(Network::Mainnet, "vote.zodl.com"));
     }
 
@@ -678,7 +689,7 @@ mod tests {
         let guard = lock_installed();
         guard.set(Some(example::networks()));
         let mut handle = begin_refresh(Network::Mainnet).expect("due");
-        assert_eq!(outcome_code(handle.end(None)), 2);
+        assert_eq!(outcome_code(handle.end(None)), REFRESH_KEPT);
         assert_eq!(
             outcome_code(handle.end(None)),
             3,
@@ -706,7 +717,11 @@ mod tests {
             headers: Vec::new(),
             body: list_body("r1", &["old-config.example.org"]),
         }));
-        assert_eq!(outcome_code(outcome), 0, "its own lists took it");
+        assert_eq!(
+            outcome_code(outcome),
+            REFRESH_UPDATED,
+            "its own lists took it"
+        );
         assert!(!carried(Network::Mainnet, "old-config.example.org"));
         assert!(carried(Network::Mainnet, "vote.zodl.com"));
     }

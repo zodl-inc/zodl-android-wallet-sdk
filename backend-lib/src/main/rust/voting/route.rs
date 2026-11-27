@@ -3,6 +3,7 @@ use std::io;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use jni::sys::jlong;
 use zcash_client_backend::tor::Error as TorError;
 use zcash_voting::{RouteError, RouteFuture, RouteHttp, RouteRequest, RouteResponse};
 
@@ -207,16 +208,52 @@ fn hosts_for(lists: &HostLists, network: zcash_voting::types::Network) -> Option
     lists.hosts(ohttp_network_of(network))
 }
 
+/// Whether the session's Tor runtime is in use.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum TorUse {
+    On,
+    Off,
+}
+
+impl TorUse {
+    /// `On` for a non-zero Tor runtime handle, as Kotlin passes it (`0` is no runtime).
+    pub(super) fn of_runtime(tor_runtime: jlong) -> Self {
+        if tor_runtime != 0 {
+            Self::On
+        } else {
+            Self::Off
+        }
+    }
+}
+
+/// Whether the voting servers are the predefined ones or a custom one the user chose.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ServerKind {
+    Predefined,
+    Custom,
+}
+
+impl ServerKind {
+    /// `Custom` when Kotlin's `isCustomServer` flag is set.
+    pub(super) fn of_flag(is_custom_server: bool) -> Self {
+        if is_custom_server {
+            Self::Custom
+        } else {
+            Self::Predefined
+        }
+    }
+}
+
 /// Whether a session rides the OHTTP route: Tor off, a predefined server and a gateway for the wallet's
 /// `network` in `networks`. Only then does the gateway's host list decide which of the session's servers it
 /// keeps ([`retain_carried`]).
 pub(super) fn rides_ohttp(
     networks: &OhttpNetworks,
-    tor_on: bool,
-    is_custom_server: bool,
+    tor: TorUse,
+    servers: ServerKind,
     network: zcash_voting::types::Network,
 ) -> bool {
-    !tor_on && !is_custom_server && ohttp_on_for(networks, network)
+    tor == TorUse::Off && servers == ServerKind::Predefined && ohttp_on_for(networks, network)
 }
 
 /// Keeps the `endpoints` of one kind (`what`, as the message names it) that the gateway's host list for the
@@ -876,19 +913,29 @@ mod tests {
     fn a_session_rides_ohttp_only_with_tor_off_a_predefined_server_and_a_gateway() {
         use zcash_voting::types::Network;
         let networks = examples();
-        assert!(rides_ohttp(&networks, false, false, Network::Mainnet));
+        assert!(rides_ohttp(
+            &networks,
+            TorUse::Off,
+            ServerKind::Predefined,
+            Network::Mainnet
+        ));
         assert!(
-            !rides_ohttp(&networks, true, false, Network::Mainnet),
+            !rides_ohttp(
+                &networks,
+                TorUse::On,
+                ServerKind::Predefined,
+                Network::Mainnet
+            ),
             "Tor on"
         );
         assert!(
-            !rides_ohttp(&networks, false, true, Network::Mainnet),
+            !rides_ohttp(&networks, TorUse::Off, ServerKind::Custom, Network::Mainnet),
             "custom server"
         );
         assert!(!rides_ohttp(
             &OhttpNetworks::default(),
-            false,
-            false,
+            TorUse::Off,
+            ServerKind::Predefined,
             Network::Mainnet
         ));
     }

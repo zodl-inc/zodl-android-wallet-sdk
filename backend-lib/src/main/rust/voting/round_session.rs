@@ -23,7 +23,9 @@ use std::sync::atomic::{AtomicI64, Ordering};
 
 use super::db::db_from_handle;
 use super::helpers::*;
-use super::route::{ZodlOhttpRoute, ZodlVotingRoute, ohttp_on_for, retain_carried, rides_ohttp};
+use super::route::{
+    ServerKind, TorUse, ZodlOhttpRoute, ZodlVotingRoute, ohttp_on_for, retain_carried, rides_ohttp,
+};
 use super::*;
 use crate::ohttp_config::installed_third_party_hosts;
 use crate::ohttp_hosts::HostLists;
@@ -554,7 +556,12 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_VotingRustBackend_ope
         // Read once: the servers kept and the route are decided by the same configuration and host lists,
         // whatever is installed meanwhile.
         let lists = installed_third_party_hosts();
-        let rides_ohttp = rides_ohttp(lists.networks(), tor_runtime != 0, is_custom, network);
+        let rides_ohttp = rides_ohttp(
+            lists.networks(),
+            TorUse::of_runtime(tor_runtime),
+            ServerKind::of_flag(is_custom),
+            network,
+        );
         if rides_ohttp {
             retain_carried(&lists, network, &mut chain_endpoints, "vote")?;
             retain_carried(&lists, network, &mut configured_helper_urls, "helper")?;

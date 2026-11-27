@@ -158,7 +158,9 @@ internal class VotingSdkImpl(
 internal class VotingDbSessionImpl(
     private val db: TypesafeVotingDb,
     /** The wallet's network uses the testnet gateway (testnet and regtest); its host list is the testnet list. */
-    private val testnet: Boolean = false
+    private val testnet: Boolean = false,
+    /** Runs one refresh of the gateway's host list when one is due; replaced in tests. */
+    private val refreshHostList: suspend () -> Unit = { refreshOhttpHostList(testnet) }
 ) : VotingDbSession {
     override suspend fun close() = db.close()
 
@@ -199,8 +201,9 @@ internal class VotingDbSessionImpl(
         pirTier1Layers: Int,
         pirPolyLen: Int,
         notes: List<VotingNoteInfo>
-    ): VotingDelegationPirPrecomputeResult =
-        db
+    ): VotingDelegationPirPrecomputeResult {
+        refreshHostListOnOhttpRoute(torLease, isCustomServer)
+        return db
             .precomputeDelegationPir(
                 torLease.rawHandle(),
                 isCustomServer,
@@ -213,6 +216,7 @@ internal class VotingDbSessionImpl(
                 pirPolyLen,
                 notes.map { it.toInternal() }
             ).toPublic()
+    }
 
     override suspend fun precomputePirProofs(
         torLease: VotingTorLease?,
@@ -223,8 +227,9 @@ internal class VotingDbSessionImpl(
         pirTier1Layers: Int,
         pirPolyLen: Int,
         notes: List<VotingNoteInfo>
-    ): VotingPirPrecomputeResult =
-        db
+    ): VotingPirPrecomputeResult {
+        refreshHostListOnOhttpRoute(torLease, isCustomServer)
+        return db
             .precomputePirProofs(
                 torLease.rawHandle(),
                 isCustomServer,
@@ -235,6 +240,7 @@ internal class VotingDbSessionImpl(
                 pirPolyLen,
                 notes.map { it.toInternal() }
             ).toPublic()
+    }
 
     override suspend fun precomputeSnapshotBundles(
         torLease: VotingTorLease?,
@@ -246,8 +252,9 @@ internal class VotingDbSessionImpl(
         pirTier1Layers: Int,
         pirPolyLen: Int,
         notes: List<VotingNoteInfo>
-    ): VotingSnapshotBundlePrecomputeReport =
-        db
+    ): VotingSnapshotBundlePrecomputeReport {
+        refreshHostListOnOhttpRoute(torLease, isCustomServer)
+        return db
             .precomputeSnapshotBundles(
                 torLease.rawHandle(),
                 isCustomServer,
@@ -259,13 +266,17 @@ internal class VotingDbSessionImpl(
                 pirPolyLen,
                 notes.map { it.toInternal() }
             ).toPublic()
+    }
 
     override suspend fun syncVoteTree(
         torLease: VotingTorLease?,
         isCustomServer: Boolean,
         roundId: String,
         nodeUrl: String
-    ): Long = db.syncVoteTree(torLease.rawHandle(), isCustomServer, roundId, nodeUrl)
+    ): Long {
+        refreshHostListOnOhttpRoute(torLease, isCustomServer)
+        return db.syncVoteTree(torLease.rawHandle(), isCustomServer, roundId, nodeUrl)
+    }
 
     override suspend fun resetTreeClient(roundId: String) = db.resetTreeClient(roundId)
 
@@ -285,7 +296,7 @@ internal class VotingDbSessionImpl(
     override suspend fun openShareTrackingSession(roundId: String): VotingShareTrackingSession =
         VotingShareTrackingSessionImpl(
             session = db.openShareTrackingSession(roundId),
-            refreshHostList = { refreshOhttpHostList(testnet) }
+            refreshHostList = refreshHostList
         )
 
     override suspend fun openRoundSession(
@@ -304,7 +315,7 @@ internal class VotingDbSessionImpl(
         // A session on the OHTTP route (Tor off, predefined servers) keeps the servers the gateway's host list
         // carries when it opens, and the open itself reaches no network: refresh the list first, so that it
         // is a current one.
-        if (torLease == null && !isCustomServer) refreshHostListBeforeOpen()
+        refreshHostListOnOhttpRoute(torLease, isCustomServer)
         return VotingRoundSessionImpl(
             session =
                 db.openRoundSession(
@@ -325,7 +336,11 @@ internal class VotingDbSessionImpl(
         )
     }
 
-    private suspend fun refreshHostListBeforeOpen() = refreshOhttpHostList(testnet)
+    // The route (Tor off, predefined servers) decides by the host list as held, and builds before any request
+    // could refresh it, so every entry point that builds one refreshes the list first.
+    private suspend fun refreshHostListOnOhttpRoute(torLease: VotingTorLease?, isCustomServer: Boolean) {
+        if (torLease == null && !isCustomServer) refreshHostList()
+    }
 }
 
 /**

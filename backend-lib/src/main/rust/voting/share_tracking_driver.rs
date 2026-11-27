@@ -33,7 +33,7 @@ use super::helpers::*;
 use super::round_session::{
     fallback_runtime, optional_seconds, resolve_tor_runtime, unix_now_seconds,
 };
-use super::route::{retain_carried, rides_ohttp};
+use super::route::{ServerKind, TorUse, retain_carried, rides_ohttp};
 use crate::ohttp_config::installed_third_party_hosts;
 
 use super::*;
@@ -154,7 +154,12 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_VotingRustBackend_run
         // helper URLs the session keeps (see `openRoundSessionNative`); read once, so the servers kept and
         // the route are decided by the same lists.
         let lists = installed_third_party_hosts();
-        if rides_ohttp(lists.networks(), tor_runtime != 0, is_custom, network) {
+        if rides_ohttp(
+            lists.networks(),
+            TorUse::of_runtime(tor_runtime),
+            ServerKind::of_flag(is_custom),
+            network,
+        ) {
             retain_carried(&lists, network, &mut configured_helper_urls, "helper")?;
         }
 
