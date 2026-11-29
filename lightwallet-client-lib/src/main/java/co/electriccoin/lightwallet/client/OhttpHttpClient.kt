@@ -16,6 +16,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.net.URI
 
+// One function over the limit since executeForInjectedAlias joined the third-party host admission calls.
+@Suppress("TooManyFunctions")
 class OhttpHttpClient private constructor(
     private val codec: OhttpCodec,
     private val sender: OhttpSender,
@@ -303,6 +305,8 @@ class OhttpHttpClient private constructor(
         }
     }
 
+    // One `when` over the request's authority sources (injected alias, mapping, fixed host, third-party list).
+    @Suppress("CyclomaticComplexMethod")
     private fun codecRequest(
         request: Request,
         injectedAlias: String? = null,
