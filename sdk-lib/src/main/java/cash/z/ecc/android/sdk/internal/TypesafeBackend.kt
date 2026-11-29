@@ -189,8 +189,8 @@ internal interface TypesafeBackend {
     suspend fun listTransparentReceivers(account: Account): List<String>
 
     /**
-     * The signed Coinbase Onramp buy session body for a fresh external transparent address of [account].
-     * [fiat] and [amount] are both null or both set.
+     * The signed Coinbase Onramp buy session body for an external transparent address of [account]: the address of
+     * [previous] while it has received no funds, otherwise a new one. [fiat] and [amount] are both null or both set.
      */
     suspend fun createCoinbaseOnrampBuyRequest(
         account: Account,
