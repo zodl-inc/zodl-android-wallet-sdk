@@ -10,8 +10,8 @@ import kotlinx.coroutines.CancellationException
 /**
  * The Coinbase Onramp ("Buy ZEC") calls to the gateway's onramp alias, through OHTTP only.
  *
- * The gateway mints the Coinbase session with its own credentials; the wallet sends a fresh transparent address of
- * its own, proved by a signature with that address's key
+ * The gateway mints the Coinbase session with its own credentials; the wallet sends a transparent address of its
+ * own that has received no funds yet, proved by a signature with that address's key
  * ([cash.z.ecc.android.sdk.Synchronizer.createCoinbaseOnrampBuyRequest]).
  * The gateway sees the address and the optional preset amount, never the device IP. Coinbase, on the hosted page
  * the app then opens in the system browser, sees the user's IP, identity and payment method.
@@ -127,7 +127,7 @@ class CoinbaseOnramp(
             headers: List<Pair<String, String>>,
         ): CoinbaseOnrampSession {
             val url = answer.url
-            if (answer.refusal == 0 && url != null) {
+            if (answer.refusal == JniCoinbaseOnrampAnswer.REFUSAL_NONE && url != null) {
                 return CoinbaseOnrampSession(url = url, expiresAtEpochSeconds = answer.expiresAt)
             }
             throw when (answer.refusal) {

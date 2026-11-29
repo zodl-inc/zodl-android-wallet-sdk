@@ -7,7 +7,6 @@
 use std::ptr;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use anyhow::anyhow;
 use jni::{
     JNIEnv,
     objects::{JByteArray, JClass, JString, JValue},
@@ -20,8 +19,13 @@ use crate::{account_id_from_jni, decode_usk, parse_network, system_rng, wallet_d
 
 const JNI_ANSWER: &str = "cash/z/ecc/android/sdk/internal/model/JniCoinbaseOnrampAnswer";
 
-/// Returns the `POST /v1/session` body of a buy session for a fresh external transparent address
-/// of the account, signed with that address's key at the current time.
+/// The `refusal` code of a `JniCoinbaseOnrampAnswer` that carries a session
+/// (`JniCoinbaseOnrampAnswer.REFUSAL_NONE` on the Kotlin side). The refusals take the codes of
+/// [`coinbase_onramp::Refusal`], 1 to 7.
+const ANSWER_SESSION: jint = 0;
+
+/// Returns the `POST /v1/session` body of a buy session for an external transparent address of
+/// the account, signed with that address's key at the current time.
 ///
 /// `fiat` and `amount` are both null (no preset) or both set. `previous` is null or the body of
 /// the account's last request: its address is used again while it has received no funds;
@@ -55,12 +59,12 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_createCoi
         let previous = java_nullable_string_to_rust(env, &previous)?;
         let preset = match (fiat.as_deref(), amount.as_deref()) {
             (None, None) => None,
-            (Some(fiat), Some(amount)) => Some(Preset { fiat, amount }),
+            (Some(fiat), Some(amount)) => Some(Preset::new(fiat, amount)?),
             _ => return Err(OnrampError::InvalidPreset.into()),
         };
         let timestamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .map_err(|_| anyhow!("the device clock is before 1970"))?
+            .map_err(|_| OnrampError::ClockBeforeUnixEpoch)?
             .as_secs();
         let body = coinbase_onramp::buy_request(
             &mut db_data,
@@ -95,11 +99,14 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustCoinbaseOnramp_re
         let body = utils::java_bytes_to_rust(env, &body)?;
         let (refusal, url, expires_at) = match coinbase_onramp::read_session_answer(status, &body)?
         {
-            SessionAnswer::Session { url, expires_at } => (0, Some(url), expires_at),
-            SessionAnswer::Refused(refusal) => (refusal as u32, None, 0),
+            SessionAnswer::Session(session) => {
+                let (url, expires_at) = session.into_parts();
+                (ANSWER_SESSION, Some(url), expires_at)
+            }
+            SessionAnswer::Refused(refusal) => (refusal.code(), None, 0),
         };
         let url = match url {
-            Some(url) => env.new_string(url)?.into(),
+            Some(url) => env.new_string(url.into_string())?.into(),
             None => jni::objects::JObject::null(),
         };
         let expires_at = i64::try_from(expires_at).map_err(|_| OnrampError::MalformedAnswer)?;
@@ -107,7 +114,7 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustCoinbaseOnramp_re
             JNI_ANSWER,
             "(ILjava/lang/String;J)V",
             &[
-                JValue::Int(refusal as jint),
+                JValue::Int(refusal),
                 (&url).into(),
                 JValue::Long(expires_at),
             ],

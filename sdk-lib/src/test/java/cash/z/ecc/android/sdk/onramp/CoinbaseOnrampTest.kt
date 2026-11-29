@@ -9,7 +9,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
-@OptIn(ExperimentalCoinbaseOnrampApi::class)
+@OptIn(ExperimentalCoinbaseOnrampApi::class, InternalCoinbaseOnrampApi::class)
 class CoinbaseOnrampTest {
     @Test
     fun alias_host_must_be_a_plain_host_name() {

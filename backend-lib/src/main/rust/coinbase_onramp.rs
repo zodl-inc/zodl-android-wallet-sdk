@@ -9,9 +9,11 @@
 //! (double SHA-256 of `0x16 "Zcash Signed Message:\n" compactsize(len) message`), encoded as
 //! 65 bytes `31 + recovery id || r || s` (compressed key, low `s`) in padded standard base64.
 //!
-//! The address is a fresh external transparent address of the account for every request: never
-//! the Unified Address, never one that is already known to have received funds. The signature is
-//! only ever made here, over this fixed message: nothing lets a caller sign text of its choosing.
+//! The address is an external transparent address of the account, never the Unified Address and
+//! never one that is already known to have received funds: the address of the account's previous
+//! request when the caller passes that request and the address is still unfunded, otherwise the
+//! account's next address. The signature is only ever made here, over this fixed message: nothing
+//! lets a caller sign text of its choosing.
 //!
 //! Nothing in this module logs, and no error it returns carries the address, the signature, the
 //! reference or any part of an answer.
@@ -27,6 +29,7 @@ use zcash_client_backend::{
     wallet::{Exposure, GapMetadata},
 };
 use zcash_client_sqlite::AccountUuid;
+use zcash_encoding::CompactSize;
 use zcash_keys::{
     encoding::AddressCodec,
     keys::{ReceiverRequirement, UnifiedAddressRequest, UnifiedSpendingKey},
@@ -45,8 +48,33 @@ pub(crate) const HOSTED_PAGE_PREFIX: &str = "https://pay.coinbase.com/";
 /// The longest URL taken from an answer.
 const MAX_URL_LEN: usize = 4096;
 
-/// The fiat currencies a preset amount may be in.
-const FIATS: &[&str] = &["USD", "CAD", "GBP", "EUR"];
+/// The longest encoding of a compact size: a marker byte and eight bytes of value.
+const MAX_COMPACT_SIZE_LEN: usize = 9;
+
+/// The length of a compact signature: the header byte, then `r` and `s` (32 bytes each).
+const COMPACT_SIGNATURE_LEN: usize = 65;
+
+/// The header byte of a compact signature is this plus the recovery id (0 to 3): 27, the base of
+/// the Bitcoin `signmessage` encoding, plus 4 because the signing key is a compressed key.
+const COMPACT_SIGNATURE_HEADER_COMPRESSED: u8 = 31;
+
+/// The fewest cents a preset amount may be (1.00).
+const MIN_PRESET_CENTS: u32 = 100;
+
+/// The most cents a preset amount may be (10000.00).
+const MAX_PRESET_CENTS: u32 = 1_000_000;
+
+/// The most digits of a preset amount's whole part (10000 has five).
+const MAX_WHOLE_DIGITS: usize = 5;
+
+/// The most digits of a preset amount's fraction (cents).
+const MAX_FRACTION_DIGITS: usize = 2;
+
+/// Cents in one unit of a fiat currency: the whole part of an amount times this is its cents.
+const CENTS_PER_UNIT: u32 = 100;
+
+/// Cents in a tenth: a one-digit fraction times this is its cents.
+const CENTS_PER_TENTH: u32 = 10;
 
 /// The most countries taken from an availability document (ISO 3166-1 has fewer).
 const MAX_COUNTRIES: usize = 300;
@@ -57,9 +85,16 @@ const REF_BYTES: usize = 16;
 /// RFC 4648 base32 alphabet, upper case.
 const BASE32: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 
+/// The bits one base32 character carries.
+const BASE32_BITS: u32 = 5;
+
+/// The mask of the low [`BASE32_BITS`] bits of a byte: an index into [`BASE32`].
+const BASE32_MASK: u8 = 0b1_1111;
+
 /// Why a session request could not be made or an answer could not be read. The messages are
 /// fixed: none carries caller input or answer content.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub(crate) enum OnrampError {
     /// The preset fiat currency or amount is not one the gateway takes.
     InvalidPreset,
@@ -71,6 +106,8 @@ pub(crate) enum OnrampError {
     Database,
     /// An answer of the gateway is not of the documented shape.
     MalformedAnswer,
+    /// The device clock is before the Unix epoch, so no timestamp can be signed.
+    ClockBeforeUnixEpoch,
 }
 
 impl std::fmt::Display for OnrampError {
@@ -81,17 +118,73 @@ impl std::fmt::Display for OnrampError {
             OnrampError::KeyMismatch => "the spending key does not match the account's address",
             OnrampError::Database => "the wallet database could not be used",
             OnrampError::MalformedAnswer => "the onramp answer is not of the expected shape",
+            OnrampError::ClockBeforeUnixEpoch => "the device clock is before 1970",
         })
     }
 }
 
 impl std::error::Error for OnrampError {}
 
-/// An optional preset amount for the hosted page.
-#[derive(Debug, Clone, Copy)]
+/// A fiat currency a preset amount may be in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Fiat {
+    Usd,
+    Cad,
+    Gbp,
+    Eur,
+}
+
+impl Fiat {
+    /// The currency of the ISO 4217 code `code` (upper case), if a preset may be in it.
+    fn from_code(code: &str) -> Option<Self> {
+        match code {
+            "USD" => Some(Fiat::Usd),
+            "CAD" => Some(Fiat::Cad),
+            "GBP" => Some(Fiat::Gbp),
+            "EUR" => Some(Fiat::Eur),
+            _ => None,
+        }
+    }
+
+    /// The ISO 4217 code of the currency, as the gateway takes it.
+    pub(crate) fn code(self) -> &'static str {
+        match self {
+            Fiat::Usd => "USD",
+            Fiat::Cad => "CAD",
+            Fiat::Gbp => "GBP",
+            Fiat::Eur => "EUR",
+        }
+    }
+}
+
+/// A preset amount for the hosted page that the gateway takes: a [`Fiat`] currency and an amount
+/// between 1 and 10000 with at most two decimals, kept as the caller wrote it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Preset<'a> {
-    pub(crate) fiat: &'a str,
-    pub(crate) amount: &'a str,
+    fiat: Fiat,
+    amount: &'a str,
+}
+
+impl<'a> Preset<'a> {
+    /// The preset of the currency code `fiat` and the decimal `amount`, or
+    /// [`OnrampError::InvalidPreset`] when the gateway does not take it.
+    pub(crate) fn new(fiat: &str, amount: &'a str) -> Result<Self, OnrampError> {
+        let fiat = Fiat::from_code(fiat).ok_or(OnrampError::InvalidPreset)?;
+        if !is_preset_amount(amount) {
+            return Err(OnrampError::InvalidPreset);
+        }
+        Ok(Preset { fiat, amount })
+    }
+
+    /// The currency of the amount.
+    pub(crate) fn fiat(&self) -> Fiat {
+        self.fiat
+    }
+
+    /// The amount, as the caller wrote it.
+    pub(crate) fn amount(&self) -> &'a str {
+        self.amount
+    }
 }
 
 /// The session message of `address` at `timestamp` (decimal Unix seconds).
@@ -99,24 +192,20 @@ pub(crate) fn session_message(address: &str, timestamp: u64) -> String {
     format!("{MESSAGE_DOMAIN}\n{address}\n{timestamp}")
 }
 
+/// Appends the compact size of `len` to `out`.
 fn push_compact_size(out: &mut Vec<u8>, len: usize) {
-    if len < 253 {
-        out.push(len as u8);
-    } else if let Ok(len) = u16::try_from(len) {
-        out.push(253);
-        out.extend_from_slice(&len.to_le_bytes());
-    } else if let Ok(len) = u32::try_from(len) {
-        out.push(254);
-        out.extend_from_slice(&len.to_le_bytes());
-    } else {
-        out.push(255);
-        out.extend_from_slice(&(len as u64).to_le_bytes());
-    }
+    // `usize` is at most 64 bits wide on every target Rust supports.
+    let len = u64::try_from(len).expect("a usize fits in a u64");
+    // Unbounded: the consensus limit of `CompactSize::write` is about transaction fields, not
+    // signed messages. Writing to a `Vec` does not fail.
+    CompactSize::write_unbounded(out, len).expect("writing to a Vec does not fail");
 }
 
 /// The hash a Zcash signed message is signed over.
 pub(crate) fn signed_message_hash(message: &[u8]) -> [u8; 32] {
-    let mut data = Vec::with_capacity(2 + SIGNED_MESSAGE_MAGIC.len() + 9 + message.len());
+    let mut data = Vec::with_capacity(
+        MAX_COMPACT_SIZE_LEN + SIGNED_MESSAGE_MAGIC.len() + MAX_COMPACT_SIZE_LEN + message.len(),
+    );
     push_compact_size(&mut data, SIGNED_MESSAGE_MAGIC.len());
     data.extend_from_slice(SIGNED_MESSAGE_MAGIC);
     push_compact_size(&mut data, message.len());
@@ -131,8 +220,9 @@ pub(crate) fn sign_session(key: &SecretKey, address: &str, timestamp: u64) -> St
     let hash = signed_message_hash(session_message(address, timestamp).as_bytes());
     let signature = RecoverableSignature::sign_ecdsa_recoverable(Message::from_digest(hash), key);
     let (recovery_id, rs) = signature.serialize_compact();
-    let mut bytes = [0u8; 65];
-    bytes[0] = 31 + recovery_id.to_u8();
+    let mut bytes = [0u8; COMPACT_SIGNATURE_LEN];
+    // The recovery id is 0 to 3, so the sum is at most 34.
+    bytes[0] = COMPACT_SIGNATURE_HEADER_COMPRESSED + recovery_id.to_u8();
     bytes[1..].copy_from_slice(&rs);
     BASE64.encode(bytes)
 }
@@ -146,18 +236,21 @@ pub(crate) fn new_partner_ref<R: Rng + ?Sized>(rng: &mut R) -> String {
 
 fn base32(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len().div_ceil(5) * 8);
+    // The low byte of a shifted buffer, masked to the bits of one character.
+    let symbol =
+        |shifted: u32| char::from(BASE32[usize::from(shifted.to_le_bytes()[0] & BASE32_MASK)]);
     let mut buffer: u32 = 0;
-    let mut bits = 0;
+    let mut bits: u32 = 0;
     for &byte in bytes {
-        buffer = (buffer << 8) | u32::from(byte);
-        bits += 8;
-        while bits >= 5 {
-            bits -= 5;
-            out.push(BASE32[((buffer >> bits) & 31) as usize] as char);
+        buffer = (buffer << u8::BITS) | u32::from(byte);
+        bits += u8::BITS;
+        while bits >= BASE32_BITS {
+            bits -= BASE32_BITS;
+            out.push(symbol(buffer >> bits));
         }
     }
     if bits > 0 {
-        out.push(BASE32[((buffer << (5 - bits)) & 31) as usize] as char);
+        out.push(symbol(buffer << (BASE32_BITS - bits)));
     }
     out
 }
@@ -170,24 +263,25 @@ fn is_preset_amount(amount: &str) -> bool {
         None => (amount, None),
     };
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-    if !digits(whole) || (whole.len() > 1 && whole.starts_with('0')) || whole.len() > 5 {
+    if !digits(whole)
+        || (whole.len() > 1 && whole.starts_with('0'))
+        || whole.len() > MAX_WHOLE_DIGITS
+    {
         return false;
     }
-    if fraction.is_some_and(|f| !digits(f) || f.len() > 2) {
+    if fraction.is_some_and(|f| !digits(f) || f.len() > MAX_FRACTION_DIGITS) {
         return false;
     }
-    let whole: u32 = whole.parse().expect("at most five digits");
+    // Neither parse can fail: the checks above leave a whole part of one to five ASCII digits and
+    // a fraction of one or two, which fit in a `u32`.
+    let whole: u32 = whole.parse().expect("one to five ASCII digits");
     let cents: u32 = fraction.map_or(0, |f| {
-        let v: u32 = f.parse().expect("at most two digits");
-        if f.len() == 1 { v * 10 } else { v }
+        let v: u32 = f.parse().expect("one or two ASCII digits");
+        if f.len() == 1 { v * CENTS_PER_TENTH } else { v }
     });
-    let total = whole * 100 + cents;
-    (100..=1_000_000).contains(&total)
-}
-
-/// Whether `preset` is one the gateway takes.
-fn is_preset(preset: Preset<'_>) -> bool {
-    FIATS.contains(&preset.fiat) && is_preset_amount(preset.amount)
+    // At most 99999 * 100 + 99: no overflow.
+    let total = whole * CENTS_PER_UNIT + cents;
+    (MIN_PRESET_CENTS..=MAX_PRESET_CENTS).contains(&total)
 }
 
 #[derive(Serialize)]
@@ -212,15 +306,12 @@ pub(crate) fn buy_session_body(
     preset: Option<Preset<'_>>,
     timestamp: u64,
 ) -> Result<String, OnrampError> {
-    if preset.is_some_and(|p| !is_preset(p)) {
-        return Err(OnrampError::InvalidPreset);
-    }
     let body = SessionBody {
         flow: "buy",
         address,
         partner_ref,
-        fiat: preset.map(|p| p.fiat),
-        amount: preset.map(|p| p.amount),
+        fiat: preset.map(|p| p.fiat().code()),
+        amount: preset.map(|p| p.amount()),
         timestamp: timestamp.to_string(),
         signature: sign_session(key, address, timestamp),
     };
@@ -312,10 +403,8 @@ where
     W: WalletRead<AccountId = AccountUuid> + WalletWrite,
     R: Rng + ?Sized,
 {
-    // Checked before an address is taken, so a bad preset burns none.
-    if preset.is_some_and(|p| !is_preset(p)) {
-        return Err(OnrampError::InvalidPreset);
-    }
+    // A `Preset` is valid by construction, so a bad preset fails before this call and burns no
+    // address.
     // The key must be the account's before an address is taken, so a wrong key burns none.
     let account_key = wallet
         .get_account(account)
@@ -354,20 +443,68 @@ where
     body
 }
 
+/// The URL of a hosted Coinbase page: [`HOSTED_PAGE_PREFIX`] and then visible ASCII but `\`
+/// only, at most [`MAX_URL_LEN`] bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct HostedPageUrl(String);
+
+impl HostedPageUrl {
+    /// `url` as a hosted page URL, or [`OnrampError::MalformedAnswer`] when it is not one.
+    pub(crate) fn new(url: String) -> Result<Self, OnrampError> {
+        let hosted = url.len() <= MAX_URL_LEN
+            && url.starts_with(HOSTED_PAGE_PREFIX)
+            && url
+                .bytes()
+                .all(|b| (0x21..=0x7e).contains(&b) && b != b'\\');
+        if hosted {
+            Ok(HostedPageUrl(url))
+        } else {
+            Err(OnrampError::MalformedAnswer)
+        }
+    }
+
+    /// The URL.
+    pub(crate) fn into_string(self) -> String {
+        self.0
+    }
+}
+
+/// A session the gateway minted: the hosted page to open, and when its session token expires.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Session {
+    url: HostedPageUrl,
+    expires_at: u64,
+}
+
+impl Session {
+    /// The session of the hosted page `url` whose token expires at `expires_at` (Unix seconds).
+    pub(crate) fn new(url: HostedPageUrl, expires_at: u64) -> Self {
+        Session { url, expires_at }
+    }
+
+    /// The hosted page URL and the expiry.
+    pub(crate) fn into_parts(self) -> (HostedPageUrl, u64) {
+        (self.url, self.expires_at)
+    }
+}
+
 /// The outcome of a `POST /v1/session`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum SessionAnswer {
-    /// The hosted page to open, and when its session token expires (Unix seconds).
-    Session { url: String, expires_at: u64 },
+    /// The gateway minted a session.
+    Session(Session),
     /// One of the gateway's fixed refusals, or an answer outside them.
     Refused(Refusal),
 }
 
-/// The fixed refusals of the alias. The numeric values cross the FFI.
+/// The fixed refusals of the alias. The values cross the FFI as a Java `int` (see [`Refusal::code`]);
+/// 0 is not one of them, it stands for a session there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u32)]
+#[repr(i32)]
 pub(crate) enum Refusal {
+    /// The gateway refused the address.
     InvalidAddress = 1,
+    /// The gateway refused the request body.
     InvalidRequest = 2,
     /// The signature or its timestamp was refused: often the device clock is off.
     InvalidSignature = 3,
@@ -381,6 +518,14 @@ pub(crate) enum Refusal {
     Unexpected = 7,
 }
 
+impl Refusal {
+    /// The code of the refusal across the FFI.
+    pub(crate) fn code(self) -> i32 {
+        // Lossless: the enum is `#[repr(i32)]`, so this is its discriminant.
+        self as i32
+    }
+}
+
 #[derive(Deserialize)]
 struct SessionOk {
     url: String,
@@ -392,28 +537,13 @@ struct ErrorBody {
     error: String,
 }
 
-/// Whether `url` is a hosted Coinbase page: `https://pay.coinbase.com/` and then visible ASCII
-/// only, at most 4096 bytes.
-pub(crate) fn is_hosted_page_url(url: &str) -> bool {
-    url.len() <= MAX_URL_LEN
-        && url.starts_with(HOSTED_PAGE_PREFIX)
-        && url
-            .bytes()
-            .all(|b| (0x21..=0x7e).contains(&b) && b != b'\\')
-}
-
 /// The meaning of the gateway's answer `status` / `body` to a `POST /v1/session`.
 pub(crate) fn read_session_answer(status: u16, body: &[u8]) -> Result<SessionAnswer, OnrampError> {
     if status == 200 {
         let ok: SessionOk =
             serde_json::from_slice(body).map_err(|_| OnrampError::MalformedAnswer)?;
-        if !is_hosted_page_url(&ok.url) {
-            return Err(OnrampError::MalformedAnswer);
-        }
-        return Ok(SessionAnswer::Session {
-            url: ok.url,
-            expires_at: ok.expires_at,
-        });
+        let url = HostedPageUrl::new(ok.url)?;
+        return Ok(SessionAnswer::Session(Session::new(url, ok.expires_at)));
     }
     let code = serde_json::from_slice::<ErrorBody>(body)
         .ok()
@@ -555,7 +685,7 @@ mod tests {
                 &key,
                 VECTOR_ADDRESS,
                 "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
-                Some(Preset { fiat, amount }),
+                Some(Preset::new(fiat, amount)?),
                 VECTOR_TIMESTAMP,
             )
         };
@@ -579,6 +709,61 @@ mod tests {
     }
 
     #[test]
+    fn a_preset_is_built_only_from_a_taken_currency_and_amount() {
+        let preset = Preset::new("CAD", "49.9").unwrap();
+        assert_eq!(preset.fiat(), Fiat::Cad);
+        assert_eq!(preset.fiat().code(), "CAD");
+        assert_eq!(preset.amount(), "49.9");
+        for fiat in [Fiat::Usd, Fiat::Cad, Fiat::Gbp, Fiat::Eur] {
+            assert_eq!(Fiat::from_code(fiat.code()), Some(fiat));
+        }
+        for (fiat, amount) in [
+            ("", "50"),
+            ("usd", "50"),
+            ("JPY", "50"),
+            ("USD ", "50"),
+            ("USD", "0"),
+            ("USD", "10000.01"),
+            ("USD", "5.555"),
+            ("USD", "050"),
+            ("USD", ""),
+        ] {
+            assert_eq!(
+                Preset::new(fiat, amount),
+                Err(OnrampError::InvalidPreset),
+                "{fiat} {amount}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_hosted_page_url_is_built_only_from_a_coinbase_page() {
+        let url = "https://pay.coinbase.com/buy/select-asset?sessionToken=x";
+        assert_eq!(HostedPageUrl::new(url.into()).unwrap().into_string(), url);
+        let longest = format!(
+            "{HOSTED_PAGE_PREFIX}{}",
+            "a".repeat(MAX_URL_LEN - HOSTED_PAGE_PREFIX.len())
+        );
+        assert!(HostedPageUrl::new(longest).is_ok());
+        for url in [
+            String::new(),
+            "https://pay.coinbase.com".into(),
+            "http://pay.coinbase.com/buy".into(),
+            "https://pay.coinbase.com.evil.example/buy".into(),
+            "https://pay.coinbase.com/buy\\x".into(),
+            "https://pay.coinbase.com/buy\tx".into(),
+            "https://pay.coinbase.com/b\u{e9}".into(),
+            format!("{HOSTED_PAGE_PREFIX}{}", "a".repeat(MAX_URL_LEN)),
+        ] {
+            assert_eq!(
+                HostedPageUrl::new(url.clone()),
+                Err(OnrampError::MalformedAnswer),
+                "{url}"
+            );
+        }
+    }
+
+    #[test]
     fn a_partner_ref_is_26_base32_characters() {
         let mut rng = rand::rngs::StdRng::seed_from_u64(7);
         let a = new_partner_ref(&mut rng);
@@ -596,10 +781,13 @@ mod tests {
         let ok = br#"{"url":"https://pay.coinbase.com/buy/select-asset?sessionToken=x","expires_at":1700000300}"#;
         assert_eq!(
             read_session_answer(200, ok).unwrap(),
-            SessionAnswer::Session {
-                url: "https://pay.coinbase.com/buy/select-asset?sessionToken=x".into(),
-                expires_at: 1_700_000_300,
-            }
+            SessionAnswer::Session(Session::new(
+                HostedPageUrl::new(
+                    "https://pay.coinbase.com/buy/select-asset?sessionToken=x".into()
+                )
+                .unwrap(),
+                1_700_000_300,
+            ))
         );
         for url in [
             "http://pay.coinbase.com/buy",
@@ -622,7 +810,7 @@ mod tests {
             );
         }
         let long = format!("{HOSTED_PAGE_PREFIX}{}", "a".repeat(MAX_URL_LEN));
-        assert!(!is_hosted_page_url(&long));
+        assert_eq!(HostedPageUrl::new(long), Err(OnrampError::MalformedAnswer));
         assert_eq!(
             read_session_answer(200, b"not json"),
             Err(OnrampError::MalformedAnswer)
@@ -757,8 +945,7 @@ mod tests {
             assert_eq!(TransparentAddress::from_pubkey(&public), address);
         }
 
-        // Another seed's key does not sign for this account's address and takes no address; nor
-        // does a bad preset.
+        // Another seed's key does not sign for this account's address and takes no address.
         let other =
             UnifiedSpendingKey::from_seed(&network, &[7u8; 32], zip32::AccountId::ZERO).unwrap();
         let address = TransparentAddress::decode(&network, &second.address).unwrap();
@@ -790,34 +977,6 @@ mod tests {
                 .unwrap()
                 .len(),
             taken
-        );
-        let before = st
-            .wallet()
-            .get_transparent_receivers(account_id, false, false)
-            .unwrap()
-            .len();
-        assert_eq!(
-            buy_request(
-                st.wallet_mut(),
-                &network,
-                account_id,
-                account.usk(),
-                Some(Preset {
-                    fiat: "USD",
-                    amount: "0"
-                }),
-                None,
-                VECTOR_TIMESTAMP,
-                &mut rng,
-            ),
-            Err(OnrampError::InvalidPreset)
-        );
-        assert_eq!(
-            st.wallet()
-                .get_transparent_receivers(account_id, false, false)
-                .unwrap()
-                .len(),
-            before
         );
     }
 
@@ -896,6 +1055,7 @@ mod tests {
             OnrampError::KeyMismatch,
             OnrampError::Database,
             OnrampError::MalformedAnswer,
+            OnrampError::ClockBeforeUnixEpoch,
         ] {
             let text = e.to_string();
             assert!(!text.contains("t1"), "{text}");

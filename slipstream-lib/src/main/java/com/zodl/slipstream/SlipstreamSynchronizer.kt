@@ -88,6 +88,7 @@ import cash.z.ecc.android.sdk.onramp.CoinbaseOnrampBuyRequest
 import cash.z.ecc.android.sdk.onramp.CoinbaseOnrampException
 import cash.z.ecc.android.sdk.onramp.CoinbaseOnrampPreset
 import cash.z.ecc.android.sdk.onramp.ExperimentalCoinbaseOnrampApi
+import cash.z.ecc.android.sdk.onramp.InternalCoinbaseOnrampApi
 import cash.z.ecc.android.sdk.tool.CheckpointTool
 import cash.z.ecc.android.sdk.tool.DerivationTool
 import cash.z.ecc.android.sdk.type.AddressType
@@ -99,7 +100,6 @@ import cash.z.ecc.android.sdk.type.ConsensusMatchType
 import cash.z.ecc.android.sdk.type.ServerValidation
 import cash.z.ecc.android.sdk.util.WalletClientFactory
 import co.electriccoin.lightwallet.client.CombinedWalletClient
-import co.electriccoin.lightwallet.client.InternalOhttpApi
 import co.electriccoin.lightwallet.client.OhttpSender
 import co.electriccoin.lightwallet.client.ServiceMode
 import co.electriccoin.lightwallet.client.health.OhttpHealthRoute
@@ -1170,7 +1170,7 @@ class SlipstreamSynchronizer internal constructor(
      * address tables.
      */
     @ExperimentalCoinbaseOnrampApi
-    @OptIn(InternalOhttpApi::class)
+    @OptIn(InternalCoinbaseOnrampApi::class)
     override suspend fun createCoinbaseOnrampBuyRequest(
         account: Account,
         usk: UnifiedSpendingKey,

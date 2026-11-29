@@ -457,7 +457,7 @@ interface Synchronizer {
     suspend fun getTransparentAddress(account: Account): String
 
     /**
-     * Creates a signed Coinbase Onramp buy session request for a fresh external transparent address of
+     * Creates a signed Coinbase Onramp buy session request for an external transparent address of
      * [account], to send with [cash.z.ecc.android.sdk.onramp.CoinbaseOnramp.requestBuySession].
      *
      * Each call takes the account's next transparent address (never the Unified Address), unless [previous] is given

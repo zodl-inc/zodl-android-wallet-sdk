@@ -14,9 +14,10 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   signed round id. Throws when an argument is not 32 bytes, the height or end time is negative, or a root is not a canonical Pallas field element.
   Any custom `VotingSdk` implementation or test fake must now provide this method.
 - Coinbase Onramp ("Buy ZEC"), behind the opt-in `@ExperimentalCoinbaseOnrampApi` (package
-  `cash.z.ecc.android.sdk.onramp`). `Synchronizer.createCoinbaseOnrampBuyRequest(account, usk, preset)` takes the
-  account's next transparent address and signs the gateway's fixed session message with that address's key; it
-  returns an opaque `CoinbaseOnrampBuyRequest`. `CoinbaseOnramp(client, aliasHost)` sends it through OHTTP only
+  `cash.z.ecc.android.sdk.onramp`). `Synchronizer.createCoinbaseOnrampBuyRequest(account, usk, preset, previous)` takes
+  an external transparent address of the account and signs the gateway's fixed session message with that address's key; it
+  returns an opaque `CoinbaseOnrampBuyRequest` (its `new` and `bodyText` are for `Synchronizer` implementations only,
+  behind `@InternalCoinbaseOnrampApi`). `CoinbaseOnramp(client, aliasHost)` sends it through OHTTP only
   (`requestBuySession`, returning a `CoinbaseOnrampSession` whose `url` is always under `https://pay.coinbase.com/`)
   and reads `availability()` (the countries where buying is offered, empty when switched off). Failures are
   `CoinbaseOnrampException` subclasses; `InvalidSignature` usually means the device clock is off. Passing the

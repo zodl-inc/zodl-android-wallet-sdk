@@ -119,6 +119,8 @@ serde_json = "1"
 # renamed because the tests' own `secp256k1` dev-dependency is 0.29.
 onramp-secp256k1 = { package = "secp256k1", version = "0.33", features = ["recovery"] }
 sha2 = "0.10"
+# The compact size of a Zcash signed message; already in the graph (the librustzcash crates above).
+zcash_encoding = "0.5"
 
 # lightwalletd
 

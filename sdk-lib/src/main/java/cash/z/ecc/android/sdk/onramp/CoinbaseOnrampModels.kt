@@ -1,7 +1,5 @@
 package cash.z.ecc.android.sdk.onramp
 
-import co.electriccoin.lightwallet.client.InternalOhttpApi
-
 /**
  * A preset amount for the hosted Coinbase page: [fiat] one of `USD`, `CAD`, `GBP`, `EUR`, and [amount] a decimal
  * with at most two fraction digits between 1 and 10000 (for example `"50"`). Checked when the request is created.
@@ -13,7 +11,8 @@ data class CoinbaseOnrampPreset(
 )
 
 /**
- * A signed Coinbase Onramp buy session request for a fresh transparent address of an account, from
+ * A signed Coinbase Onramp buy session request for an external transparent address of an account (the address of
+ * the account's previous request while it is unfunded, otherwise the account's next one), from
  * [cash.z.ecc.android.sdk.Synchronizer.createCoinbaseOnrampBuyRequest]. Opaque: it carries the address and its
  * signature, so its [toString] shows neither. Send it once with [CoinbaseOnramp.requestBuySession], soon after it
  * was created: the gateway takes a signature for a few minutes only.
@@ -29,7 +28,7 @@ class CoinbaseOnrampBuyRequest private constructor(
      * it back to the native library to use the request's address again. It holds an address and its signature: never
      * log or display it.
      */
-    @InternalOhttpApi
+    @InternalCoinbaseOnrampApi
     val bodyText: String get() = body.toString(Charsets.UTF_8)
 
     companion object {
@@ -37,6 +36,7 @@ class CoinbaseOnrampBuyRequest private constructor(
          * Wraps the request body the native library created. For [cash.z.ecc.android.sdk.Synchronizer]
          * implementations only; apps get requests from `Synchronizer.createCoinbaseOnrampBuyRequest`.
          */
+        @InternalCoinbaseOnrampApi
         fun new(body: String): CoinbaseOnrampBuyRequest = CoinbaseOnrampBuyRequest(body.toByteArray(Charsets.UTF_8))
     }
 }
