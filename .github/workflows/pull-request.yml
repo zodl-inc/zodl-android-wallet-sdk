@@ -536,7 +536,8 @@ jobs:
     environment: deployment
     if: github.event.pull_request.head.repo.full_name == github.repository
     needs: [validate_gradle_wrapper]
-    runs-on: ubuntu-latest
+    # Self-hosted runners with /dev/kvm (EC2 nested virtualization) when LINUX_RUNNER_KVM is set; GitHub-hosted otherwise.
+    runs-on: ${{ vars.LINUX_RUNNER_KVM || 'ubuntu-latest' }}
     permissions:
       contents: read
     steps:
@@ -552,6 +553,11 @@ jobs:
       # emulator can use KVM acceleration instead of falling back to software.
       - name: Enable KVM
         run: |
+          # The self-hosted KVM runners already get /dev/kvm read-write (and have no udev).
+          if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
+            echo "/dev/kvm is usable"
+            exit 0
+          fi
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
             | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
