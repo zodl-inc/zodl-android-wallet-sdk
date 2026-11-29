@@ -297,7 +297,7 @@ interface Backend {
     ): String
 
     /**
-     * Returns the signed `POST /v1/session` body of a Coinbase Onramp buy session for a fresh external transparent
+     * Returns the signed `POST /v1/session` body of a Coinbase Onramp buy session for an external transparent
      * address of the account, signed with that address's key. [fiat] and [amount] are both null or both set.
      * [previous] is null or the body of the account's last request, whose address is used again while it has
      * received no funds; otherwise the call takes a new address. Every call takes a new partner reference.

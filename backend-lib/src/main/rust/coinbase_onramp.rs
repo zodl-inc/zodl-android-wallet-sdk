@@ -453,9 +453,7 @@ impl HostedPageUrl {
     pub(crate) fn new(url: String) -> Result<Self, OnrampError> {
         let hosted = url.len() <= MAX_URL_LEN
             && url.starts_with(HOSTED_PAGE_PREFIX)
-            && url
-                .bytes()
-                .all(|b| (0x21..=0x7e).contains(&b) && b != b'\\');
+            && url.bytes().all(|b| b.is_ascii_graphic() && b != b'\\');
         if hosted {
             Ok(HostedPageUrl(url))
         } else {

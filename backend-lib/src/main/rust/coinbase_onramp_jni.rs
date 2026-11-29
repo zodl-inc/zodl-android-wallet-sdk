@@ -15,7 +15,7 @@ use jni::{
 
 use crate::coinbase_onramp::{self, OnrampError, Preset, SessionAnswer};
 use crate::utils::{self, catch_unwind, exception::unwrap_exc_or, java_nullable_string_to_rust};
-use crate::{account_id_from_jni, decode_usk, parse_network, system_rng, wallet_db};
+use crate::{account_id_from_jni, decode_usk, parse_network, system_rng, wallet_db_for_write};
 
 const JNI_ANSWER: &str = "cash/z/ecc/android/sdk/internal/model/JniCoinbaseOnrampAnswer";
 
@@ -49,8 +49,10 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_createCoi
         let _span = tracing::info_span!("RustBackend.createCoinbaseOnrampBuyRequest").entered();
         // Every failure is one of the fixed texts: the helpers' own messages name paths and values.
         let network = parse_network(network_id).map_err(|_| OnrampError::Database)?;
-        let mut db_data =
-            wallet_db(system_rng(), env, network, db_data).map_err(|_| OnrampError::Database)?;
+        // IMMEDIATE: reserving the address reads and then writes, so a deferred transaction could
+        // fail with "database is locked" when a sync commit lands in between.
+        let mut db_data = wallet_db_for_write(system_rng(), env, network, db_data)
+            .map_err(|_| OnrampError::Database)?;
         let account_uuid =
             account_id_from_jni(env, account_uuid).map_err(|_| OnrampError::KeyMismatch)?;
         let usk = decode_usk(env, usk).map_err(|_| OnrampError::KeyMismatch)?;
