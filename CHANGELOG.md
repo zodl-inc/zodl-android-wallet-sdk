@@ -7,6 +7,8 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [8.2.0] - 2026-11-30
+
 ### Changed
 - `Synchronizer.progress` on the Slipstream synchronizer now climbs from 0 to 100% during a catch-up of more than 100
   blocks. Before, it read a constant 100% for the whole catch-up of a wallet that was synced when it was last closed.
