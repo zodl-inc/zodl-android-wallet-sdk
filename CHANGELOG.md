@@ -22,6 +22,21 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   compares it with the round id a vote server reported, so a server cannot show different ballot content under a
   signed round id. Throws when an argument is not 32 bytes, the height or end time is negative, or a root is not a canonical Pallas field element.
   Any custom `VotingSdk` implementation or test fake must now provide this method.
+- Coinbase Onramp ("Buy ZEC"), behind the opt-in `@ExperimentalCoinbaseOnrampApi` (package
+  `cash.z.ecc.android.sdk.onramp`). `Synchronizer.createCoinbaseOnrampBuyRequest(account, usk, preset, previous)` takes
+  an external transparent address of the account and signs the gateway's fixed session message with that address's key; it
+  returns an opaque `CoinbaseOnrampBuyRequest` (its `new` and `bodyText` are for `Synchronizer` implementations only,
+  behind `@InternalCoinbaseOnrampApi`). `CoinbaseOnramp(client, aliasHost)` sends it through OHTTP only
+  (`requestBuySession`, returning a `CoinbaseOnrampSession` whose `url` is always under `https://pay.coinbase.com/`)
+  and reads `availability()` (the countries where buying is offered, empty when switched off). Failures are
+  `CoinbaseOnrampException` subclasses; `InvalidSignature` usually means the device clock is off. Passing the
+  account's last request as `previous` uses its address again while it has received no funds, so failed or
+  abandoned attempts take no new address; otherwise a request takes the next transparent address within the gap
+  limit. `OhttpHttpClient.executeForInjectedAlias` (opt-in `@InternalOhttpApi`) sends a request to a gateway alias
+  the app injected at build time, which the client's own host list does not name; only through the gateway. Privacy: the gateway learns the address and the
+  optional preset amount, not the device IP; Coinbase learns the address with the user's identity, IP and payment
+  method, and the bought ZEC arrives transparent. `Synchronizer.createCoinbaseOnrampBuyRequest` has a default
+  implementation that throws `UnsupportedOperationException`, so custom implementations keep compiling.
 - Several OHTTP relays per network. A network's `relayUrl` in `Ohttp.configure` may list relays separated by
   `,` (each entry after the first starting `https://`, at most 8), for example
   `https://relay-a.example/relay,https://relay-b.example/relay`; any other value is one relay, as before. The

@@ -113,6 +113,15 @@ hex = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
+# Coinbase Onramp session signatures (`coinbase_onramp.rs`): a recoverable ECDSA signature over a
+# Zcash signed message with the key of a wallet transparent address. The same secp256k1 0.33 that
+# `zcash_transparent` derives its keys with (one copy in the graph), with its `recovery` module;
+# renamed because the tests' own `secp256k1` dev-dependency is 0.29.
+onramp-secp256k1 = { package = "secp256k1", version = "0.33", features = ["recovery"] }
+sha2 = "0.10"
+# The compact size of a Zcash signed message; already in the graph (the librustzcash crates above).
+zcash_encoding = "0.5"
+
 # lightwalletd
 
 # Oblivious HTTP (RFC 9458) client core shared with the iOS and Slipstream clients: key

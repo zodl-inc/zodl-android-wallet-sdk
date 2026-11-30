@@ -121,6 +121,8 @@ use crate::utils::{
 #[allow(dead_code)]
 #[rustfmt::skip]
 mod liberated_payment;
+mod coinbase_onramp;
+mod coinbase_onramp_jni;
 mod gift_card;
 mod ledger;
 mod migration;
