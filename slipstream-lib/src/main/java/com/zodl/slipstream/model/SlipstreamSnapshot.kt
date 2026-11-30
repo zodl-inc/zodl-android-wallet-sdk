@@ -44,11 +44,13 @@ data class SlipstreamSnapshot(
     /**
      * THE progress value, 0..1000. state == 3 forces 1000. During a catch-up of more than 100 blocks (queued scan work
      * while [isRecovering] is false) it starts at 0 and climbs to 1000 as the work is done; it does not go down within
-     * one catch-up, including across stop and start on the same handle. It starts again from 0 for the work left after
-     * a process restart, and when a resume follows a stop during which more than 100 new blocks arrived. A catch-up of
-     * 100 blocks or fewer, a restore and an import read as before. After a cold launch a wallet that was synced at close
-     * still reads 1000 until the engine's first scheduling round, then drops to a low number. So it does not hold
-     * between one catch-up and the next that the value never regresses while the handle lives.
+     * one catch-up, including across stop and start on the same handle. It starts again from 0 for the work left when
+     * a new engine handle opens (each new synchronizer: after a process restart, or after a synchronizer is closed and
+     * created again), and when a resume finds more than 100 new blocks since the stopped pass began (that pass's own
+     * running time included). A catch-up of 100 blocks or fewer, a restore and an import read as before. After the
+     * engine opens, a wallet that was synced at close still reads 1000 until the engine's first scheduling round, then
+     * drops to a low number. So it does not hold between one catch-up and the next that the value never regresses
+     * while the handle lives.
      */
     val progressPermille: Int,
     /**

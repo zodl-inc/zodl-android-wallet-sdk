@@ -9,8 +9,9 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - `Synchronizer.progress` on the Slipstream synchronizer now climbs from 0 to 100% during a catch-up of more than 100
   blocks. Before, it read a constant 100% for the whole catch-up of a wallet that was synced when it was last closed.
-  It can still read 100% from a cold launch until the engine's first scheduling round, then drops to a low number, and
-  it can start again from 0 for the next catch-up, so a client must not assume the value only rises. A catch-up of 100
+  It can still read 100% after the engine opens (a new synchronizer, for example after a restart) until the engine's
+  first scheduling round, then drops to a low number, and it can start again from 0 for the next catch-up, so a client
+  must not assume the value only rises. A catch-up of 100
   blocks or fewer, a restore and an import are unchanged. It comes with `zodl-slipstream` 0.7.0.
 
 ### Added
