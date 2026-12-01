@@ -7,15 +7,7 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [8.2.0] - 2026-11-30
-
 ### Added
-- `VotingSdk.deriveRoundId(createdAtHeight, snapshotBlockhash, proposalsHash, voteEndTime, nullifierImtRoot,
-  ncRoot)` recomputes a vote round id the way the vote chain derives it (Poseidon over the round's creation height,
-  snapshot blockhash, proposals hash, vote end time and the two tree roots) and returns the 32-byte id. A wallet
-  compares it with the round id a vote server reported, so a server cannot show different ballot content under a
-  signed round id. Throws when an argument is not 32 bytes, the height or end time is negative, or a root is not a canonical Pallas field element.
-  Any custom `VotingSdk` implementation or test fake must now provide this method.
 - Coinbase Onramp ("Buy ZEC"), behind the opt-in `@ExperimentalCoinbaseOnrampApi` (package
   `cash.z.ecc.android.sdk.onramp`). `Synchronizer.createCoinbaseOnrampBuyRequest(account, usk, preset, previous)` takes
   an external transparent address of the account and signs the gateway's fixed session message with that address's key; it
@@ -31,6 +23,16 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   optional preset amount, not the device IP; Coinbase learns the address with the user's identity, IP and payment
   method, and the bought ZEC arrives transparent. `Synchronizer.createCoinbaseOnrampBuyRequest` has a default
   implementation that throws `UnsupportedOperationException`, so custom implementations keep compiling.
+
+## [8.2.0] - 2026-11-30
+
+### Added
+- `VotingSdk.deriveRoundId(createdAtHeight, snapshotBlockhash, proposalsHash, voteEndTime, nullifierImtRoot,
+  ncRoot)` recomputes a vote round id the way the vote chain derives it (Poseidon over the round's creation height,
+  snapshot blockhash, proposals hash, vote end time and the two tree roots) and returns the 32-byte id. A wallet
+  compares it with the round id a vote server reported, so a server cannot show different ballot content under a
+  signed round id. Throws when an argument is not 32 bytes, the height or end time is negative, or a root is not a canonical Pallas field element.
+  Any custom `VotingSdk` implementation or test fake must now provide this method.
 - Several OHTTP relays per network. A network's `relayUrl` in `Ohttp.configure` may list relays separated by
   `,` (each entry after the first starting `https://`, at most 8), for example
   `https://relay-a.example/relay,https://relay-b.example/relay`; any other value is one relay, as before. The
