@@ -178,10 +178,10 @@ internal val OHTTP_MAINNET_ONLY_ALIAS_HOSTS = setOf("swapkit.zodl.com")
 /**
  * Maps a real external-service hostname to the zodl OHTTP proxy hostname.
  * Pass-through entries (near.zodl.com, cmc.zodl.com, vote.zodl.com, swapkit.zodl.com) allow the app to use
- * the zodl aliases directly instead of the original hostnames.
+ * the zodl aliases directly instead of the original hostnames. Host names match case-insensitively.
  */
 internal fun proxyGatewayHostFor(originalHost: String): String? =
-    when (originalHost) {
+    when (originalHost.lowercase()) {
         "1click.chaindefuser.com" -> "near.zodl.com"
         "pro-api.coinmarketcap.com" -> "cmc.zodl.com"
         "api.flexa.co" -> "flexa.zodl.com"

@@ -105,7 +105,7 @@ internal object OhttpThirdPartyHosts {
 
     /** Whether [host] is, or maps to, an alias that only the mainnet gateway routes. */
     fun isMainnetOnly(host: String): Boolean =
-        proxyGatewayHostFor(host.lowercase()) in OHTTP_MAINNET_ONLY_ALIAS_HOSTS
+        proxyGatewayHostFor(host) in OHTTP_MAINNET_ONLY_ALIAS_HOSTS
 
     /**
      * Returns, or throws [OhttpUnsupportedHostException] before anything is sent to [host].

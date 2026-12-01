@@ -183,7 +183,8 @@ class OhttpHttpClient private constructor(
      * Sends [request] like [execute] to a host that is not in this library's list but that the app injected at
      * build time as one of the gateway's aliases (for example its onramp alias). The inner `:authority` is the
      * URL's host, unchanged; the gateway answers a host it does not serve with its own refusal. Nothing is ever sent
-     * anywhere but through the gateway. Requires an `https` URL.
+     * anywhere but through the gateway. Requires an `https` URL. A testnet client refuses a mainnet-only alias
+     * with [OhttpUnsupportedHostException] before anything is sent.
      */
     @InternalOhttpApi
     suspend fun executeForInjectedAlias(
@@ -195,6 +196,7 @@ class OhttpHttpClient private constructor(
         require(uri.scheme == "https" && uri.host != null && uri.userInfo == null && uri.port == -1) {
             "An injected alias request needs a plain https URL"
         }
+        if (testnet && OhttpThirdPartyHosts.isMainnetOnly(uri.host)) throw OhttpUnsupportedHostException(uri.host)
         val bReq = codecRequest(request, injectedAlias = uri.host)
         val bRes = withOhttpDecisiveCall { withContext(Dispatchers.IO) { transport.roundTrip(bReq, timeoutMs) } }
         return Response(status = bRes.status, body = bRes.body, headers = bRes.headers)

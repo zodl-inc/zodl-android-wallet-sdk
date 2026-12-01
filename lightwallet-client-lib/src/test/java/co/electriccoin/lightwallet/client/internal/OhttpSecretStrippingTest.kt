@@ -138,6 +138,18 @@ class OhttpSecretStrippingTest {
     }
 
     @Test
+    fun `stripSecretsForGateway removes x-api-key for near_zodl_com and cmc_zodl_com`() {
+        val headers = listOf("x-api-key" to "key", "Accept" to "application/json")
+        for (host in listOf("near.zodl.com", "cmc.zodl.com")) {
+            val logged = mutableListOf<String>()
+            val stripped = stripSecretsForGateway(host, headers) { logged.add(it) }
+
+            assertEquals(host, listOf("Accept"), stripped.map { it.first })
+            assertEquals(host, 1, logged.size)
+        }
+    }
+
+    @Test
     fun `stripSecretsForGateway keeps x-api-key for hosts that do not inject secrets`() {
         val headers = listOf("x-api-key" to "key", "Accept" to "application/json")
         val logged = mutableListOf<String>()

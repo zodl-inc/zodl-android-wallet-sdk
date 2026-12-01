@@ -8,6 +8,11 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- `OhttpHttpClient` now also strips an `x-api-key` header from requests to `near.zodl.com` and `cmc.zodl.com`, as it
+  does for `swapkit.zodl.com`: the gateway injects those hosts' credentials itself.
+- `OhttpHttpClient` matches the mapped third-party hosts (`api.swapkit.dev`, `1click.chaindefuser.com`,
+  `pro-api.coinmarketcap.com`, `api.flexa.co`, `voting.valargroup.dev` and their aliases) case-insensitively, so a
+  URL such as `https://API.swapkit.dev/...` is routed to its alias too.
 - `Synchronizer.progress` on the Slipstream synchronizer now climbs from 0 to 100% during a catch-up of more than 100
   blocks. Before, it read a constant 100% for the whole catch-up of a wallet that was synced when it was last closed.
   It can still read 100% after the engine opens (a new synchronizer, for example after a restart) until the engine's
