@@ -1084,14 +1084,14 @@ private fun Throwable.isRelayRateLimit(): Boolean = this is OhttpException && ht
 
 /**
  * Gateway-mapped hosts where the gateway injects secrets server-side. The app must NOT send
- * secrets (X-CMC_PRO_API_KEY, Authorization) in OHTTP requests to these hosts.
+ * secrets (X-CMC_PRO_API_KEY, x-api-key, Authorization) in OHTTP requests to these hosts.
  */
-private val SECRET_INJECTING_GATEWAY_HOSTS = setOf("cmc.zodl.com", "near.zodl.com")
+private val SECRET_INJECTING_GATEWAY_HOSTS = setOf("cmc.zodl.com", "near.zodl.com", "swapkit.zodl.com")
 
 /**
  * Headers that must be stripped from OHTTP requests to [SECRET_INJECTING_GATEWAY_HOSTS].
  */
-private val SECRET_HEADERS = setOf("X-CMC_PRO_API_KEY", "Authorization")
+private val SECRET_HEADERS = setOf("X-CMC_PRO_API_KEY", "x-api-key", "Authorization")
 
 /**
  * Strips secret-bearing headers from [headers] if [authority] is a gateway-mapped host that

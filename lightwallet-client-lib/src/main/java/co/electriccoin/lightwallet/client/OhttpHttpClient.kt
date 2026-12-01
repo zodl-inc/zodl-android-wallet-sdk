@@ -132,7 +132,8 @@ class OhttpHttpClient private constructor(
      * Returns true if [url] can be routed through the OHTTP gateway right now: the host is a fixed destination
      * (a static proxy mapping such as near.zodl.com or vote.zodl.com, or the voting config mirror), or the
      * gateway's host list carries it (exact, case-insensitive match; the compiled list until the gateway's own
-     * was fetched), and for such a host the URL is `https` on port 443, the only form [execute] admits. It asks
+     * was fetched), and for such a host the URL is `https` on port 443, the only form [execute] admits. A
+     * mainnet-only alias (swapkit.zodl.com) is never handled by a testnet client. It asks
      * the list as it is and fetches nothing: [execute] and [executeStreaming] refresh it
      * when that is worthwhile and refuse a host it does not carry with [OhttpUnsupportedHostException].
      */
@@ -143,13 +144,18 @@ class OhttpHttpClient private constructor(
             if (OhttpDebugFlags.logRequests) Log.w(Constants.LOG_TAG, "OHTTP canHandle: no host in $url")
             return false
         }
-        val fixed = OhttpThirdPartyHosts.isFixedDestination(host)
+        val testnetRefused = testnet && OhttpThirdPartyHosts.isMainnetOnly(host)
+        val fixed = !testnetRefused && OhttpThirdPartyHosts.isFixedDestination(host)
         val carried =
-            !fixed &&
+            !testnetRefused &&
+                !fixed &&
                 OhttpThirdPartyHosts.isRoutableForm(uri.scheme, uri.port) &&
                 OhttpThirdPartyHosts.isCarried(codec, testnet, host)
         if (OhttpDebugFlags.logRequests) {
-            Log.d(Constants.LOG_TAG, "OHTTP canHandle host=$host fixed=$fixed carried=$carried")
+            Log.d(
+                Constants.LOG_TAG,
+                "OHTTP canHandle host=$host fixed=$fixed carried=$carried testnetRefused=$testnetRefused",
+            )
         }
         return fixed || carried
     }

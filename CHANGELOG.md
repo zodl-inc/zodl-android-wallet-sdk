@@ -16,6 +16,10 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   blocks or fewer, a restore and an import are unchanged. It comes with `zodl-slipstream` 0.7.0.
 
 ### Added
+- `OhttpHttpClient` routes `api.swapkit.dev` through the gateway alias `swapkit.zodl.com` (also accepted directly).
+  The gateway adds SwapKit's credentials, so `x-api-key` and `Authorization` headers to the alias are stripped. The
+  alias is mainnet only: a testnet client's `canHandle` returns false for it, and `execute` refuses it with
+  `OhttpUnsupportedHostException` before anything is sent. Its traffic counts under the `SWAPS` health scope.
 - `VotingSdk.deriveRoundId(createdAtHeight, snapshotBlockhash, proposalsHash, voteEndTime, nullifierImtRoot,
   ncRoot)` recomputes a vote round id the way the vote chain derives it (Poseidon over the round's creation height,
   snapshot blockhash, proposals hash, vote end time and the two tree roots) and returns the 32-byte id. A wallet
