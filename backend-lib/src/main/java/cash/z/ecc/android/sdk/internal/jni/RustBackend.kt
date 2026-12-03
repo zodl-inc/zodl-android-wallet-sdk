@@ -215,6 +215,25 @@ class RustBackend private constructor(
         )
     }
 
+    override suspend fun createCoinbaseOnrampBuyRequest(
+        accountUuid: ByteArray,
+        unifiedSpendingKey: ByteArray,
+        fiat: String?,
+        amount: String?,
+        previous: String?
+    ): String =
+        withContext(SdkDispatchers.DATABASE_IO) {
+            createCoinbaseOnrampBuyRequest(
+                dataDbFile.absolutePath,
+                accountUuid,
+                unifiedSpendingKey,
+                fiat,
+                amount,
+                previous,
+                networkId = networkId
+            )
+        }
+
     override fun getTransparentReceiver(ua: String) = getTransparentReceiverForUnifiedAddress(ua)
 
     override fun getSaplingReceiver(ua: String) = getSaplingReceiverForUnifiedAddress(ua)
@@ -833,6 +852,18 @@ class RustBackend private constructor(
             dbDataPath: String,
             accountUuid: ByteArray,
             receiverFlags: Int,
+            networkId: Int
+        ): String
+
+        @JvmStatic
+        @Suppress("LongParameterList")
+        private external fun createCoinbaseOnrampBuyRequest(
+            dbDataPath: String,
+            accountUuid: ByteArray,
+            usk: ByteArray,
+            fiat: String?,
+            amount: String?,
+            previous: String?,
             networkId: Int
         ): String
 

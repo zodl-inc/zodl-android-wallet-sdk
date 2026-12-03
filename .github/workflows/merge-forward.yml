@@ -29,7 +29,7 @@ concurrency:
 jobs:
   merge_forward_v2_7_into_v2_8:
     name: maint/v2.7.x into maint/v2.8.x
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.LINUX_RUNNER || 'ubuntu-latest' }}
     continue-on-error: true
     permissions:
       contents: read
@@ -55,7 +55,7 @@ jobs:
 
   merge_forward_v2_8_into_main:
     name: maint/v2.8.x into main
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.LINUX_RUNNER || 'ubuntu-latest' }}
     continue-on-error: true
     permissions:
       contents: read

@@ -27,7 +27,7 @@ concurrency:
 jobs:
   release_merged_back:
     name: release branches merged back
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.LINUX_RUNNER || 'ubuntu-latest' }}
     continue-on-error: true
     permissions:
       contents: read

@@ -96,6 +96,11 @@ import cash.z.ecc.android.sdk.model.UnifiedSpendingKey
 import cash.z.ecc.android.sdk.model.Zatoshi
 import cash.z.ecc.android.sdk.model.ZcashNetwork
 import cash.z.ecc.android.sdk.model.voting.VotingTorLease
+import cash.z.ecc.android.sdk.onramp.CoinbaseOnrampBuyRequest
+import cash.z.ecc.android.sdk.onramp.CoinbaseOnrampException
+import cash.z.ecc.android.sdk.onramp.CoinbaseOnrampPreset
+import cash.z.ecc.android.sdk.onramp.ExperimentalCoinbaseOnrampApi
+import cash.z.ecc.android.sdk.onramp.InternalCoinbaseOnrampApi
 import cash.z.ecc.android.sdk.tool.CheckpointTool
 import cash.z.ecc.android.sdk.type.AddressType
 import cash.z.ecc.android.sdk.type.AddressType.Shielded
@@ -1242,6 +1247,27 @@ class SdkSynchronizer private constructor(
             backend,
             account
         )
+
+    // The backend's JNI failures are plain `RuntimeException`s. Cancellation is one too, so it is rethrown first.
+    @Suppress("TooGenericExceptionCaught", "SwallowedException")
+    @ExperimentalCoinbaseOnrampApi
+    @OptIn(InternalCoinbaseOnrampApi::class)
+    override suspend fun createCoinbaseOnrampBuyRequest(
+        account: Account,
+        usk: UnifiedSpendingKey,
+        preset: CoinbaseOnrampPreset?,
+        previous: CoinbaseOnrampBuyRequest?
+    ): CoinbaseOnrampBuyRequest =
+        try {
+            CoinbaseOnrampBuyRequest.new(
+                backend.createCoinbaseOnrampBuyRequest(account, usk, preset?.fiat, preset?.amount, previous?.bodyText)
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: RuntimeException) {
+            // Not kept as the cause: a native message may name the database path or the network.
+            throw CoinbaseOnrampException.RequestNotCreated()
+        }
 
     /**
      * Creates a proposal for fulfilling a payment ZIP-321 URI
