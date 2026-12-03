@@ -52,13 +52,25 @@ sealed class LedgerException(
     /**
      * The Zcash app on the device is too old for the request: it predates PCZT signing, or the
      * Ironwood pool a version 6 transaction needs, or it is older than 3.9.4 and the transaction
-     * carries a memo the device would show as a hash. Thrown only when updating the app is all that
-     * stands in the way; a transaction that also breaks another rule is [TransactionNotSignable].
-     * The user has to update the app.
+     * carries a memo the device would show as a hash, or it cannot review one of the transaction's
+     * outputs (an output paying another account of the same device needs 3.10.0 or later). Thrown
+     * only when updating the app is all that stands in the way; a transaction that also breaks
+     * another rule is [TransactionNotSignable]. The user has to update the app.
      */
     class AppTooOld internal constructor(
         override val reason: String?
     ) : LedgerException("The Zcash app on the Ledger device is too old; update it and try again.")
+
+    /**
+     * An output of the transaction records an address the user entered that is not the address
+     * being paid: it is not a Zcash address for the wallet's network, or it does not contain the
+     * receiver the output pays. Nothing was sent to the device. This is not something updating the
+     * app or retrying fixes; the transaction has to be built again from the user's payment request.
+     * [reason] names the output, never the address.
+     */
+    class UserAddressRefused internal constructor(
+        override val reason: String?
+    ) : LedgerException("An address in this transaction does not match the address being paid.")
 
     /**
      * The device was asked to open the Zcash app and has no app of that name installed. The user

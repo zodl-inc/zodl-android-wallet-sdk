@@ -17,7 +17,14 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   3.11.2 still gets the strictest. On an app from 3.11.0, an output paying a unified address the user entered is
   shown on the device as that whole address. Signing now fails before any device I/O when an output records an
   address the user entered (as `createPcztFromProposal` records the address of each payment) that is not a Zcash
-  address for the network, or does not contain the receiver the output pays.
+  address for the network, or does not contain the receiver the output pays, with the new
+  `LedgerException.UserAddressRefused`.
+- `LedgerException` gains the subclass `UserAddressRefused`: an exhaustive `when` over `LedgerException` stops
+  compiling until it is handled. It is not restartable; the transaction has to be built again. Its `reason` names the
+  output, never an address.
+- `LedgerException.AppTooOld` is also thrown when the connected app cannot review one of the transaction's outputs and
+  updating the app is all that stands in the way (for example, an output paying another account of the same device on
+  an app older than 3.10.0).
 
 ### Added
 - `LedgerAppVersion.supportsUserAddressExtension` (Zcash app 3.11.0 or later: the device can show the whole unified

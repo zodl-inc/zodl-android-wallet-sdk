@@ -385,6 +385,10 @@ internal fun JniLedgerException.toLedgerException(): Exception {
             CommandNotAcceptedException()
         }
 
+        JniLedgerException.KIND_USER_ADDRESS_REFUSED -> {
+            LedgerException.UserAddressRefused(reason)
+        }
+
         else -> {
             LedgerException.Internal(this)
         }

@@ -17,12 +17,16 @@ use pczt::{
 };
 use pczt_ledger::{
     Network as LedgerNetwork,
-    apdu::{Ins, StatusWord, encode::SIGHASH_ALL},
+    apdu::{
+        Ins, StatusWord,
+        encode::{OUTPUT_EXTENSION_USER_ADDRESS, SIGHASH_ALL},
+    },
     framing::{self, BleFrameSize, Deframer},
     limits::{
         FIRMWARE_PIN, LimitViolation, MIN_VERSION_SPLIT_CHANGE, MIN_VERSION_USER_ADDRESS, Section,
     },
     pairing::{self, DeviceIdentity, PairingError},
+    plan::{PlanError, UserAddressRefusal},
     session::{LedgerViolation, PumpStep, SessionError, SessionStatus, Stage},
 };
 use transparent::{
@@ -53,7 +57,9 @@ use zcash_client_sqlite::{
 use zcash_primitives::{block::BlockHash, transaction::builder::BundlePadding};
 use zcash_protocol::{
     ShieldedPool,
-    consensus::{MAIN_NETWORK, NetworkUpgrade, Parameters, TEST_NETWORK, ZIP212_GRACE_PERIOD},
+    consensus::{
+        MAIN_NETWORK, NetworkType, NetworkUpgrade, Parameters, TEST_NETWORK, ZIP212_GRACE_PERIOD,
+    },
     local_consensus::LocalNetwork,
     value::Zatoshis,
 };
@@ -391,6 +397,104 @@ fn only_app_age_violations_map_to_app_too_old() {
         Kind::TransactionNotSignable,
         "no violations at all"
     );
+}
+
+/// An output the connected app cannot review — one carrying an output extension the app does not
+/// read, or one paying another account of the device that only a newer app is told about — is an
+/// app-age refusal, alone or beside the other app-age violations, and not beside a shape one.
+#[test]
+fn an_output_the_app_cannot_review_maps_to_app_too_old() {
+    let unsupported_extension =
+        LedgerViolation::Limit(LimitViolation::OutputExtensionUnsupported {
+            section: Section::Orchard,
+            index: 1,
+            tag: OUTPUT_EXTENSION_USER_ADDRESS,
+            version: MIN_VERSION_SPLIT_CHANGE,
+        });
+    let unreadable_declared = LedgerViolation::Limit(LimitViolation::DeclaredOutputUnreadable {
+        section: Section::Orchard,
+        index: 0,
+    });
+    let hashed_memo = LedgerViolation::Limit(LimitViolation::HashedMemoUnsupported {
+        section: Section::Orchard,
+        index: 0,
+    });
+    let map = |violations: Vec<LedgerViolation>| {
+        LedgerError::from_session(&SessionError::Validation(violations), false).kind
+    };
+
+    assert_eq!(map(vec![unsupported_extension.clone()]), Kind::AppTooOld);
+    assert_eq!(map(vec![unreadable_declared.clone()]), Kind::AppTooOld);
+    assert_eq!(
+        map(vec![
+            unsupported_extension,
+            unreadable_declared.clone(),
+            hashed_memo
+        ]),
+        Kind::AppTooOld
+    );
+    assert_eq!(
+        map(vec![unreadable_declared, LedgerViolation::SaplingPresent]),
+        Kind::TransactionNotSignable
+    );
+}
+
+/// A user address that is not the address being paid has a kind of its own, whatever the refusal
+/// reason and whatever else the plan breaks, and its reason names the output, not an address.
+#[test]
+fn a_refused_user_address_maps_to_its_own_kind() {
+    let refused = |reason: UserAddressRefusal| {
+        LedgerViolation::Plan(PlanError::UserAddressRefused {
+            section: Section::Orchard,
+            index: 0,
+            reason,
+        })
+    };
+    for reason in [
+        UserAddressRefusal::MissingPaidReceiver,
+        UserAddressRefusal::NotAnAddress,
+        UserAddressRefusal::WrongNetwork {
+            expected: NetworkType::Main,
+            actual: NetworkType::Test,
+        },
+        UserAddressRefusal::UnknownNetwork,
+    ] {
+        let mapped = LedgerError::from_session(
+            &SessionError::Validation(vec![refused(reason.clone())]),
+            false,
+        );
+        assert_eq!(mapped.kind, Kind::UserAddressRefused, "{reason:?}");
+        assert!(!mapped.restartable);
+        let text = mapped.reason.expect("a reason");
+        assert!(
+            text.contains("records the address the user entered"),
+            "{text}"
+        );
+    }
+
+    let mixed = LedgerError::from_session(
+        &SessionError::Validation(vec![
+            LedgerViolation::SaplingPresent,
+            refused(UserAddressRefusal::MissingPaidReceiver),
+        ]),
+        false,
+    );
+    assert_eq!(mixed.kind, Kind::UserAddressRefused);
+
+    // The other refusals the extensions bring stay a transaction the device cannot sign.
+    for violation in [
+        LedgerViolation::Plan(PlanError::DeclaredAccountIsSpent {
+            section: Section::Orchard,
+            index: 0,
+            account: 0,
+        }),
+        LedgerViolation::Limit(LimitViolation::TooManyDeclaredAccounts { got: 5, max: 4 }),
+    ] {
+        assert_eq!(
+            LedgerError::from_session(&SessionError::Validation(vec![violation]), false).kind,
+            Kind::TransactionNotSignable
+        );
+    }
 }
 
 #[test]

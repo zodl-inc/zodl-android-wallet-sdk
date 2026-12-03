@@ -26,6 +26,7 @@ use pczt_ledger::{
     framing::FramingError,
     limits::LimitViolation,
     pairing::{InvalidDeviceIdentity, PairingError},
+    plan::PlanError,
     session::{LedgerViolation, SessionError},
 };
 use tracing::error;
@@ -44,7 +45,8 @@ const NO_STATUS_WORD: i32 = -1;
 
 /// The failure kinds. The discriminants are the wire values `JniLedgerException.kind` carries and
 /// are stable: the Kotlin layer maps them one to one, so a value is never reused. They match the
-/// swift SDK's `LedgerErrorKind`, so the two SDKs classify every failure the same way.
+/// swift SDK's `LedgerErrorKind`, so the two SDKs classify every failure the same way; a kind
+/// added on one side takes the same value on the other.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(i32)]
 pub(crate) enum Kind {
@@ -77,6 +79,10 @@ pub(crate) enum Kind {
     InvalidInput = 10,
     /// `0x6901`: the device SDK refused the frame before the app saw it. Resend the same command.
     CmdNotAccepted = 11,
+    /// An output records an address the user entered (its ZIP 374 `user_address`) that is not a
+    /// Zcash address for the transaction's network, or that does not contain the receiver the
+    /// output pays.
+    UserAddressRefused = 12,
 }
 
 /// A failure, as the Kotlin layer receives it.
@@ -156,11 +162,25 @@ impl LedgerError {
             SessionError::Parse(_) => {
                 LedgerError::invalid_input("the transaction bytes are not a PCZT")
             }
+            // An address the wallet says the user entered that is not the one being paid is
+            // named on its own, whatever else the plan breaks: it is what the user has to see.
+            SessionError::Validation(violations)
+                if violations.iter().any(|violation| {
+                    matches!(
+                        violation,
+                        LedgerViolation::Plan(PlanError::UserAddressRefused { .. })
+                    )
+                }) =>
+            {
+                LedgerError::new(Kind::UserAddressRefused).with_reason(error.to_string())
+            }
             // A plan refused only because the connected app predates the instructions it needs,
-            // or would hash a displayed memo wrongly (fixed by updating the app to v3.9.4), is
-            // the app's age, not the transaction's shape. Every violation has to be an app-age
-            // one: if any other rule is broken too, updating the app would not make the
-            // transaction signable, so a mixed set stays `TransactionNotSignable`.
+            // would hash a displayed memo wrongly (fixed by updating the app to v3.9.4), or
+            // cannot review an output (one carrying an output extension the app does not read,
+            // or one paying another account of the device, which only an app from v3.10.0 can be
+            // told about) is the app's age, not the transaction's shape. Every violation has to be
+            // an app-age one: if any other rule is broken too, updating the app would not make
+            // the transaction signable, so a mixed set stays `TransactionNotSignable`.
             SessionError::Validation(violations)
                 if !violations.is_empty()
                     && violations.iter().all(|violation| {
@@ -170,6 +190,8 @@ impl LedgerError {
                                 LimitViolation::PcztUnsupported { .. }
                                     | LimitViolation::IronwoodUnsupported { .. }
                                     | LimitViolation::HashedMemoUnsupported { .. }
+                                    | LimitViolation::OutputExtensionUnsupported { .. }
+                                    | LimitViolation::DeclaredOutputUnreadable { .. }
                             )
                         )
                     }) =>
