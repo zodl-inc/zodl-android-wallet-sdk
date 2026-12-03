@@ -13,6 +13,7 @@ use pczt::{
 };
 use pczt_ledger::{
     Network as LedgerNetwork,
+    limits::DeviceBounds,
     pairing::{self, DeviceIdentity},
     session::{LedgerSignSession, SessionParams},
     shape::{ChangeInfo, HARDENED, TRANSPARENT_INTERNAL_SCOPE, p2pkh_hash},
@@ -121,7 +122,10 @@ where
         None => None,
     };
 
+    // An app newer than the engine's firmware pin is held to the strictest bounds every known app
+    // honours, so it is never sent more than any known app accepts.
     let params = SessionParams::new(request.network, device, request.zip32_account)
+        .with_unknown_version_bounds(Some(DeviceBounds::MOST_RESTRICTIVE))
         .with_viewing_keys(Some(AccountViewingKeys::from_orchard_fvk(
             orchard_fvk.clone(),
         )))

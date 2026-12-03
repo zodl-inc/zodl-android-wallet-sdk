@@ -1084,6 +1084,30 @@ fn a_session_is_refused_for_an_app_that_predates_pczt_signing() {
     assert_eq!(err.kind, Kind::AppTooOld);
 }
 
+/// Ledger apps newer than the engine's firmware pin (3.10.0 to 3.11.2 shipped after it) still get a
+/// session: they are held to the strictest bounds every known app honours instead of being refused
+/// as an unknown version.
+#[test]
+fn a_session_is_built_for_an_app_newer_than_the_engines_firmware_pin() {
+    let mut wallet = ledger_wallet();
+    let bytes = orchard_transfer_pczt(&mut wallet, 100_000)
+        .serialize()
+        .expect("serializes");
+    let identity = device_identity().to_string();
+    for version in [(3, 10, 0), (3, 11, 0), (3, 11, 1), (3, 11, 2)] {
+        let firmware = firmware_version_reply(version);
+        let result = new_sign_session(
+            wallet.st.wallet(),
+            request(&wallet, &bytes, &identity, &firmware),
+        );
+        assert!(
+            result.is_ok(),
+            "app {version:?} is refused: {:?}",
+            result.err().map(|e| e.kind)
+        );
+    }
+}
+
 /// A session is built only for an account tagged as Ledger-imported, under the comparison that
 /// also gives its proposals a single change output: an account imported under any other tag,
 /// or none, is refused before any device I/O, so a mis-tagged account fails at its first
