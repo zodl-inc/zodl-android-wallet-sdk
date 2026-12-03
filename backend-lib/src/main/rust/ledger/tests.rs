@@ -401,43 +401,119 @@ fn only_app_age_violations_map_to_app_too_old() {
     );
 }
 
-/// An output the connected app cannot review — one carrying an output extension the app does not
-/// read, or one paying another account of the device that only a newer app is told about — is an
-/// app-age refusal, alone or beside the other app-age violations, and not beside a shape one.
-#[test]
-fn an_output_the_app_cannot_review_maps_to_app_too_old() {
-    let unsupported_extension =
-        LedgerViolation::Limit(LimitViolation::OutputExtensionUnsupported {
-            section: Section::Orchard,
-            index: 1,
-            tag: OUTPUT_EXTENSION_USER_ADDRESS,
-            version: MIN_VERSION_SPLIT_CHANGE,
-        });
-    let unreadable_declared = LedgerViolation::Limit(LimitViolation::DeclaredOutputUnreadable {
+fn unsupported_extension() -> LedgerViolation {
+    LedgerViolation::Limit(LimitViolation::OutputExtensionUnsupported {
+        section: Section::Orchard,
+        index: 1,
+        tag: OUTPUT_EXTENSION_USER_ADDRESS,
+        version: MIN_VERSION_SPLIT_CHANGE,
+    })
+}
+
+fn unreadable_declared() -> LedgerViolation {
+    LedgerViolation::Limit(LimitViolation::DeclaredOutputUnreadable {
         section: Section::Orchard,
         index: 0,
-    });
+    })
+}
+
+fn too_many_declared() -> LedgerViolation {
+    LedgerViolation::Limit(LimitViolation::TooManyDeclaredAccounts { got: 5, max: 4 })
+}
+
+fn user_address_refused() -> LedgerViolation {
+    LedgerViolation::Plan(PlanError::UserAddressRefused {
+        section: Section::Orchard,
+        index: 0,
+        reason: UserAddressRefusal::MissingPaidReceiver,
+    })
+}
+
+fn validation_kind_of(violations: Vec<LedgerViolation>) -> Kind {
+    LedgerError::from_session(&SessionError::Validation(violations), false).kind
+}
+
+/// An output the connected app cannot review — one carrying an output extension the app does not
+/// read, one paying another account of the device that only a newer app is told about, or more
+/// declared accounts than the app takes — has a kind of its own, alone or beside a shape
+/// violation. It is not restartable, and its reason names outputs, not addresses.
+#[test]
+fn an_output_the_app_cannot_review_maps_to_its_own_kind() {
+    for violation in [
+        unsupported_extension(),
+        unreadable_declared(),
+        too_many_declared(),
+    ] {
+        let mapped =
+            LedgerError::from_session(&SessionError::Validation(vec![violation.clone()]), false);
+        assert_eq!(mapped.kind, Kind::OutputNotReviewable, "{violation:?}");
+        assert!(!mapped.restartable);
+        assert!(mapped.reason.is_some());
+    }
+    assert_eq!(
+        validation_kind_of(vec![
+            unsupported_extension(),
+            unreadable_declared(),
+            too_many_declared()
+        ]),
+        Kind::OutputNotReviewable
+    );
+    assert_eq!(
+        validation_kind_of(vec![LedgerViolation::SaplingPresent, unreadable_declared()]),
+        Kind::OutputNotReviewable,
+        "beside a shape violation"
+    );
+}
+
+/// The precedence the swift SDK classifies a refusal with: an app too old to sign at all, then a
+/// refused user address, then an output the app cannot review, then a sibling that is the account
+/// being spent, then anything else.
+#[test]
+fn a_refusal_is_classified_by_its_most_actionable_violation() {
     let hashed_memo = LedgerViolation::Limit(LimitViolation::HashedMemoUnsupported {
         section: Section::Orchard,
         index: 0,
     });
-    let map = |violations: Vec<LedgerViolation>| {
-        LedgerError::from_session(&SessionError::Validation(violations), false).kind
-    };
+    let pczt_unsupported = LedgerViolation::Limit(LimitViolation::PcztUnsupported {
+        version: (3, 3, 0),
+        required: (3, 4, 0),
+    });
+    let declared_is_spent = LedgerViolation::Plan(PlanError::DeclaredAccountIsSpent {
+        section: Section::Orchard,
+        index: 0,
+        account: 0,
+    });
 
-    assert_eq!(map(vec![unsupported_extension.clone()]), Kind::AppTooOld);
-    assert_eq!(map(vec![unreadable_declared.clone()]), Kind::AppTooOld);
+    // Updating the app is all that stands in the way: the age wins over the unreviewable output.
     assert_eq!(
-        map(vec![
-            unsupported_extension,
-            unreadable_declared.clone(),
-            hashed_memo
-        ]),
+        validation_kind_of(vec![pczt_unsupported.clone(), unsupported_extension()]),
         Kind::AppTooOld
     );
     assert_eq!(
-        map(vec![unreadable_declared, LedgerViolation::SaplingPresent]),
-        Kind::TransactionNotSignable
+        validation_kind_of(vec![hashed_memo, too_many_declared()]),
+        Kind::AppTooOld
+    );
+    // A refused user address wins over everything an app update would not fix.
+    assert_eq!(
+        validation_kind_of(vec![pczt_unsupported, user_address_refused()]),
+        Kind::UserAddressRefused
+    );
+    assert_eq!(
+        validation_kind_of(vec![unreadable_declared(), user_address_refused()]),
+        Kind::UserAddressRefused
+    );
+    assert_eq!(
+        validation_kind_of(vec![declared_is_spent.clone(), unreadable_declared()]),
+        Kind::OutputNotReviewable
+    );
+    assert_eq!(
+        validation_kind_of(vec![declared_is_spent.clone()]),
+        Kind::InvalidInput,
+        "the spent account was passed as one of its own siblings"
+    );
+    assert_eq!(
+        validation_kind_of(vec![declared_is_spent, LedgerViolation::SaplingPresent]),
+        Kind::InvalidInput
     );
 }
 
@@ -474,29 +550,13 @@ fn a_refused_user_address_maps_to_its_own_kind() {
         );
     }
 
-    let mixed = LedgerError::from_session(
-        &SessionError::Validation(vec![
+    assert_eq!(
+        validation_kind_of(vec![
             LedgerViolation::SaplingPresent,
-            refused(UserAddressRefusal::MissingPaidReceiver),
+            user_address_refused()
         ]),
-        false,
+        Kind::UserAddressRefused
     );
-    assert_eq!(mixed.kind, Kind::UserAddressRefused);
-
-    // The other refusals the extensions bring stay a transaction the device cannot sign.
-    for violation in [
-        LedgerViolation::Plan(PlanError::DeclaredAccountIsSpent {
-            section: Section::Orchard,
-            index: 0,
-            account: 0,
-        }),
-        LedgerViolation::Limit(LimitViolation::TooManyDeclaredAccounts { got: 5, max: 4 }),
-    ] {
-        assert_eq!(
-            LedgerError::from_session(&SessionError::Validation(vec![violation]), false).kind,
-            Kind::TransactionNotSignable
-        );
-    }
 }
 
 #[test]

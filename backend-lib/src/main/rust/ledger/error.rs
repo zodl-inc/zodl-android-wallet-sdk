@@ -84,6 +84,73 @@ pub(crate) enum Kind {
     /// Zcash address for the transaction's network, or that does not contain the receiver the
     /// output pays.
     UserAddressRefused = 12,
+    /// An output cannot be reviewed on the connected app version: it pays another account of the
+    /// device in a way only a newer app can show, carries an output extension the app does not
+    /// read, or the transaction declares more other accounts than the app accepts.
+    OutputNotReviewable = 13,
+}
+
+/// Whether `violation` is the app's age alone: the app predates the instructions the plan needs,
+/// or would hash a displayed memo wrongly (fixed in v3.9.4).
+fn is_app_age(violation: &LedgerViolation) -> bool {
+    matches!(
+        violation,
+        LedgerViolation::Limit(
+            LimitViolation::PcztUnsupported { .. }
+                | LimitViolation::IronwoodUnsupported { .. }
+                | LimitViolation::HashedMemoUnsupported { .. }
+        )
+    )
+}
+
+/// Whether `violation` is an output the connected app version cannot review.
+fn is_output_not_reviewable(violation: &LedgerViolation) -> bool {
+    matches!(
+        violation,
+        LedgerViolation::Limit(
+            LimitViolation::OutputExtensionUnsupported { .. }
+                | LimitViolation::DeclaredOutputUnreadable { .. }
+                | LimitViolation::TooManyDeclaredAccounts { .. }
+        )
+    )
+}
+
+/// The kind of a pre-flight refusal, from the most actionable of its violations, in the order the
+/// swift SDK classifies them:
+///
+/// 1. `AppTooOld` when updating the app is all that stands in the way: at least one violation is
+///    the app's age, and every other is too or is an output the app cannot review.
+/// 2. `UserAddressRefused` when any output's recorded user address is refused.
+/// 3. `OutputNotReviewable` when any output cannot be reviewed on this app version.
+/// 4. `InvalidInput` when an account passed as a sibling is the account being spent.
+/// 5. `TransactionNotSignable` otherwise.
+fn validation_kind(violations: &[LedgerViolation]) -> Kind {
+    let any = |matches: fn(&LedgerViolation) -> bool| violations.iter().any(matches);
+    if any(is_app_age)
+        && violations
+            .iter()
+            .all(|violation| is_app_age(violation) || is_output_not_reviewable(violation))
+    {
+        Kind::AppTooOld
+    } else if any(|violation| {
+        matches!(
+            violation,
+            LedgerViolation::Plan(PlanError::UserAddressRefused { .. })
+        )
+    }) {
+        Kind::UserAddressRefused
+    } else if any(is_output_not_reviewable) {
+        Kind::OutputNotReviewable
+    } else if any(|violation| {
+        matches!(
+            violation,
+            LedgerViolation::Plan(PlanError::DeclaredAccountIsSpent { .. })
+        )
+    }) {
+        Kind::InvalidInput
+    } else {
+        Kind::TransactionNotSignable
+    }
 }
 
 /// A failure, as the Kotlin layer receives it.
@@ -169,44 +236,10 @@ impl LedgerError {
             SessionError::Parse(_) => {
                 LedgerError::invalid_input("the transaction bytes are not a PCZT")
             }
-            // An address the wallet says the user entered that is not the one being paid is
-            // named on its own, whatever else the plan breaks: it is what the user has to see.
-            SessionError::Validation(violations)
-                if violations.iter().any(|violation| {
-                    matches!(
-                        violation,
-                        LedgerViolation::Plan(PlanError::UserAddressRefused { .. })
-                    )
-                }) =>
-            {
-                LedgerError::new(Kind::UserAddressRefused).with_reason(error.to_string())
+            SessionError::Validation(violations) => {
+                LedgerError::new(validation_kind(violations)).with_reason(error.to_string())
             }
-            // A plan refused only because the connected app predates the instructions it needs,
-            // would hash a displayed memo wrongly (fixed by updating the app to v3.9.4), or
-            // cannot review an output (one carrying an output extension the app does not read,
-            // or one paying another account of the device, which only an app from v3.10.0 can be
-            // told about) is the app's age, not the transaction's shape. Every violation has to be
-            // an app-age one: if any other rule is broken too, updating the app would not make
-            // the transaction signable, so a mixed set stays `TransactionNotSignable`.
-            SessionError::Validation(violations)
-                if !violations.is_empty()
-                    && violations.iter().all(|violation| {
-                        matches!(
-                            violation,
-                            LedgerViolation::Limit(
-                                LimitViolation::PcztUnsupported { .. }
-                                    | LimitViolation::IronwoodUnsupported { .. }
-                                    | LimitViolation::HashedMemoUnsupported { .. }
-                                    | LimitViolation::OutputExtensionUnsupported { .. }
-                                    | LimitViolation::DeclaredOutputUnreadable { .. }
-                            )
-                        )
-                    }) =>
-            {
-                LedgerError::new(Kind::AppTooOld).with_reason(error.to_string())
-            }
-            SessionError::Validation(_)
-            | SessionError::Shape(_)
+            SessionError::Shape(_)
             | SessionError::AccountMismatch { .. }
             | SessionError::NonCompliantPath { .. }
             | SessionError::TransparentKeyMismatch { .. }

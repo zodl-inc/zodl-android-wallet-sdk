@@ -97,7 +97,8 @@ class LedgerExceptionMappingTest {
                 JniLedgerException.KIND_INVALID_INPUT to LedgerException.InvalidInput::class,
                 JniLedgerException.KIND_INTERNAL to LedgerException.Internal::class,
                 JniLedgerException.KIND_CMD_NOT_ACCEPTED to CommandNotAcceptedException::class,
-                JniLedgerException.KIND_USER_ADDRESS_REFUSED to LedgerException.UserAddressRefused::class
+                JniLedgerException.KIND_USER_ADDRESS_REFUSED to LedgerException.UserAddressRefused::class,
+                JniLedgerException.KIND_OUTPUT_NOT_REVIEWABLE to LedgerException.OutputNotReviewable::class
             )
         expected.forEach { (kind, type) ->
             assertEquals(type, jni(kind).toLedgerException()::class, "kind $kind")
@@ -111,6 +112,20 @@ class LedgerExceptionMappingTest {
         assertIs<LedgerException.UserAddressRefused>(mapped)
         assertEquals("Orchard action 0", mapped.reason)
         assertFalse(mapped.isRestartable)
+    }
+
+    @Test
+    fun an_output_not_reviewable_keeps_its_reason_and_is_not_restartable() {
+        val mapped =
+            jni(
+                JniLedgerException.KIND_OUTPUT_NOT_REVIEWABLE,
+                isRestartable = true,
+                reason = "Orchard action 1"
+            ).toLedgerException()
+        assertIs<LedgerException.OutputNotReviewable>(mapped)
+        assertEquals("Orchard action 1", mapped.reason)
+        assertFalse(mapped.isRestartable)
+        assertFalse(mapped.message.orEmpty().contains("Orchard action 1"))
     }
 
     @Test

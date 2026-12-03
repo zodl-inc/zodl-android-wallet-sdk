@@ -19,12 +19,15 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   address the user entered (as `createPcztFromProposal` records the address of each payment) that is not a Zcash
   address for the network, or does not contain the receiver the output pays, with the new
   `LedgerException.UserAddressRefused`.
-- `LedgerException` gains the subclass `UserAddressRefused`: an exhaustive `when` over `LedgerException` stops
-  compiling until it is handled. It is not restartable; the transaction has to be built again. Its `reason` names the
-  output, never an address.
-- `LedgerException.AppTooOld` is also thrown when the connected app cannot review one of the transaction's outputs and
-  updating the app is all that stands in the way (for example, an output paying another account of the same device on
-  an app older than 3.10.0).
+- `LedgerException` gains the subclasses `UserAddressRefused` and `OutputNotReviewable`: an exhaustive `when` over
+  `LedgerException` stops compiling until both are handled. Neither is restartable, and their `reason` names outputs,
+  never an address. `UserAddressRefused` means the transaction has to be built again. `OutputNotReviewable` means
+  the connected app version cannot review an output: it pays another account of the same device in a way only a
+  newer app can show, carries an output extension the app does not read, or the transaction names more of the
+  device's other accounts than the app accepts. When several rules are broken at once, the exception is chosen in this order:
+  `AppTooOld` (only when updating the app is all that stands in the way), `UserAddressRefused`,
+  `OutputNotReviewable`, `InvalidInput` (an account passed in `siblingAccounts` that is the account being spent), then
+  `TransactionNotSignable`.
 - `Synchronizer.signPcztWithLedger(pczt, accountUuid, binding, transport, siblingAccounts, onProgress)` takes the new
   `siblingAccounts: List<LedgerSiblingAccount> = emptyList()` before `onProgress`. Calls with named arguments or a
   trailing `onProgress` lambda compile unchanged; a call passing `onProgress` as the fifth positional argument must

@@ -40,6 +40,7 @@ class JniLedgerException(
         const val KIND_INVALID_INPUT = 10
         const val KIND_CMD_NOT_ACCEPTED = 11
         const val KIND_USER_ADDRESS_REFUSED = 12
+        const val KIND_OUTPUT_NOT_REVIEWABLE = 13
 
         /** The [statusWord] value of a failure that carries no status word. */
         const val NO_STATUS_WORD = -1

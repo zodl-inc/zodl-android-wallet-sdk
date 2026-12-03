@@ -396,15 +396,29 @@ internal fun JniLedgerException.toLedgerException(): Exception {
             CommandNotAcceptedException()
         }
 
+        else -> {
+            outputRefusal() ?: LedgerException.Internal(this)
+        }
+    }
+}
+
+/**
+ * A refusal of one of the transaction's outputs, or `null` when [JniLedgerException.kind] is not one.
+ */
+private fun JniLedgerException.outputRefusal(): LedgerException? =
+    when (kind) {
+        JniLedgerException.KIND_OUTPUT_NOT_REVIEWABLE -> {
+            LedgerException.OutputNotReviewable(reason)
+        }
+
         JniLedgerException.KIND_USER_ADDRESS_REFUSED -> {
             LedgerException.UserAddressRefused(reason)
         }
 
         else -> {
-            LedgerException.Internal(this)
+            null
         }
     }
-}
 
 /**
  * A refusal the engine did not classify further. The engine reports the dashboard's and another
