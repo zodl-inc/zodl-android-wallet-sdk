@@ -268,15 +268,17 @@ ur-registry = { git = "https://github.com/KeystoneHQ/keystone-sdk-rust", package
 # device identity, UFVK export, address display), BLE framing, and the PCZT signing session. The
 # Kotlin layer moves its bytes over BLE; nothing here touches a device.
 #
-# Published on crates.io from the public zodl-inc/pczt-ledger repository; 0.1.0-pre.0 is built
-# against the NU7 pre-release crates, the same generation as the rest of this graph.
+# Pinned by git revision to the public zodl-inc/pczt-ledger repository, ahead of its next crates.io
+# release: this revision moves the firmware pin to Zcash app v3.11.2 and adds the user-address
+# and destination-account output extensions. It is built against the NU7 pre-release crates, the
+# same generation as the rest of this graph.
 #
 # Default features only (`std`, which adds nothing this crate uses beyond the error `source`s):
 # neither `transport-hid` nor `transport-speculos`, since Android has no USB path to the device and
 # the SDK drives its own transport. It resolves against this crate's `pczt`/`orchard`/
 # `zcash_transparent`/`zcash_protocol`/`zip32`/`secp256k1` family without a second copy of any of
 # them — verify with `cargo tree -d -e normal` after a version change.
-pczt_ledger = "=0.1.0-pre.0"
+pczt_ledger = { git = "https://github.com/zodl-inc/pczt-ledger", rev = "ed44d28d5170b6a866a8e48da453253385de8f76" }
 
 # Android-only logcat backend for the `slipstream` module's tracing setup (used only under
 # `#[cfg(target_os = "android")]`). Optional and activated by the `slipstream` feature; never

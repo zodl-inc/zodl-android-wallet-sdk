@@ -11,14 +11,15 @@ use orchard::keys::SpendAuthorizingKey;
 use pczt::{
     Pczt,
     roles::{
-        combiner::Combiner, signer::Signer, spend_finalizer::SpendFinalizer, verifier::Verifier,
+        combiner::Combiner, signer::Signer, spend_finalizer::SpendFinalizer, updater::Updater,
+        verifier::Verifier,
     },
 };
 use pczt_ledger::{
     Network as LedgerNetwork,
     apdu::{Ins, StatusWord, encode::SIGHASH_ALL},
     framing::{self, BleFrameSize, Deframer},
-    limits::{LimitViolation, Section},
+    limits::{FIRMWARE_PIN, LimitViolation, Section},
     pairing::{DeviceIdentity, PairingError},
     session::{LedgerViolation, PumpStep, SessionError, SessionStatus, Stage},
 };
@@ -751,7 +752,7 @@ fn orchard_transfer_pczt(wallet: &mut LedgerWallet, value: u64) -> Pczt {
             ConfirmationsPolicy::MIN,
         )
         .expect("a proposal");
-    wallet
+    let pczt = wallet
         .st
         .create_pczt_from_proposal::<Infallible, _, Infallible>(
             wallet.account,
@@ -759,7 +760,49 @@ fn orchard_transfer_pczt(wallet: &mut LedgerWallet, value: u64) -> Pczt {
             &proposal,
             None,
         )
-        .expect("a PCZT")
+        .expect("a PCZT");
+    user_addresses_on_testnet(
+        pczt,
+        &recipient
+            .to_zcash_address(TEST_NETWORK.network_type())
+            .encode(),
+    )
+}
+
+/// `pczt` with every Orchard output that records a user address recording `address` instead.
+///
+/// The test chain is a `LocalNetwork`, which only pays Regtest addresses, so `create_pczt_from_proposal`
+/// records the payment's address in its Regtest encoding; but the PCZT carries the testnet coin
+/// type, and the engine refuses a user address for another network than the transaction's. On
+/// mainnet and testnet the two always agree. This records the same receivers in the testnet
+/// encoding, as a testnet wallet would.
+fn user_addresses_on_testnet(pczt: Pczt, address: &str) -> Pczt {
+    let mut recorded = Vec::new();
+    let pczt = Verifier::new(pczt)
+        .with_orchard::<Infallible, _>(|bundle| {
+            recorded = bundle
+                .actions()
+                .iter()
+                .enumerate()
+                .filter(|(_, action)| action.output().user_address().is_some())
+                .map(|(index, _)| index)
+                .collect();
+            Ok(())
+        })
+        .expect("the Orchard bundle parses")
+        .finish();
+    Updater::new(pczt)
+        .update_orchard_with(|mut updater| {
+            for index in recorded {
+                updater.update_action_with(index, |mut action| {
+                    action.set_output_user_address(address.to_owned());
+                    Ok(())
+                })?;
+            }
+            Ok(())
+        })
+        .expect("the user addresses are set")
+        .finish()
 }
 
 /// A PCZT shielding a transparent coin received at the account's first external address.
@@ -1084,9 +1127,9 @@ fn a_session_is_refused_for_an_app_that_predates_pczt_signing() {
     assert_eq!(err.kind, Kind::AppTooOld);
 }
 
-/// Ledger apps newer than the engine's firmware pin (3.10.0 to 3.11.2 shipped after it) still get a
-/// session: they are held to the strictest bounds every known app honours instead of being refused
-/// as an unknown version.
+/// Ledger apps up to the engine's firmware pin get a session, and so do apps newer than it: those
+/// are held to the strictest bounds every known app honours instead of being refused as an unknown
+/// version.
 #[test]
 fn a_session_is_built_for_an_app_newer_than_the_engines_firmware_pin() {
     let mut wallet = ledger_wallet();
@@ -1094,7 +1137,15 @@ fn a_session_is_built_for_an_app_newer_than_the_engines_firmware_pin() {
         .serialize()
         .expect("serializes");
     let identity = device_identity().to_string();
-    for version in [(3, 10, 0), (3, 11, 0), (3, 11, 1), (3, 11, 2)] {
+    let (major, minor, patch) = FIRMWARE_PIN;
+    for version in [
+        (3, 10, 0),
+        (3, 11, 0),
+        (3, 11, 1),
+        FIRMWARE_PIN,
+        (major, minor, patch + 1),
+        (major, minor + 1, 0),
+    ] {
         let firmware = firmware_version_reply(version);
         let result = new_sign_session(
             wallet.st.wallet(),

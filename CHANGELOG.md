@@ -11,6 +11,14 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Ledger devices running Zcash app 3.10.0 or newer can sign again. A signing session for an app newer than the Ledger
   engine knows is held to the strictest limits every known app honours, instead of being refused.
 
+### Changed
+- `Synchronizer.signPcztWithLedger` supports Zcash app 3.11.2. Apps 3.10.0 to 3.11.2 are held to their own limits
+  (for example, shielded change split across several notes) rather than the strictest ones; only an app newer than
+  3.11.2 still gets the strictest. On an app from 3.11.0, an output paying a unified address the user entered is
+  shown on the device as that whole address. Signing now fails before any device I/O when an output records an
+  address the user entered (as `createPcztFromProposal` records the address of each payment) that is not a Zcash
+  address for the network, or does not contain the receiver the output pays.
+
 ### Added
 - Coinbase Onramp ("Buy ZEC"), behind the opt-in `@ExperimentalCoinbaseOnrampApi` (package
   `cash.z.ecc.android.sdk.onramp`). `Synchronizer.createCoinbaseOnrampBuyRequest(account, usk, preset, previous)` takes
