@@ -19,8 +19,10 @@ use pczt_ledger::{
     Network as LedgerNetwork,
     apdu::{Ins, StatusWord, encode::SIGHASH_ALL},
     framing::{self, BleFrameSize, Deframer},
-    limits::{FIRMWARE_PIN, LimitViolation, Section},
-    pairing::{DeviceIdentity, PairingError},
+    limits::{
+        FIRMWARE_PIN, LimitViolation, MIN_VERSION_SPLIT_CHANGE, MIN_VERSION_USER_ADDRESS, Section,
+    },
+    pairing::{self, DeviceIdentity, PairingError},
     session::{LedgerViolation, PumpStep, SessionError, SessionStatus, Stage},
 };
 use transparent::{
@@ -178,6 +180,27 @@ fn firmware_version_reply(version: (u8, u8, u8)) -> Vec<u8> {
 
 fn status_reply(status: StatusWord) -> Vec<u8> {
     status.to_u16().to_be_bytes().to_vec()
+}
+
+/// The output extensions `parseFirmwareVersion` reports to Kotlin start where the SDK's
+/// `LedgerAppVersion` documents them: the destination-account extension at 3.10.0, the user
+/// address extension at 3.11.0.
+#[test]
+fn the_firmware_version_reply_reports_the_output_extensions_the_app_reads() {
+    let (major, minor, patch) = MIN_VERSION_SPLIT_CHANGE;
+    assert_eq!(MIN_VERSION_SPLIT_CHANGE, (3, 10, 0));
+    assert_eq!(MIN_VERSION_USER_ADDRESS, (3, 11, 0));
+    let cases = [
+        ((major, minor - 1, patch), false, false),
+        (MIN_VERSION_SPLIT_CHANGE, true, false),
+        (MIN_VERSION_USER_ADDRESS, true, true),
+        (FIRMWARE_PIN, true, true),
+    ];
+    for (version, account, user_address) in cases {
+        let caps = pairing::device_caps(&firmware_version_reply(version)).expect("caps");
+        assert_eq!(caps.account_extension(), account, "{version:?}");
+        assert_eq!(caps.user_address_extension(), user_address, "{version:?}");
+    }
 }
 
 /// `LedgerDevice.exportUfvk` loops on `UfvkExportStep.RetrySameApdu` with no cap of its own, so

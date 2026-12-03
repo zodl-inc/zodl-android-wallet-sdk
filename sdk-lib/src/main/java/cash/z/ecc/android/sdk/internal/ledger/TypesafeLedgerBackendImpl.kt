@@ -51,7 +51,9 @@ internal class TypesafeLedgerBackendImpl(
                     major = it.major,
                     minor = it.minor,
                     patch = it.patch,
-                    supportsPczt = it.supportsPczt
+                    supportsPczt = it.supportsPczt,
+                    supportsAccountExtension = it.supportsAccountExtension,
+                    supportsUserAddressExtension = it.supportsUserAddressExtension
                 )
             }
         }

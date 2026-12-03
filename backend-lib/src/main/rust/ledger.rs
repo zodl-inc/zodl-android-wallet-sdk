@@ -61,6 +61,9 @@ use handles::Registry;
 use session::{PreparedSession, SessionRequest};
 
 const JNI_APP_VERSION: &str = "cash/z/ecc/android/sdk/internal/model/ledger/JniLedgerAppVersion";
+/// `JniLedgerAppVersion(major: Int, minor: Int, patch: Int, supportsPczt: Boolean,
+/// supportsAccountExtension: Boolean, supportsUserAddressExtension: Boolean)`.
+const JNI_APP_VERSION_CTOR: &str = "(IIIZZZ)V";
 const JNI_UFVK_STEP: &str = "cash/z/ecc/android/sdk/internal/model/ledger/JniLedgerUfvkStep";
 const JNI_SIGN_STEP: &str = "cash/z/ecc/android/sdk/internal/model/ledger/JniLedgerSignStep";
 const JNI_POLICY: &str = "cash/z/ecc/android/sdk/internal/model/ledger/JniLedgerPolicy";
@@ -173,7 +176,9 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_LedgerRustBackend_fir
     unwrap_or(&mut env, res, ptr::null_mut())
 }
 
-/// Parses a `GET_FIRMWARE_VERSION` reply into the app version and whether it signs PCZTs.
+/// Parses a `GET_FIRMWARE_VERSION` reply into the app version, whether it signs PCZTs, and which
+/// output extensions it reads: the destination-account extension (from v3.10.0) and the user
+/// address extension (from v3.11.0).
 #[unsafe(no_mangle)]
 pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_LedgerRustBackend_parseFirmwareVersionNative<
     'local,
@@ -189,12 +194,14 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_LedgerRustBackend_par
         Ok(env
             .new_object(
                 JNI_APP_VERSION,
-                "(IIIZ)V",
+                JNI_APP_VERSION_CTOR,
                 &[
                     JValue::Int(major.into()),
                     JValue::Int(minor.into()),
                     JValue::Int(patch.into()),
                     JValue::Bool(u8::from(caps.pczt())),
+                    JValue::Bool(u8::from(caps.account_extension())),
+                    JValue::Bool(u8::from(caps.user_address_extension())),
                 ],
             )?
             .into_raw())

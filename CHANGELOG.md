@@ -20,6 +20,10 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   address for the network, or does not contain the receiver the output pays.
 
 ### Added
+- `LedgerAppVersion.supportsUserAddressExtension` (Zcash app 3.11.0 or later: the device can show the whole unified
+  address the user entered) and `LedgerAppVersion.supportsAccountExtension` (3.10.0 or later: the device can show an
+  output paying another account of the same device as that account). `LedgerDevice.appVersion()` and
+  `LedgerAccountPairing.appVersion` report them; a wallet can suggest updating the app when the first is false.
 - Coinbase Onramp ("Buy ZEC"), behind the opt-in `@ExperimentalCoinbaseOnrampApi` (package
   `cash.z.ecc.android.sdk.onramp`). `Synchronizer.createCoinbaseOnrampBuyRequest(account, usk, preset, previous)` takes
   an external transparent address of the account and signs the gateway's fixed session message with that address's key; it

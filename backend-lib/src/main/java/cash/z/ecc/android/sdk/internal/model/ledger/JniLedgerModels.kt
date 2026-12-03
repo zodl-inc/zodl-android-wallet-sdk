@@ -3,19 +3,25 @@ package cash.z.ecc.android.sdk.internal.model.ledger
 import androidx.annotation.Keep
 
 /**
- * Serves as cross layer (Kotlin, Rust) communication class. JVM signature `(IIIZ)V`.
+ * Serves as cross layer (Kotlin, Rust) communication class. JVM signature `(IIIZZZ)V`.
  *
  * @param major The Zcash app's major version.
  * @param minor The Zcash app's minor version.
  * @param patch The Zcash app's patch version.
  * @param supportsPczt Whether this app version has the PCZT signing instructions.
+ * @param supportsAccountExtension Whether this app version reads the destination-account output
+ *        extension.
+ * @param supportsUserAddressExtension Whether this app version reads the user address output
+ *        extension.
  */
 @Keep
 class JniLedgerAppVersion(
     val major: Int,
     val minor: Int,
     val patch: Int,
-    val supportsPczt: Boolean
+    val supportsPczt: Boolean,
+    val supportsAccountExtension: Boolean,
+    val supportsUserAddressExtension: Boolean
 )
 
 /**
