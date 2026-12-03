@@ -28,6 +28,7 @@ use pczt_ledger::{
     pairing::{InvalidDeviceIdentity, PairingError},
     plan::PlanError,
     session::{LedgerViolation, SessionError},
+    viewing::OtherAccountError,
 };
 use tracing::error;
 
@@ -153,6 +154,12 @@ impl LedgerError {
             "the Zcash app on the device is v{}.{}.{}, which predates PCZT signing",
             version.0, version.1, version.2
         ))
+    }
+
+    /// A sibling account the device does not accept as an output's destination. The engine's
+    /// message names the index only.
+    pub(crate) fn from_other_account(error: &OtherAccountError) -> Self {
+        LedgerError::invalid_input(format!("invalid sibling account: {error}"))
     }
 
     /// Maps a signing-session failure. `restartable` is the session's own

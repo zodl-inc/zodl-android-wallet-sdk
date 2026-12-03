@@ -25,6 +25,21 @@ class JniLedgerAppVersion(
 )
 
 /**
+ * Serves as cross layer (Kotlin, Rust) communication class: another account of the Ledger device
+ * a signing session is built for. Read from Rust by field name (`accountUuid` as `[B`,
+ * `zip32AccountIndex` as `J`); the two change in lockstep (`backend-lib/src/main/rust/ledger.rs`).
+ * Rust validates both values and fails the call on an invalid one.
+ *
+ * @param accountUuid The account's UUID in the wallet, as 16 bytes.
+ * @param zip32AccountIndex The account's ZIP 32 index on the device.
+ */
+@Keep
+class JniLedgerSiblingAccount(
+    val accountUuid: ByteArray,
+    val zip32AccountIndex: Long
+)
+
+/**
  * Serves as cross layer (Kotlin, Rust) communication class. JVM signature `(ILjava/lang/String;)V`.
  *
  * @param status One of the `STATUS_*` constants.

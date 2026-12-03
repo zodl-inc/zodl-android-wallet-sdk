@@ -1,9 +1,10 @@
 //! Building a Ledger signing session from the wallet's own account data.
 //!
 //! The session needs more than the PCZT: the account's viewing keys (which make the device's
-//! pre-flight checks exact), its seed fingerprint if it has one, and — for transparent spends and
-//! transparent change — the derivation of every transparent address involved. All of that lives
-//! in the wallet database, so it is read here rather than trusted from the caller.
+//! pre-flight checks exact), its seed fingerprint if it has one, the viewing keys of the device's
+//! other accounts an output may pay, and — for transparent spends and transparent change — the
+//! derivation of every transparent address involved. All of that lives in the wallet database, so
+//! it is read here rather than trusted from the caller.
 
 use std::convert::Infallible;
 
@@ -17,7 +18,7 @@ use pczt_ledger::{
     pairing::{self, DeviceIdentity},
     session::{LedgerSignSession, SessionParams},
     shape::{ChangeInfo, HARDENED, TRANSPARENT_INTERNAL_SCOPE, p2pkh_hash},
-    viewing::{AccountViewingKeys, TransparentAccountKey},
+    viewing::{AccountViewingKeys, OtherAccount, TransparentAccountKey},
 };
 use tracing::debug;
 use transparent::{
@@ -51,6 +52,16 @@ pub(crate) struct SessionRequest<'a> {
     pub(crate) device_identity: &'a str,
     pub(crate) zip32_account: zip32::AccountId,
     pub(crate) firmware_version_reply: &'a [u8],
+    /// The device's other accounts in this wallet, which an output may pay.
+    pub(crate) other_accounts: &'a [SiblingAccount],
+}
+
+/// Another account of the same Ledger device: its account in the wallet, and its ZIP 32 index on
+/// the device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SiblingAccount {
+    pub(crate) account: AccountUuid,
+    pub(crate) zip32_account: zip32::AccountId,
 }
 
 /// Builds a signing session for `request.pczt`, bound to the paired device, from the account's
@@ -62,7 +73,8 @@ pub(crate) struct SessionRequest<'a> {
 /// gives its proposals a single change output), and its UFVK must carry an Orchard key; the PCZT
 /// is redacted to `SignerView::Full`; transparent inputs the wallet created without a derivation
 /// get one from the wallet's address metadata; the transparent change output, if the wallet knows
-/// one, is described; and the engine builds the session, which runs the full pre-flight.
+/// one, is described; the sibling accounts are loaded (see [`other_accounts`]); and the engine
+/// builds the session, which runs the full pre-flight.
 pub(crate) fn new_sign_session<W>(
     wallet: &W,
     request: SessionRequest<'_>,
@@ -99,6 +111,7 @@ where
         .source()
         .key_derivation()
         .map(|derivation| derivation.seed_fingerprint().to_bytes());
+    let other_accounts = other_accounts(wallet, request.account, request.other_accounts)?;
 
     let pczt = Pczt::parse(request.pczt)
         .map_err(|_| LedgerError::invalid_input("the transaction bytes are not a PCZT"))?;
@@ -126,9 +139,10 @@ where
     // honours, so it is never sent more than any known app accepts.
     let params = SessionParams::new(request.network, device, request.zip32_account)
         .with_unknown_version_bounds(Some(DeviceBounds::MOST_RESTRICTIVE))
-        .with_viewing_keys(Some(AccountViewingKeys::from_orchard_fvk(
-            orchard_fvk.clone(),
-        )))
+        .with_viewing_keys(Some(
+            AccountViewingKeys::from_orchard_fvk(orchard_fvk.clone())
+                .with_other_accounts(other_accounts),
+        ))
         .with_transparent_account_key(
             transparent_key.map(|key| TransparentAccountKey::from_account_pubkey(key.clone())),
         )
@@ -150,6 +164,59 @@ where
         session,
         total_commands,
     })
+}
+
+/// The device's other accounts an output of the transaction may pay, by the Orchard viewing key
+/// the wallet holds for each.
+///
+/// An output that opens under one of them is shown on the device as that account rather than as
+/// an address. Each sibling is loaded the way the signing account is: it must be in the wallet,
+/// tagged as Ledger-imported, and its UFVK must carry an Orchard key. The signing account itself
+/// is skipped if it is listed.
+///
+/// # Errors
+///
+/// `InvalidInput`, before any device I/O, when a sibling is not in the wallet, is not a Ledger
+/// account, has no UFVK or no Orchard key in it, or has a ZIP 32 index above the highest the
+/// device accepts as an output's destination.
+pub(crate) fn other_accounts<W>(
+    wallet: &W,
+    signing_account: AccountUuid,
+    siblings: &[SiblingAccount],
+) -> Result<Vec<OtherAccount>, LedgerError>
+where
+    W: WalletRead<AccountId = AccountUuid>,
+{
+    siblings
+        .iter()
+        .filter(|sibling| sibling.account != signing_account)
+        .map(|sibling| {
+            let account = wallet
+                .get_account(sibling.account)
+                .map_err(|_| LedgerError::internal("the wallet database could not be read"))?
+                .ok_or_else(|| {
+                    LedgerError::invalid_input("a sibling account is not in this wallet")
+                })?;
+            if !is_ledger_key_source(account.source()) {
+                return Err(LedgerError::invalid_input(
+                    "a sibling account is not a Ledger account",
+                ));
+            }
+            let fvk = account
+                .ufvk()
+                .ok_or_else(|| {
+                    LedgerError::invalid_input("a sibling account has no unified full viewing key")
+                })?
+                .orchard()
+                .ok_or_else(|| {
+                    LedgerError::invalid_input(
+                        "a sibling account's viewing key has no Orchard component",
+                    )
+                })?;
+            OtherAccount::new(sibling.zip32_account, fvk.clone())
+                .map_err(|e| LedgerError::from_other_account(&e))
+        })
+        .collect()
 }
 
 /// How many commands a complete ceremony exchanges, not counting `0x6901` resends: the two probes

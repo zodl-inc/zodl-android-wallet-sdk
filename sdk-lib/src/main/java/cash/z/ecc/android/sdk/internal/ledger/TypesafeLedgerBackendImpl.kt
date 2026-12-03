@@ -4,10 +4,12 @@ import cash.z.ecc.android.sdk.exception.LedgerException
 import cash.z.ecc.android.sdk.internal.LedgerBackend
 import cash.z.ecc.android.sdk.internal.jni.LedgerRustBackend
 import cash.z.ecc.android.sdk.internal.model.ledger.JniLedgerException
+import cash.z.ecc.android.sdk.internal.model.ledger.JniLedgerSiblingAccount
 import cash.z.ecc.android.sdk.internal.model.ledger.JniLedgerSignStep
 import cash.z.ecc.android.sdk.internal.model.ledger.JniLedgerUfvkStep
 import cash.z.ecc.android.sdk.ledger.LedgerAppVersion
 import cash.z.ecc.android.sdk.ledger.LedgerDeviceIdentity
+import cash.z.ecc.android.sdk.ledger.LedgerSiblingAccount
 import cash.z.ecc.android.sdk.model.AccountUuid
 import cash.z.ecc.android.sdk.model.Pczt
 import cash.z.ecc.android.sdk.model.UnifiedFullViewingKey
@@ -127,7 +129,8 @@ internal class TypesafeLedgerBackendImpl(
         pczt: Pczt,
         deviceIdentity: LedgerDeviceIdentity,
         zip32AccountIndex: Zip32AccountIndex,
-        firmwareVersionReply: ByteArray
+        firmwareVersionReply: ByteArray,
+        siblingAccounts: List<LedgerSiblingAccount>
     ): LedgerSignSession {
         val handle =
             ledgerSuspendCall {
@@ -139,7 +142,15 @@ internal class TypesafeLedgerBackendImpl(
                         pczt = pczt.toByteArray(),
                         deviceIdentity = deviceIdentity.encoding,
                         zip32AccountIndex = zip32AccountIndex.index,
-                        firmwareVersionReply = firmwareVersionReply
+                        firmwareVersionReply = firmwareVersionReply,
+                        siblingAccounts =
+                            siblingAccounts
+                                .map {
+                                    JniLedgerSiblingAccount(
+                                        accountUuid = it.accountUuid.value,
+                                        zip32AccountIndex = it.zip32AccountIndex.index
+                                    )
+                                }.toTypedArray()
                     )
                 }
             }

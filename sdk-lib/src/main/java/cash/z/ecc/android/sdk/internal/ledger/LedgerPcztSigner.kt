@@ -5,6 +5,7 @@ import cash.z.ecc.android.sdk.internal.Twig
 import cash.z.ecc.android.sdk.ledger.LedgerAccountBinding
 import cash.z.ecc.android.sdk.ledger.LedgerApduTransport
 import cash.z.ecc.android.sdk.ledger.LedgerExchangeNotStartedException
+import cash.z.ecc.android.sdk.ledger.LedgerSiblingAccount
 import cash.z.ecc.android.sdk.ledger.LedgerSigningProgress
 import cash.z.ecc.android.sdk.model.AccountUuid
 import cash.z.ecc.android.sdk.model.Pczt
@@ -47,10 +48,20 @@ internal class LedgerPcztSigner(
         accountUuid: AccountUuid,
         binding: LedgerAccountBinding,
         transport: LedgerApduTransport,
-        onProgress: ((LedgerSigningProgress) -> Unit)?
+        onProgress: ((LedgerSigningProgress) -> Unit)?,
+        siblingAccounts: List<LedgerSiblingAccount> = emptyList()
     ): Pczt =
         LedgerCeremony.run(transport) {
-            signHoldingTransport(dataDbFile, network, pczt, accountUuid, binding, transport, onProgress)
+            signHoldingTransport(
+                dataDbFile,
+                network,
+                pczt,
+                accountUuid,
+                binding,
+                siblingAccounts,
+                transport,
+                onProgress
+            )
         }
 
     /** The ceremony itself, run while [sign] holds [transport] for it. */
@@ -61,6 +72,7 @@ internal class LedgerPcztSigner(
         pczt: Pczt,
         accountUuid: AccountUuid,
         binding: LedgerAccountBinding,
+        siblingAccounts: List<LedgerSiblingAccount>,
         transport: LedgerApduTransport,
         onProgress: ((LedgerSigningProgress) -> Unit)?
     ): Pczt {
@@ -83,7 +95,8 @@ internal class LedgerPcztSigner(
                         pczt = pczt,
                         deviceIdentity = binding.deviceIdentity,
                         zip32AccountIndex = binding.zip32AccountIndex,
-                        firmwareVersionReply = firmwareVersionReply
+                        firmwareVersionReply = firmwareVersionReply,
+                        siblingAccounts = siblingAccounts
                     )
                 } finally {
                     firmwareVersionReply.fill(0)

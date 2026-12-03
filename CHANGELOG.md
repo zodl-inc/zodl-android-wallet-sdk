@@ -25,8 +25,18 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `LedgerException.AppTooOld` is also thrown when the connected app cannot review one of the transaction's outputs and
   updating the app is all that stands in the way (for example, an output paying another account of the same device on
   an app older than 3.10.0).
+- `Synchronizer.signPcztWithLedger(pczt, accountUuid, binding, transport, siblingAccounts, onProgress)` takes the new
+  `siblingAccounts: List<LedgerSiblingAccount> = emptyList()` before `onProgress`. Calls with named arguments or a
+  trailing `onProgress` lambda compile unchanged; a call passing `onProgress` as the fifth positional argument must
+  name it. Any `Synchronizer` implementation or test fake must add the parameter to its override.
 
 ### Added
+- `LedgerSiblingAccount(accountUuid, zip32AccountIndex)` (package `cash.z.ecc.android.sdk.ledger`): another account of
+  the same Ledger device in the wallet, passed as `siblingAccounts` to `Synchronizer.signPcztWithLedger`. On Zcash app
+  3.10.0 or later, an output paying one of them is shown on the device as that account rather than as an address. The
+  SDK reads each account's viewing key from the wallet; an account that is not in the wallet, is not tagged
+  `Account.LEDGER_KEY_SOURCE`, has no Orchard key, or has an index above 100 fails the call with
+  `LedgerException.InvalidInput` before any device I/O. The signing account is ignored if listed.
 - `LedgerAppVersion.supportsUserAddressExtension` (Zcash app 3.11.0 or later: the device can show the whole unified
   address the user entered) and `LedgerAppVersion.supportsAccountExtension` (3.10.0 or later: the device can show an
   output paying another account of the same device as that account). `LedgerDevice.appVersion()` and

@@ -3,6 +3,7 @@ package cash.z.ecc.android.sdk.internal.ledger
 import cash.z.ecc.android.sdk.exception.LedgerException
 import cash.z.ecc.android.sdk.ledger.LedgerAppVersion
 import cash.z.ecc.android.sdk.ledger.LedgerDeviceIdentity
+import cash.z.ecc.android.sdk.ledger.LedgerSiblingAccount
 import cash.z.ecc.android.sdk.model.AccountUuid
 import cash.z.ecc.android.sdk.model.Pczt
 import cash.z.ecc.android.sdk.model.UnifiedFullViewingKey
@@ -83,6 +84,12 @@ internal interface TypesafeLedgerBackend {
 
     fun newBleDeframer(): LedgerBleDeframer
 
+    /**
+     * @param siblingAccounts The device's other accounts in the wallet, which an output may pay.
+     * @throws LedgerException.InvalidInput if a sibling is not a Ledger account of the wallet with
+     *         an Orchard key, or has an index the device does not accept as an output's
+     *         destination.
+     */
     @Suppress("LongParameterList")
     suspend fun newSignSession(
         dataDbFile: File,
@@ -91,7 +98,8 @@ internal interface TypesafeLedgerBackend {
         pczt: Pczt,
         deviceIdentity: LedgerDeviceIdentity,
         zip32AccountIndex: Zip32AccountIndex,
-        firmwareVersionReply: ByteArray
+        firmwareVersionReply: ByteArray,
+        siblingAccounts: List<LedgerSiblingAccount>
     ): LedgerSignSession
 }
 
