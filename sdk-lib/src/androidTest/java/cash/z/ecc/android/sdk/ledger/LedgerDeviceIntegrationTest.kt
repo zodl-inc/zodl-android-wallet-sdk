@@ -245,7 +245,16 @@ class LedgerDeviceIntegrationTest {
                     pczt = Pczt(byteArrayOf(1, 2, 3)),
                     deviceIdentity = LedgerDeviceIdentity("tpk0-invalid"),
                     zip32AccountIndex = account,
-                    firmwareVersionReply = byteArrayOf(0x38, 0x30, 3, 9, 3, 2, 3, 22, 0x90.toByte(), 0x00)
+                    firmwareVersionReply = byteArrayOf(0x38, 0x30, 3, 9, 3, 2, 3, 22, 0x90.toByte(), 0x00),
+                    // Read across JNI before the identity is checked, so this also exercises the
+                    // sibling account's field reads.
+                    siblingAccounts =
+                        listOf(
+                            LedgerSiblingAccount(
+                                accountUuid = AccountUuid.new(ByteArray(16) { 1 }),
+                                zip32AccountIndex = Zip32AccountIndex.new(1)
+                            )
+                        )
                 )
             }
         }
