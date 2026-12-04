@@ -7,6 +7,7 @@ import cash.z.ecc.android.sdk.internal.model.JniOhttpProfile
 import cash.z.ecc.android.sdk.internal.model.JniOhttpSealed
 import cash.z.ecc.android.sdk.internal.model.JniOhttpStreamEvents
 import cash.z.ecc.android.sdk.internal.model.JniRelayChoice
+import co.electriccoin.lightwallet.client.ExperimentalPostQuantumOhttp
 import co.electriccoin.lightwallet.client.KeyConfigVerificationFailedException
 import co.electriccoin.lightwallet.client.OhttpCodec
 import co.electriccoin.lightwallet.client.OhttpCodecRequest
@@ -25,6 +26,7 @@ import co.electriccoin.lightwallet.client.OhttpResponseHead
 import co.electriccoin.lightwallet.client.OhttpResponseOpener
 import co.electriccoin.lightwallet.client.OhttpResponseTooLargeException
 import co.electriccoin.lightwallet.client.OhttpSealedRequest
+import co.electriccoin.lightwallet.client.OhttpSenderPoolStats
 import co.electriccoin.lightwallet.client.OhttpVerifiedKey
 import java.util.concurrent.atomic.AtomicLong
 
@@ -230,13 +232,20 @@ class RustOhttpTool private constructor() : OhttpCodec {
     override fun signedConfigUrl(relayUrl: String): String =
         translating { Companion.signedConfigUrl(PROFILE_ANDROID, relayUrl) }
 
+    override fun keyConfigUrl(
+        gatewayHost: String,
+        relayUrl: String,
+    ): String = translating { nativeKeyConfigUrl(PROFILE_ANDROID, gatewayHost, relayUrl) }
+
+    override fun keyFetchAccept(gatewayHost: String): String? = nativeKeyFetchAccept(gatewayHost)
+
     override fun verifyKeyConfig(
         gatewayHost: String,
         envelopeJson: ByteArray,
         nowSeconds: Long,
     ): OhttpVerifiedKey =
         translating { Companion.verifyKeyConfig(PROFILE_ANDROID, gatewayHost, envelopeJson, nowSeconds) }
-            .let { OhttpVerifiedKey(key = it.key, notAfter = it.notAfter, network = it.network) }
+            .let { OhttpVerifiedKey(key = it.key, notAfter = it.notAfter, network = it.network, suite = it.suite) }
 
     override fun keyConfigDnsName(gatewayHost: String): String =
         translating { nativeKeyConfigDnsName(gatewayHost) }
@@ -250,9 +259,27 @@ class RustOhttpTool private constructor() : OhttpCodec {
     override fun dohResolvers(): Array<String> =
         nativeDohResolvers()
 
+    override fun dohV2ManifestUrl(
+        resolver: String,
+        gatewayHost: String,
+    ): String? = nativeDohV2ManifestUrl(resolver, gatewayHost)
+
+    override fun dohV2PartUrls(
+        resolver: String,
+        gatewayHost: String,
+        manifestBody: ByteArray,
+    ): List<String> = translating { nativeDohV2PartUrls(resolver, gatewayHost, manifestBody) }.toList()
+
+    override fun dohV2Assemble(
+        gatewayHost: String,
+        manifestBody: ByteArray,
+        partBodies: List<ByteArray>,
+    ): ByteArray = translating { nativeDohV2Assemble(gatewayHost, manifestBody, partBodies.toTypedArray()) }
+
     override fun encapsulate(
         key: ByteArray,
         request: OhttpCodecRequest,
+        pinnedSuite: Int,
     ): OhttpSealedRequest =
         translating(sealing = true) {
             Companion.encapsulate(
@@ -264,8 +291,9 @@ class RustOhttpTool private constructor() : OhttpCodec {
                 request.path.toByteArray(Charsets.US_ASCII),
                 OhttpFields.pack(request.headers),
                 request.body,
+                pinnedSuite,
             )
-        }.let { OhttpSealedRequest(body = it.body, opener = ResponseOpenerImpl(it.opener)) }
+        }.let { OhttpSealedRequest(body = it.body, opener = ResponseOpenerImpl(it.opener), suite = it.suite) }
 
     private fun complete(
         opener: Long,
@@ -451,6 +479,7 @@ class RustOhttpTool private constructor() : OhttpCodec {
             path: ByteArray,
             headers: ByteArray,
             body: ByteArray,
+            pinnedSuite: Int,
         ): JniOhttpSealed
 
         @JvmStatic
@@ -513,6 +542,118 @@ class RustOhttpTool private constructor() : OhttpCodec {
             testnetSigningPublicKey: String?,
             testnetRelayWeightsPublicKey: String?,
         )
+
+        /**
+         * Installs the networks' post-quantum settings: for each network null (the defaults: the version 1
+         * envelope, no floor) or `[signingPublicKeyV2Ed25519, signingPublicKeyPq, signingPublicKeyV2Ed25519Next,
+         * signingPublicKeyPqNext, pqFloor, relayWeightsPublicKeyPq]` (empty: not set) with its
+         * `minSigningGeneration`. A network with version 2 keys requires the version 2 envelope, its
+         * anti-rollback state in the app-private directory [stateDirectory]; with [stateDirectory] null version 2
+         * is off. A network whose version 2 setting changes forgets its gateway key. The library must be loaded.
+         *
+         * @throws IllegalArgumentException when a value breaks its rule (the message names the field and the
+         *   rule, never a value); nothing changes then
+         */
+        fun configureEnvelopeV2Native(
+            stateDirectory: String?,
+            mainnet: List<String>?,
+            mainnetMinSigningGeneration: Long,
+            testnet: List<String>?,
+            testnetMinSigningGeneration: Long,
+        ) = nativeConfigureEnvelopeV2(
+            stateDirectory,
+            mainnet?.toTypedArray(),
+            mainnetMinSigningGeneration,
+            testnet?.toTypedArray(),
+            testnetMinSigningGeneration,
+        )
+
+        /**
+         * The counters of the pool of prepared sender contexts of the hybrid suite: hits, misses, prepared,
+         * expired, discarded, failed preparations, and how many are ready now. Counts only. The library must
+         * be loaded.
+         */
+        @ExperimentalPostQuantumOhttp
+        fun poolStatsNative(): OhttpSenderPoolStats =
+            nativePoolStats().let {
+                OhttpSenderPoolStats(
+                    hits = it[0],
+                    misses = it[1],
+                    prepared = it[2],
+                    expired = it[3],
+                    discarded = it[4],
+                    prepareFailures = it[5],
+                    ready = it[6],
+                )
+            }
+
+        /**
+         * Lets the sender-context pool fill and fills it in the background (nothing is prepared without a hybrid
+         * key); from then on it refills only after a context was used. Returns at once.
+         */
+        fun poolWarmNative() = nativePoolWarm()
+
+        /** Drops every prepared sender context and stops refilling until the next [poolWarmNative]. */
+        fun poolClearNative() = nativePoolClear()
+
+        /**
+         * Times [iterations] sealings of each kind, in nanoseconds: classic inline p50/p95, hybrid inline
+         * p50/p95, hybrid with a prepared context p50/p95, preparation p50/p95. Blocks; never on the main
+         * thread or the request path. Uses keys and contexts of its own. Only in debug builds and builds with the
+         * native test fixtures (the device benchmark runs); a release library has no such entry point.
+         */
+        internal fun sealBenchmarkNative(iterations: Int): LongArray = nativeSealBenchmark(iterations)
+
+        @JvmStatic
+        private external fun nativeDohV2ManifestUrl(
+            resolver: String,
+            gatewayHost: String,
+        ): String?
+
+        @JvmStatic
+        private external fun nativeDohV2PartUrls(
+            resolver: String,
+            gatewayHost: String,
+            manifestBody: ByteArray,
+        ): Array<String>
+
+        @JvmStatic
+        private external fun nativeDohV2Assemble(
+            gatewayHost: String,
+            manifestBody: ByteArray,
+            partBodies: Array<ByteArray>,
+        ): ByteArray
+
+        @JvmStatic
+        private external fun nativeKeyConfigUrl(
+            profile: Int,
+            gatewayHost: String,
+            relayUrl: String,
+        ): String
+
+        @JvmStatic
+        private external fun nativeKeyFetchAccept(gatewayHost: String): String?
+
+        @JvmStatic
+        private external fun nativeConfigureEnvelopeV2(
+            stateDirectory: String?,
+            mainnet: Array<String>?,
+            mainnetMinSigningGeneration: Long,
+            testnet: Array<String>?,
+            testnetMinSigningGeneration: Long,
+        )
+
+        @JvmStatic
+        private external fun nativePoolStats(): LongArray
+
+        @JvmStatic
+        private external fun nativePoolWarm()
+
+        @JvmStatic
+        private external fun nativePoolClear()
+
+        @JvmStatic
+        private external fun nativeSealBenchmark(iterations: Int): LongArray
 
         /** The relay weights block id of the network, empty for the app's own shares; never null. */
         @JvmStatic

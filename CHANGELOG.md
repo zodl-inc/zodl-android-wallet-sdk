@@ -7,20 +7,31 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [8.3.0] - 2026-12-08
-
-### Changed
-- `OhttpHttpClient` now also strips an `x-api-key` header from requests to `near.zodl.com` and `cmc.zodl.com`, as it
-  does for `swapkit.zodl.com`: the gateway injects those hosts' credentials itself.
-- `OhttpHttpClient` matches the mapped third-party hosts (`api.swapkit.dev`, `1click.chaindefuser.com`,
-  `pro-api.coinmarketcap.com`, `api.flexa.co`, `voting.valargroup.dev` and their aliases) case-insensitively, so a
-  URL such as `https://API.swapkit.dev/...` is routed to its alias too.
-
 ### Added
-- `OhttpHttpClient` routes `api.swapkit.dev` through the gateway alias `swapkit.zodl.com` (also accepted directly).
-  The gateway adds SwapKit's credentials, so `x-api-key` and `Authorization` headers to the alias are stripped. The
-  alias is mainnet only: a testnet client's `canHandle` returns false for it, and `execute` refuses it with
-  `OhttpUnsupportedHostException` before anything is sent. Its traffic counts under the `SWAPS` health scope.
+- Post-quantum OHTTP (experimental; `zodl-ohttp-client` from a pinned commit until its release). A key configuration
+  that offers the hybrid suite MLKEM1024-P384 is sealed under it; one without it is read and sealed exactly as
+  before (the same 33-byte key, the same bytes on the wire). `OhttpVerifiedKey.key` is longer for a hybrid key and
+  `OhttpVerifiedKey.suite`, `OhttpSealedRequest.suite` name the suite; `OhttpCodec.encapsulate` takes the suite of
+  the call's first attempt (`pinnedSuite`, default unpinned), so that the retry after a freshness refusal is never
+  sealed under another suite. Hybrid requests take a context from a per-process pool of up to 16 sender contexts
+  prepared ahead on low-priority background threads (dropped on a key change, after 15 minutes, never persisted;
+  inline sealing when the pool is empty): `Ohttp.warmSenderPool()`, `Ohttp.clearSenderPool()` and
+  `Ohttp.senderPoolStats()` (counts only). Optional post-quantum values of `OhttpNetworkConfiguration`:
+  `signingPublicKeyV2Ed25519`, `signingPublicKeyPq` (and the successor pair `signingPublicKeyV2Ed25519Next`,
+  `signingPublicKeyPqNext`), `minSigningGeneration`, `pqFloor` (`none` or `pq1`) and `relayWeightsPublicKeyPq`
+  (checked, not used yet). The version 2 key-configuration envelope (Ed25519 and SLH-DSA-SHA2-256s, with an
+  anti-rollback state) is off by default: `OhttpConfiguration.envelopeV2StateDirectory` (an app-private directory)
+  and a network's version 2 keys turn it on for that network, which then fetches and accepts only the version 2
+  envelope (never the version 1 one, from the relay or DNS) and seals only under the hybrid suite.
+  Sender-context pool policy: up to 16 contexts per network, filled after Ohttp.warmSenderPool() (the app's
+  foreground; a sync start calls it) and refilled only after a context was used, at most 2 fill
+  threads on devices of up to 4 cores (else 4), contexts dropped after 15 minutes or at once on a key
+  change; Ohttp.clearSenderPool() (the app's background) empties it and stops refilling. The version 2
+  envelope is also read from DNS (its manifest and parts, through the same verifier, budget and
+  anti-rollback state); the version 1 DNS record is never read for such a network. The key
+  configuration read cap is 96 KiB (the version 2 envelope's limit). Ohttp.configure refuses `pqFloor`
+  `pq1` on a network without the version 2 envelope on. The new API is `@ExperimentalPostQuantumOhttp` (opt-in); the
+  sealing benchmark entry point exists in debug builds only.
 - Coinbase Onramp ("Buy ZEC"), behind the opt-in `@ExperimentalCoinbaseOnrampApi` (package
   `cash.z.ecc.android.sdk.onramp`). `Synchronizer.createCoinbaseOnrampBuyRequest(account, usk, preset, previous)` takes
   an external transparent address of the account and signs the gateway's fixed session message with that address's key; it

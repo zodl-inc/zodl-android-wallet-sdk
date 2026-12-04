@@ -1,5 +1,7 @@
 package co.electriccoin.lightwallet.client.model
 
+import co.electriccoin.lightwallet.client.ExperimentalPostQuantumOhttp
+import co.electriccoin.lightwallet.client.InternalOhttpApi
 import java.util.Locale
 
 /**
@@ -34,13 +36,42 @@ import java.util.Locale
  *   in the signed key configuration) is signed with, in the same form as [signingPublicKey] and not
  *   equal to it nor to a key of the other network. Empty (the default): no key, no block is read and
  *   every relay gets an equal share, exactly as without the parameter.
+ *
+ * The post-quantum values are optional and experimental ([ExperimentalPostQuantumOhttp]); empty (the
+ * defaults) means exactly the behaviour without them. The version 2 key-configuration envelope is used only when
+ * [OhttpConfiguration.envelopeV2StateDirectory] is set and [signingPublicKeyV2Ed25519] is.
+ *
+ * @param signingPublicKeyV2Ed25519 the Ed25519 half of the key pair the gateway's version 2 envelope is
+ *   signed with, `ed25519:<generation>:<64 hex>`.
+ * @param signingPublicKeyPq its SLH-DSA-SHA2-256s half, `slh-dsa-sha2-256s:<generation>:<128 hex>`, of the
+ *   same generation; set exactly when [signingPublicKeyV2Ed25519] is.
+ * @param signingPublicKeyV2Ed25519Next the successor pair's Ed25519 half (another generation), or empty.
+ * @param signingPublicKeyPqNext the successor pair's SLH-DSA-SHA2-256s half, or empty.
+ * @param minSigningGeneration the lowest signing generation of the version 2 envelope this release
+ *   accepts (default 0).
+ * @param pqFloor the release's post-quantum floor: `none` (the default, also empty) or `pq1` (only the
+ *   hybrid suite: a key configuration without it leaves OHTTP unavailable for the network, never classic).
+ *   `pq1` is refused by `Ohttp.configure` unless the network has the version 2 envelope on (its key pair
+ *   and [OhttpConfiguration.envelopeV2StateDirectory]).
+ * @param relayWeightsPublicKeyPq the ML-DSA-87 key of the gateway's version 2 relay weights block,
+ *   `ml-dsa-87:<generation>:<5184 hex>`, or empty. Checked and kept; not used yet.
  */
+@Suppress("LongParameterList")
+@OptIn(ExperimentalPostQuantumOhttp::class)
 class OhttpNetworkConfiguration(
     gatewayHost: String,
     relayUrl: String,
     keysDnsName: String,
     signingPublicKey: String,
     relayWeightsPublicKey: String = "",
+    signingPublicKeyV2Ed25519: String = "",
+    signingPublicKeyPq: String = "",
+    signingPublicKeyV2Ed25519Next: String = "",
+    signingPublicKeyPqNext: String = "",
+    @property:ExperimentalPostQuantumOhttp
+    val minSigningGeneration: Long = 0,
+    pqFloor: String = "",
+    relayWeightsPublicKeyPq: String = "",
 ) {
     val gatewayHost: String = gatewayHost.trim().lowercase(Locale.ROOT)
     val relayUrl: String = relayUrl.trim()
@@ -48,20 +79,72 @@ class OhttpNetworkConfiguration(
     val signingPublicKey: String = signingPublicKey.trim().lowercase(Locale.ROOT)
     val relayWeightsPublicKey: String = relayWeightsPublicKey.trim().lowercase(Locale.ROOT)
 
+    @ExperimentalPostQuantumOhttp
+    val signingPublicKeyV2Ed25519: String = signingPublicKeyV2Ed25519.trim().lowercase(Locale.ROOT)
+
+    @ExperimentalPostQuantumOhttp
+    val signingPublicKeyPq: String = signingPublicKeyPq.trim().lowercase(Locale.ROOT)
+
+    @ExperimentalPostQuantumOhttp
+    val signingPublicKeyV2Ed25519Next: String = signingPublicKeyV2Ed25519Next.trim().lowercase(Locale.ROOT)
+
+    @ExperimentalPostQuantumOhttp
+    val signingPublicKeyPqNext: String = signingPublicKeyPqNext.trim().lowercase(Locale.ROOT)
+
+    @ExperimentalPostQuantumOhttp
+    val pqFloor: String = pqFloor.trim().lowercase(Locale.ROOT)
+
+    @ExperimentalPostQuantumOhttp
+    val relayWeightsPublicKeyPq: String = relayWeightsPublicKeyPq.trim().lowercase(Locale.ROOT)
+
+    /** The post-quantum values in the order the native library takes them, with [minSigningGeneration] apart. */
+    @InternalOhttpApi
+    val postQuantumValues: List<String>
+        get() = pqValues
+
+    private val pqValues: List<String>
+        get() =
+            listOf(
+                signingPublicKeyV2Ed25519,
+                signingPublicKeyPq,
+                signingPublicKeyV2Ed25519Next,
+                signingPublicKeyPqNext,
+                pqFloor,
+                relayWeightsPublicKeyPq,
+            )
+
     override fun equals(other: Any?): Boolean =
         other is OhttpNetworkConfiguration &&
             gatewayHost == other.gatewayHost &&
             relayUrl == other.relayUrl &&
             keysDnsName == other.keysDnsName &&
             signingPublicKey == other.signingPublicKey &&
-            relayWeightsPublicKey == other.relayWeightsPublicKey
+            relayWeightsPublicKey == other.relayWeightsPublicKey &&
+            pqValues == other.pqValues &&
+            minSigningGeneration == other.minSigningGeneration
 
     override fun hashCode(): Int =
-        listOf(gatewayHost, relayUrl, keysDnsName, signingPublicKey, relayWeightsPublicKey).hashCode()
+        listOf(
+            gatewayHost,
+            relayUrl,
+            keysDnsName,
+            signingPublicKey,
+            relayWeightsPublicKey,
+            pqValues,
+            minSigningGeneration,
+        ).hashCode()
 
     override fun toString(): String =
         "OhttpNetworkConfiguration(gatewayHost=${shown(gatewayHost)}, relayUrl=${shown(relayUrl)}, " +
-            "keysDnsName=${shown(keysDnsName)}, signingPublicKey=${shown(signingPublicKey)}$shownRelayWeightsKey)"
+            "keysDnsName=${shown(keysDnsName)}, signingPublicKey=${shown(signingPublicKey)}$shownRelayWeightsKey" +
+            "$shownEnvelopeV2Keys)"
+
+    /** The post-quantum values are named only when set, so that a configuration without them is shown as before. */
+    private val shownEnvelopeV2Keys: String
+        get() {
+            val set = pqValues.count { it.isNotEmpty() } + if (minSigningGeneration != 0L) 1 else 0
+            return if (set == 0) "" else ", postQuantumValues=<$set set>"
+        }
 
     /** The relay weights key is named only when set, so that a configuration without one is shown as before. */
     private val shownRelayWeightsKey: String
@@ -77,18 +160,33 @@ class OhttpNetworkConfiguration(
  * value (host names and URLs compared ignoring ASCII case).
  *
  * [toString] says which networks and values are set, never a value.
+ *
+ * @property envelopeV2StateDirectory an app-private directory (kept across restarts and updates, never
+ *   backed up to another device; for example a directory under `Context.noBackupFilesDir`) for the
+ *   anti-rollback state of the version 2 key-configuration envelope, created if missing. Set, the
+ *   networks that carry [OhttpNetworkConfiguration.signingPublicKeyV2Ed25519] fetch and accept only the
+ *   version 2 envelope and seal only under the post-quantum hybrid suite. Null (the default): version
+ *   2 is off and every network uses the version 1 envelope, as before. Experimental.
  */
+@OptIn(ExperimentalPostQuantumOhttp::class)
 class OhttpConfiguration(
     val mainnet: OhttpNetworkConfiguration?,
     val testnet: OhttpNetworkConfiguration?,
+    @property:ExperimentalPostQuantumOhttp
+    val envelopeV2StateDirectory: String? = null,
 ) {
     /** The configuration of testnet ([isTestnet] true) or mainnet, null when OHTTP is off for it. */
     fun forNetwork(isTestnet: Boolean): OhttpNetworkConfiguration? = if (isTestnet) testnet else mainnet
 
     override fun equals(other: Any?): Boolean =
-        other is OhttpConfiguration && mainnet == other.mainnet && testnet == other.testnet
+        other is OhttpConfiguration &&
+            mainnet == other.mainnet &&
+            testnet == other.testnet &&
+            envelopeV2StateDirectory == other.envelopeV2StateDirectory
 
-    override fun hashCode(): Int = 31 * mainnet.hashCode() + testnet.hashCode()
+    override fun hashCode(): Int = listOf(mainnet, testnet, envelopeV2StateDirectory).hashCode()
 
-    override fun toString(): String = "OhttpConfiguration(mainnet=$mainnet, testnet=$testnet)"
+    override fun toString(): String =
+        "OhttpConfiguration(mainnet=$mainnet, testnet=$testnet" +
+            (if (envelopeV2StateDirectory == null) "" else ", envelopeV2StateDirectory=<set>") + ")"
 }

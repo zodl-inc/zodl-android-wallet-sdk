@@ -557,6 +557,7 @@ class OhttpTransportTest {
                 override fun encapsulate(
                     key: ByteArray,
                     request: OhttpCodecRequest,
+                    pinnedSuite: Int,
                 ): OhttpSealedRequest = throw tooLarge
             }
         val transport =

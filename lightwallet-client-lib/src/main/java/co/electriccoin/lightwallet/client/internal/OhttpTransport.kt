@@ -121,7 +121,36 @@ internal class OhttpTransport(
     private val keySources: List<Pair<String, String>> by lazy {
         relays.map { relay ->
             requireHttps(relay)
-            relay to codec.signedConfigUrl(relay).also(::requireHttps)
+            relay to codec.keyConfigUrl(gatewayHost, relay).also(::requireHttps)
+        }
+    }
+
+    /**
+     * The key configuration fetch's headers: the preset's list as it is, with the `Accept` value the codec
+     * names for this gateway (the version 2 envelope's media type) in place of the preset's.
+     */
+    private val keyFetchHeaders: List<Pair<String, String>> by lazy {
+        val accept = codec.keyFetchAccept(gatewayHost)
+        if (accept == null) {
+            profile.keyFetchHeaders
+        } else {
+            profile.keyFetchHeaders.map { (name, value) ->
+                if (name.equals("Accept", ignoreCase = true)) name to accept else name to value
+            }
+        }
+    }
+
+    /**
+     * The suite of one call's sealings: the first sealing sets it and every later attempt of the same call
+     * (a move to another relay, the retry after a freshness refusal) is sealed under it or not at all.
+     */
+    private class CallSuitePin {
+        var suite: Int = OhttpSealedRequest.SUITE_UNPINNED
+            private set
+
+        /** Records the suite of a sealing ([OhttpSealedRequest.SUITE_UNPINNED]: the codec named none). */
+        fun sealed(sealed: OhttpSealedRequest) {
+            if (sealed.suite != OhttpSealedRequest.SUITE_UNPINNED) suite = sealed.suite
         }
     }
 
@@ -265,7 +294,7 @@ internal class OhttpTransport(
         timeoutMs: Int,
     ): OhttpVerifiedKey {
         // The preset's list as it is: the same headers every client of the native core sends.
-        val headers = profile.keyFetchHeaders + traceHeaders(profile.traceOnKeyFetch)
+        val headers = keyFetchHeaders + traceHeaders(profile.traceOnKeyFetch)
         val json = sender.get(signedConfigUrl, headers, timeoutMs)
         val verified = codec.verifyKeyConfig(gatewayHost, json, currentSeconds())
         logger("OHTTP key config fetched and verified from relay")
@@ -306,9 +335,33 @@ internal class OhttpTransport(
             profile.keyFetchHeaders.map { (name, value) ->
                 if (name.equals("Accept", ignoreCase = true)) name to DOH_MEDIA_TYPE else name to value
             }
-        val dohBody = sender.get(dohUrl, headers, timeoutMs)
-        val envelope = codec.envelopeFromDohJson(dohBody, gatewayHost)
+        val manifestUrl = codec.dohV2ManifestUrl(resolver, gatewayHost)
+        val envelope =
+            if (manifestUrl == null) {
+                codec.envelopeFromDohJson(sender.get(dohUrl, headers, timeoutMs), gatewayHost)
+            } else {
+                fetchV2FromDns(resolver, manifestUrl, headers, CallDeadline(timeoutMs))
+            }
         return codec.verifyKeyConfig(gatewayHost, envelope, currentSeconds())
+    }
+
+    /**
+     * The version 2 envelope of a network that requires it, from DNS through [resolver]: its manifest, then the
+     * parts the manifest names, each under what is left of [deadline], assembled by the codec (integrity only; the
+     * envelope is then verified like one from the relay). The version 1 record is never read for such a network.
+     */
+    private suspend fun fetchV2FromDns(
+        resolver: String,
+        manifestUrl: String,
+        headers: List<Pair<String, String>>,
+        deadline: CallDeadline,
+    ): ByteArray {
+        val manifest = sender.get(manifestUrl, headers, deadline.remainingMs())
+        val parts =
+            codec.dohV2PartUrls(resolver, gatewayHost, manifest).map { url ->
+                sender.get(url, headers, deadline.remainingMs())
+            }
+        return codec.dohV2Assemble(gatewayHost, manifest, parts)
     }
 
     /**
@@ -328,13 +381,14 @@ internal class OhttpTransport(
         val ticket = health.beginInContext(healthRoute, OhttpHealthTraffic.scope(request.authority))
         return try {
             val deadline = CallDeadline(timeoutMs)
-            val first = roundTripOnce(request, deadline)
+            val pin = CallSuitePin()
+            val first = roundTripOnce(request, deadline, pin)
             val response =
                 if (!first.isFreshnessRefusal()) {
                     first
                 } else {
                     logger("OHTTP gateway refused the request as stale; sending it again")
-                    roundTripOnce(request, deadline)
+                    roundTripOnce(request, deadline, pin)
                 }
             ticket.recordDelivered(response.status, response.field("grpc-status"))
             response
@@ -363,9 +417,10 @@ internal class OhttpTransport(
         val observed = HealthObservingSink(sink, ticket)
         try {
             val deadline = CallDeadline(timeoutMs)
-            if (!streamOnce(request, deadline, observed, retryStale = true)) {
+            val pin = CallSuitePin()
+            if (!streamOnce(request, deadline, observed, pin, retryStale = true)) {
                 logger("OHTTP gateway refused the request as stale; sending it again")
-                streamOnce(request, deadline, observed, retryStale = false)
+                streamOnce(request, deadline, observed, pin, retryStale = false)
             }
             observed.recordEnd()
         } catch (
@@ -381,12 +436,13 @@ internal class OhttpTransport(
         request: OhttpCodecRequest,
         deadline: CallDeadline,
         sink: OhttpResponseSink,
+        pin: CallSuitePin,
         retryStale: Boolean,
     ): Boolean {
         val phases = OhttpTiming.phases("stream")
         val key = keyConfig(timeoutMs = deadline.remainingMs())
         phases?.mark("keyConfig")
-        return throughRelay(key, request, deadline) { relay, timeoutMs, sealed ->
+        return throughRelay(key, request, deadline, pin) { relay, timeoutMs, sealed ->
             exchangeStreaming(key, sealed, relay, timeoutMs, sink, retryStale, phases)
         }
     }
@@ -509,11 +565,12 @@ internal class OhttpTransport(
     private suspend fun roundTripOnce(
         request: OhttpCodecRequest,
         deadline: CallDeadline,
+        pin: CallSuitePin,
     ): OhttpCodecResponse {
         val phases = OhttpTiming.phases("roundTrip")
         val key = keyConfig(timeoutMs = deadline.remainingMs())
         phases?.mark("keyConfig")
-        return throughRelay(key, request, deadline) { relay, timeoutMs, sealed ->
+        return throughRelay(key, request, deadline, pin) { relay, timeoutMs, sealed ->
             exchange(key, sealed, relay, timeoutMs, phases)
         }
     }
@@ -541,6 +598,7 @@ internal class OhttpTransport(
         key: ByteArray,
         request: OhttpCodecRequest,
         deadline: CallDeadline,
+        pin: CallSuitePin,
         post: suspend (relay: OhttpRelayChoice, timeoutMs: Int, sealed: OhttpSealedRequest) -> T,
     ): T {
         // Set once the request moves: the relay it could not go through, and why.
@@ -548,7 +606,7 @@ internal class OhttpTransport(
         while (true) {
             // The call's time is checked before sealing, and the post's own time read after it.
             deadline.remainingMs()
-            val sealed = codec.encapsulate(key, request)
+            val sealed = codec.encapsulate(key, request, pin.suite).also(pin::sealed)
             val (timeoutMs, relay) =
                 try {
                     deadline.remainingMs() to

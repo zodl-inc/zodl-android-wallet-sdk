@@ -3,7 +3,9 @@ package cash.z.ecc.android.sdk
 import cash.z.ecc.android.sdk.internal.Twig
 import cash.z.ecc.android.sdk.internal.jni.RustBackend
 import cash.z.ecc.android.sdk.internal.jni.RustOhttpTool
+import co.electriccoin.lightwallet.client.ExperimentalPostQuantumOhttp
 import co.electriccoin.lightwallet.client.InternalOhttpApi
+import co.electriccoin.lightwallet.client.OhttpSenderPoolStats
 import co.electriccoin.lightwallet.client.internal.OhttpEndpoints
 import co.electriccoin.lightwallet.client.model.OhttpConfiguration
 
@@ -89,9 +91,19 @@ object Ohttp {
     fun relayWeightsBlockId(isTestnet: Boolean): String =
         if (RustBackend.isLoaded) RustOhttpTool.relayWeightsBlockIdNative(isTestnet) else ""
 
+    @OptIn(InternalOhttpApi::class, ExperimentalPostQuantumOhttp::class)
     private fun installNative(configuration: OhttpConfiguration?) {
         val mainnet = configuration?.mainnet
         val testnet = configuration?.testnet
+        // The post-quantum settings first, so that a value they refuse leaves nothing installed. Version 2 is
+        // off unless the app gives a state directory and a network its version 2 keys.
+        RustOhttpTool.configureEnvelopeV2Native(
+            stateDirectory = configuration?.envelopeV2StateDirectory,
+            mainnet = mainnet?.postQuantumValues,
+            mainnetMinSigningGeneration = mainnet?.minSigningGeneration ?: 0,
+            testnet = testnet?.postQuantumValues,
+            testnetMinSigningGeneration = testnet?.minSigningGeneration ?: 0,
+        )
         RustOhttpTool.configureNative(
             mainnetGatewayHost = mainnet?.gatewayHost,
             mainnetRelayUrl = mainnet?.relayUrl,
@@ -104,6 +116,37 @@ object Ohttp {
             mainnetRelayWeightsPublicKey = mainnet?.relayWeightsPublicKey,
             testnetRelayWeightsPublicKey = testnet?.relayWeightsPublicKey,
         )
+    }
+
+    /**
+     * The counters of the pool of prepared sender contexts of the post-quantum hybrid suite (hits, misses,
+     * prepared, expired, discarded), for diagnostics and the G3 measurements; counts only. Null while the
+     * native library is not loaded.
+     */
+    @JvmStatic
+    @ExperimentalPostQuantumOhttp
+    fun senderPoolStats(): OhttpSenderPoolStats? = if (RustBackend.isLoaded) RustOhttpTool.poolStatsNative() else null
+
+    /**
+     * Lets the pool of sender contexts of the hybrid suite fill, and fills it in the background: call it when the
+     * app comes to the foreground (a sync start calls it too). From then on the pool refills only after a context
+     * was used. Returns at once; prepares nothing without a hybrid gateway key or while the native library is not
+     * loaded.
+     */
+    @JvmStatic
+    @ExperimentalPostQuantumOhttp
+    fun warmSenderPool() {
+        if (RustBackend.isLoaded) RustOhttpTool.poolWarmNative()
+    }
+
+    /**
+     * Drops every prepared sender context and stops refilling until the next [warmSenderPool]: call it when the
+     * app goes to the background.
+     */
+    @JvmStatic
+    @ExperimentalPostQuantumOhttp
+    fun clearSenderPool() {
+        if (RustBackend.isLoaded) RustOhttpTool.poolClearNative()
     }
 
     /**

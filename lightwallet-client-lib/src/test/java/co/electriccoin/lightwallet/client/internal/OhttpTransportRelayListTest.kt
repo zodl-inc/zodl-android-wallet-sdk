@@ -379,7 +379,8 @@ class OhttpTransportRelayListTest {
                 override fun encapsulate(
                     key: ByteArray,
                     request: OhttpCodecRequest,
-                ) = codec.encapsulate(key, request).also { Thread.sleep(300) }
+                    pinnedSuite: Int,
+                ) = codec.encapsulate(key, request, pinnedSuite).also { Thread.sleep(300) }
             }
         val transport =
             OhttpTransport(relayA, "ohttp-gateway-testnet.example", slow, sender, initialKey = FakeOhttpCodec.KEY)
@@ -403,6 +404,7 @@ class OhttpTransportRelayListTest {
                 override fun encapsulate(
                     key: ByteArray,
                     request: OhttpCodecRequest,
+                    pinnedSuite: Int,
                 ) = throw tooLarge
             }
         val transport =

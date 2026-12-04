@@ -52,6 +52,12 @@ internal class FakeOhttpCodec(
     val sealedKeys = mutableListOf<ByteArray>()
     val sealedRequests = mutableListOf<OhttpCodecRequest>()
     val sealedBodies = mutableListOf<ByteArray>()
+
+    /** The `pinnedSuite` of every [encapsulate], in order. */
+    val sealedPins = mutableListOf<Int>()
+
+    /** The suite every [encapsulate] reports. */
+    var sealSuite: Int = OhttpSealedRequest.SUITE_UNPINNED
     val completed = mutableListOf<Completion>()
     val freed = mutableListOf<Long>()
     val signedConfigUrls = mutableListOf<String>()
@@ -406,14 +412,16 @@ internal class FakeOhttpCodec(
     override fun encapsulate(
         key: ByteArray,
         request: OhttpCodecRequest,
+        pinnedSuite: Int,
     ): OhttpSealedRequest {
         val opener = nextOpener++
         liveOpeners.add(opener)
         sealedKeys.add(key)
         sealedRequests.add(request)
+        sealedPins.add(pinnedSuite)
         val body = "sealed-$opener".toByteArray()
         sealedBodies.add(body)
-        return OhttpSealedRequest(body = body, opener = ResponseOpenerImpl(opener))
+        return OhttpSealedRequest(body = body, opener = ResponseOpenerImpl(opener), suite = sealSuite)
     }
 
     private fun complete(

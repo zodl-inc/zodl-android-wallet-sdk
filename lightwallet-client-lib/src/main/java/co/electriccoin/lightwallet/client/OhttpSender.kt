@@ -74,10 +74,11 @@ interface OhttpSender : Disposable {
         const val MAX_SEALED_RESPONSE_BYTES: Int = 268_435_456 + 1024 * 1024
 
         /**
-         * The largest key configuration document a sender reads (64 KiB). Mirrors `MAX_KEY_CONFIG_BYTES`
-         * of the native OHTTP core, which enforces it again before parsing the envelope.
+         * The largest key configuration document a sender reads (96 KiB, `MAX_ENVELOPE_V2_BYTES` of the native
+         * OHTTP core: the version 2 envelope). The core enforces each envelope version's own limit again
+         * before parsing it (64 KiB for version 1).
          */
-        const val MAX_KEY_CONFIG_BYTES: Int = 64 * 1024
+        const val MAX_KEY_CONFIG_BYTES: Int = 96 * 1024
 
         /**
          * The `User-Agent` sent to the relay and to a resolver: fixed, the same for every installation, so a

@@ -120,6 +120,22 @@ interface OhttpCodec {
     fun signedConfigUrl(relayUrl: String): String
 
     /**
+     * The URL the key configuration of the gateway [gatewayHost] is fetched from through the relay at
+     * [relayUrl]: [signedConfigUrl], or the version 2 envelope's URL next to it when the gateway's network
+     * requires the version 2 envelope.
+     */
+    fun keyConfigUrl(
+        gatewayHost: String,
+        relayUrl: String,
+    ): String = signedConfigUrl(relayUrl)
+
+    /**
+     * The `Accept` value of the key configuration fetch of the gateway [gatewayHost] when it is not the
+     * one of [OhttpProfileInfo.keyFetchHeaders] (the version 2 envelope's media type), else null.
+     */
+    fun keyFetchAccept(gatewayHost: String): String? = null
+
+    /**
      * Checks the signed envelope [envelopeJson] fetched for the gateway [gatewayHost] at
      * [nowSeconds] (Unix time) and returns the gateway key in it.
      *
@@ -132,13 +148,16 @@ interface OhttpCodec {
     ): OhttpVerifiedKey
 
     /**
-     * Seals [request] to [key] (an [OhttpVerifiedKey.key]).
+     * Seals [request] to [key] (an [OhttpVerifiedKey.key]). [pinnedSuite] is the [OhttpSealedRequest.suite]
+     * of the request's first attempt, [OhttpSealedRequest.SUITE_UNPINNED] for the first: an attempt is never
+     * sealed under another suite than the first one (it fails instead).
      *
      * @throws OhttpException if the request cannot be encoded or sealed, or is larger than the cap
      */
     fun encapsulate(
         key: ByteArray,
         request: OhttpCodecRequest,
+        pinnedSuite: Int = OhttpSealedRequest.SUITE_UNPINNED,
     ): OhttpSealedRequest
 
     /**
@@ -173,6 +192,34 @@ interface OhttpCodec {
      * @throws OhttpException if the DoH response is malformed or the envelope cannot be parsed
      */
     fun envelopeFromDohJson(dohBody: ByteArray, gatewayHost: String): ByteArray
+
+    /**
+     * The DoH query URL at [resolver] of the version 2 manifest of [gatewayHost]'s network, or null when that
+     * network uses the version 1 envelope (its DNS source is then [dohQueryUrl] and [envelopeFromDohJson]).
+     */
+    fun dohV2ManifestUrl(
+        resolver: String,
+        gatewayHost: String,
+    ): String? = null
+
+    /** The DoH query URLs at [resolver] of the parts the version 2 manifest in [manifestBody] names, in order. */
+    fun dohV2PartUrls(
+        resolver: String,
+        gatewayHost: String,
+        manifestBody: ByteArray,
+    ): List<String> = emptyList()
+
+    /**
+     * The version 2 envelope assembled from the DoH answers to the manifest and its parts (in order), to verify
+     * with [verifyKeyConfig] like one fetched through the relay.
+     *
+     * @throws KeyConfigVerificationFailedException when the parts do not assemble
+     */
+    fun dohV2Assemble(
+        gatewayHost: String,
+        manifestBody: ByteArray,
+        partBodies: List<ByteArray>,
+    ): ByteArray = throw KeyConfigVerificationFailedException("no version 2 envelope in DNS")
 
     /**
      * Returns the DNS-over-HTTPS resolvers tried in order: Cloudflare, then Google.
@@ -283,14 +330,18 @@ class OhttpCodecResponse(
 /**
  * The gateway key of a verified signed key configuration.
  *
- * @property key the 33 public bytes to pass to [OhttpCodec.encapsulate]
+ * @property key the key to pass to [OhttpCodec.encapsulate]: 33 bytes for the classic suite, longer for the
+ *   post-quantum hybrid suite (MLKEM1024-P384), which a key configuration that offers it is sealed under
  * @property notAfter Unix time (seconds) up to which the key may be used
  * @property network `mainnet` or `testnet`
+ * @property suite the KEM id of the key's suite ([OhttpSealedRequest.SUITE_CLASSIC],
+ *   [OhttpSealedRequest.SUITE_HYBRID]), [OhttpSealedRequest.SUITE_UNPINNED] when not known
  */
 class OhttpVerifiedKey(
     val key: ByteArray,
     val notAfter: Long,
     val network: String,
+    val suite: Int = OhttpSealedRequest.SUITE_UNPINNED,
 )
 
 /**
@@ -379,12 +430,42 @@ class OhttpResponseHead(
 )
 
 /**
- * A sealed request: [body] is what is posted to the relay; [opener] is what opens its answer.
- * Single use.
+ * A sealed request: [body] is what is posted to the relay; [opener] is what opens its answer; [suite] is
+ * the KEM id of the suite it was sealed under, which every later attempt of the same request passes to
+ * [OhttpCodec.encapsulate]. Single use.
  */
 class OhttpSealedRequest(
     val body: ByteArray,
     val opener: OhttpResponseOpener,
+    val suite: Int = SUITE_UNPINNED,
+) {
+    companion object {
+        /** No suite yet: the request's first attempt. */
+        const val SUITE_UNPINNED: Int = 0
+
+        /** The classic suite, DHKEM(X25519, HKDF-SHA256). */
+        const val SUITE_CLASSIC: Int = 0x0020
+
+        /** The post-quantum hybrid suite MLKEM1024-P384. */
+        const val SUITE_HYBRID: Int = 0x0051
+    }
+}
+
+/**
+ * The counters of the native pool of prepared sender contexts of the hybrid suite since the process
+ * started: sealings that used one ([hits]) or sealed inline ([misses]), contexts [prepared], dropped
+ * unused for age ([expired]) or a key change ([discarded]), failed preparations, and how many are
+ * [ready] now. Counts only: nothing about a request.
+ */
+@ExperimentalPostQuantumOhttp
+data class OhttpSenderPoolStats(
+    val hits: Long,
+    val misses: Long,
+    val prepared: Long,
+    val expired: Long,
+    val discarded: Long,
+    val prepareFailures: Long,
+    val ready: Long,
 )
 
 /** What the relay's answer came to: [OhttpResponseOpener.open]. */
