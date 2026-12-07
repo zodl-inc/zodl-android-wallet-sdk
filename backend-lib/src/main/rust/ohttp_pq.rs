@@ -25,8 +25,9 @@
 //! - **Version 2 envelope** (off unless the app configures it, [`configure_envelope_v2`]): a
 //!   network with version 2 keys fetches `/ohttp-configs/signed/v2` only, accepts an envelope only
 //!   through `EnvelopeV2Verifier` (Ed25519 and SLH-DSA-SHA2-256s with the configured pair of its
-//!   signing generation, then the anti-rollback state, persisted first) and holds the
-//!   post-quantum floor `pq1` (compiled), so it never seals classic. Its anti-rollback state is a
+//!   signing generation, then the anti-rollback state, persisted first) and seals under the
+//!   higher of the configured floor (`pq_floor`) and the floor the envelope signs: with `pq1`
+//!   only the hybrid suite, never classic. Its anti-rollback state is a
 //!   file per network in the app-private directory the app passes (`FileRollbackStorage`: a
 //!   compare-and-swap under a file lock, written to a temporary file, synced and renamed). The
 //!   version 1 envelope, from the relay or DNS, is refused for such a network.
@@ -244,6 +245,9 @@ pub(crate) struct SenderPool {
     refilling: AtomicBool,
     /// Whether the pool may fill: set by [`SenderPool::warm`], cleared by [`SenderPool::clear`].
     warm: AtomicBool,
+    /// How many times the pool was cleared. A refill notes it before it checks [`Self::warm`], and
+    /// nothing it prepares is added once the count has moved on.
+    clears: AtomicU64,
     hits: AtomicU64,
     misses: AtomicU64,
     prepared: AtomicU64,
@@ -262,6 +266,7 @@ impl SenderPool {
             epochs: AtomicU64::new(0),
             refilling: AtomicBool::new(false),
             warm: AtomicBool::new(false),
+            clears: AtomicU64::new(0),
             hits: AtomicU64::new(0),
             misses: AtomicU64::new(0),
             prepared: AtomicU64::new(0),
@@ -330,11 +335,13 @@ impl SenderPool {
 
     /// Drops every prepared context (the keys stay) and stops refilling until the next
     /// [`SenderPool::warm`]: when the app goes to the background, and before the process's memory
-    /// may be copied. A refill running now adds nothing more: every bucket moves to a new epoch,
-    /// so the contexts it prepares for the old one are dropped, and it does not go on.
+    /// may be copied. A refill running now, or requested before this call and not started yet,
+    /// adds nothing more: the count of clears moves on (and every bucket to a new epoch), so the
+    /// contexts it prepares are dropped, and it does not go on.
     pub(crate) fn clear(&self) {
-        self.warm.store(false, Ordering::Release);
+        self.warm.store(false, Ordering::SeqCst);
         let mut buckets = self.buckets();
+        self.clears.fetch_add(1, Ordering::AcqRel);
         for bucket in buckets.iter_mut().flatten() {
             Self::count(&self.discarded, bucket.contexts.len());
             bucket.contexts.clear();
@@ -380,22 +387,41 @@ impl SenderPool {
         wanted
     }
 
-    /// Adds `prepared` to the bucket of `index` if it still holds the key of `epoch` and has room;
-    /// else drops it.
-    fn put(&self, index: usize, epoch: u64, prepared: PreparedChunkedRequest) {
+    /// Adds `prepared` to the bucket of `index` if the pool was not cleared since `cleared` (the
+    /// count of clears its refill noted), the bucket still holds the key of `epoch` and has room;
+    /// else drops it. Whether it was added.
+    fn put(
+        &self,
+        index: usize,
+        epoch: u64,
+        cleared: u64,
+        prepared: PreparedChunkedRequest,
+    ) -> bool {
         let mut buckets = self.buckets();
+        // Read under the lock `clear` counts under: a clear is either seen here, or empties the
+        // bucket after this context went in.
+        let current = self.clears.load(Ordering::Acquire) == cleared;
         match &mut buckets[index] {
-            Some(bucket) if bucket.epoch == epoch && bucket.contexts.len() < self.capacity => {
+            Some(bucket)
+                if current && bucket.epoch == epoch && bucket.contexts.len() < self.capacity =>
+            {
                 bucket.contexts.push_back((prepared, SystemTime::now()));
                 Self::count(&self.prepared, 1);
+                true
             }
-            _ => Self::count(&self.discarded, 1),
+            _ => {
+                Self::count(&self.discarded, 1);
+                false
+            }
         }
     }
 
     /// Fills every bucket up to the capacity, on up to `cores - 1` threads (at least one) of low
-    /// priority, and returns how many contexts were prepared. Blocks until done.
-    pub(crate) fn fill(&self) -> usize {
+    /// priority. Returns how many contexts were added, and whether one was refused (the key
+    /// changed or the pool was cleared since the jobs were drawn up; the threads then stop).
+    /// Blocks until done. For a refill that noted the count of clears `cleared` before it was
+    /// allowed to run: once the pool was cleared after that, nothing is added.
+    fn fill_since(&self, cleared: u64) -> (usize, bool) {
         let jobs: Vec<(usize, u64, SuiteKeyConfig)> = self
             .wanted()
             .into_iter()
@@ -404,11 +430,12 @@ impl SenderPool {
             })
             .collect();
         if jobs.is_empty() {
-            return 0;
+            return (0, false);
         }
         let threads = refill_threads().min(jobs.len());
         let jobs = Mutex::new(jobs);
         let done = AtomicU64::new(0);
+        let refused = AtomicBool::new(false);
         std::thread::scope(|scope| {
             for _ in 0..threads {
                 scope.spawn(|| {
@@ -420,8 +447,14 @@ impl SenderPool {
                         };
                         match prepare_chunked_request_for(&config) {
                             Ok(prepared) => {
-                                self.put(index, epoch, prepared);
-                                done.fetch_add(1, Ordering::Relaxed);
+                                // Refused: the key changed or the pool was cleared since the
+                                // jobs were drawn up; this thread stops.
+                                if self.put(index, epoch, cleared, prepared) {
+                                    done.fetch_add(1, Ordering::Relaxed);
+                                } else {
+                                    refused.store(true, Ordering::Relaxed);
+                                    break;
+                                }
                             }
                             Err(_) => Self::count(&self.prepare_failures, 1),
                         }
@@ -429,15 +462,23 @@ impl SenderPool {
                 });
             }
         });
-        done.into_inner() as usize
+        (done.into_inner() as usize, refused.into_inner())
+    }
+
+    /// [`SenderPool::fill_since`] now, for the tests: how many contexts were added.
+    #[cfg(test)]
+    pub(crate) fn fill(&self) -> usize {
+        self.fill_since(self.clears.load(Ordering::Acquire)).0
     }
 
     /// Fills the pool on a background thread of low priority, unless a refill is running. Never
     /// blocks the caller.
     pub(crate) fn request_refill(&'static self) {
+        // Noted before the pool is found warm: a clear after this point is seen by every `put`.
+        let mut cleared = self.clears.load(Ordering::Acquire);
         if !self.is_warm()
             || self.wanted().is_empty()
-            || self.refilling.swap(true, Ordering::AcqRel)
+            || self.refilling.swap(true, Ordering::SeqCst)
         {
             return;
         }
@@ -446,7 +487,7 @@ impl SenderPool {
             .spawn(move || {
                 lower_priority();
                 loop {
-                    let prepared = self.fill();
+                    let (prepared, refused) = self.fill_since(cleared);
                     let stats = self.stats();
                     tracing::debug!(
                         prepared,
@@ -455,21 +496,28 @@ impl SenderPool {
                         misses = stats.misses,
                         "OHTTP sender pool refilled"
                     );
-                    self.refilling.store(false, Ordering::Release);
+                    // The flag is given up and `warm` read in one total order with the
+                    // `warm` store and the flag's swap of a request made meanwhile (all four
+                    // sequentially consistent): either this thread sees the pool warm and goes
+                    // on, or that request sees the flag free and starts a refill.
+                    self.refilling.store(false, Ordering::SeqCst);
                     // A request taken meanwhile found the refill running; go on unless the pool
-                    // was cleared, nothing is missing, nothing could be prepared, or another
-                    // refill took over.
-                    if prepared == 0
+                    // is not warm, nothing is missing, nothing could be prepared, or another
+                    // refill took over. A round with a refused context (a key change, a clear)
+                    // says nothing about what can be prepared: the next round draws its jobs up
+                    // afresh. The count of clears is noted again first, as above.
+                    cleared = self.clears.load(Ordering::Acquire);
+                    if (prepared == 0 && !refused)
                         || !self.is_warm()
                         || self.wanted().is_empty()
-                        || self.refilling.swap(true, Ordering::AcqRel)
+                        || self.refilling.swap(true, Ordering::SeqCst)
                     {
                         break;
                     }
                 }
             });
         if spawned.is_err() {
-            self.refilling.store(false, Ordering::Release);
+            self.refilling.store(false, Ordering::SeqCst);
         }
     }
 
@@ -477,13 +525,13 @@ impl SenderPool {
     /// now for the hybrid keys already known, in the background. From then on it refills only
     /// after a context was used, and when a new hybrid key arrives.
     pub(crate) fn warm(&'static self) {
-        self.warm.store(true, Ordering::Release);
+        self.warm.store(true, Ordering::SeqCst);
         self.request_refill();
     }
 
     /// Whether [`SenderPool::warm`] was called since the last [`SenderPool::clear`].
     pub(crate) fn is_warm(&self) -> bool {
-        self.warm.load(Ordering::Acquire)
+        self.warm.load(Ordering::SeqCst)
     }
 
     /// The counters, and how many contexts are ready now (the expired ones dropped first).
@@ -1195,7 +1243,7 @@ pub(crate) mod tests {
         let (index, epoch, _, _) = pool.wanted().remove(0);
         let stale = prepare_chunked_request_for(&old).unwrap();
         pool.install(Network::Testnet, &new);
-        pool.put(index, epoch, stale);
+        pool.put(index, epoch, 0, stale);
         assert_eq!(pool.stats().ready, 0);
         assert_eq!(pool.stats().discarded, 1);
     }
@@ -1864,6 +1912,85 @@ pub(crate) mod tests {
         CLEARED.request_refill();
         std::thread::sleep(Duration::from_millis(100));
         assert_eq!(CLEARED.stats().ready, 0);
+    }
+
+    #[test]
+    fn a_pool_warmed_right_after_a_clear_fills_again() {
+        static REWARMED: SenderPool = SenderPool::new(16, Duration::from_secs(60));
+        let config = hybrid_config(&key_state("5a", "c8"));
+        REWARMED.install(Network::Testnet, &config);
+        REWARMED.warm();
+        let start = Instant::now();
+        while REWARMED.stats().prepared == 0 {
+            assert!(
+                start.elapsed() < Duration::from_secs(30),
+                "the refill never started"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        // The refill may still run: the clear cuts it short, and the warm that follows finds it
+        // running. The pool fills again all the same.
+        REWARMED.clear();
+        REWARMED.warm();
+        let start = Instant::now();
+        while REWARMED.stats().ready < 16 {
+            assert!(
+                start.elapsed() < Duration::from_secs(30),
+                "the pool never filled again"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(REWARMED.is_warm());
+    }
+
+    #[test]
+    fn a_key_change_during_a_refill_fills_the_new_key() {
+        static ROTATED: SenderPool = SenderPool::new(16, Duration::from_secs(60));
+        let (old, new) = (
+            hybrid_config(&key_state("5a", "c9")),
+            hybrid_config(&key_state("5a", "ca")),
+        );
+        ROTATED.install(Network::Testnet, &old);
+        ROTATED.warm();
+        let start = Instant::now();
+        while ROTATED.stats().prepared == 0 {
+            assert!(
+                start.elapsed() < Duration::from_secs(30),
+                "the refill never started"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        // As `register_key` for a new hybrid key: the refill may still run for the old one, so
+        // the request finds it running. Its round is refused and the next one fills the new key.
+        assert!(ROTATED.install(Network::Testnet, &new));
+        ROTATED.request_refill();
+        let start = Instant::now();
+        while ROTATED.stats().ready < 16 {
+            assert!(
+                start.elapsed() < Duration::from_secs(30),
+                "the new key's contexts were never prepared"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(ROTATED.take(&old).is_none());
+        assert!(ROTATED.take(&new).is_some());
+    }
+
+    #[test]
+    fn a_refill_requested_before_a_clear_adds_nothing_after_it() {
+        let pool = SenderPool::new(4, Duration::from_secs(60));
+        let config = hybrid_config(&key_state("5a", "c7"));
+        pool.install(Network::Testnet, &config);
+        // As a refill that was let through (the pool warm) and starts only after the clear: it
+        // draws its jobs up from the cleared pool, with the buckets' new epochs.
+        let noted = pool.clears.load(Ordering::Acquire);
+        pool.clear();
+        assert_eq!(pool.fill_since(noted), (0, true));
+        assert_eq!(pool.stats().ready, 0);
+        assert_eq!(pool.stats().prepared, 0);
+        // A refill let through after the clear fills as before.
+        assert_eq!(pool.fill(), 4);
+        assert_eq!(pool.stats().ready, 4);
     }
 
     #[test]

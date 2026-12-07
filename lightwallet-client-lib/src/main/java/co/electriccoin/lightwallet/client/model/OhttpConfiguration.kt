@@ -196,7 +196,8 @@ class OhttpNetworkConfiguration
  *   backed up to another device; for example a directory under `Context.noBackupFilesDir`) for the
  *   anti-rollback state of the version 2 key-configuration envelope, created if missing. Set, the
  *   networks that carry [OhttpNetworkConfiguration.signingPublicKeyV2Ed25519] fetch and accept only the
- *   version 2 envelope and seal only under the post-quantum hybrid suite; it also holds their version 2
+ *   version 2 envelope, and seal under the higher of their [OhttpNetworkConfiguration.pqFloor] and the floor
+ *   the envelope signs (`pq1`: only the post-quantum hybrid suite); it also holds their version 2
  *   relay weights state. An absolute path. Null (the default): version 2 is off and every network uses the
  *   version 1 envelope, as before; a network with version 2 keys is then refused by `Ohttp.configure`.
  *   Experimental.

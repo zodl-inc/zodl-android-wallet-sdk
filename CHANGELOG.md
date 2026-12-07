@@ -21,7 +21,8 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `signingPublicKeyPqNext`), `minSigningGeneration`, `pqFloor` (`none` or `pq1`) and `relayWeightsPublicKeyPq`. The version 2 key-configuration envelope (Ed25519 and SLH-DSA-SHA2-256s, with an
   anti-rollback state) is off by default: `OhttpConfiguration.envelopeV2StateDirectory` (an app-private directory)
   and a network's version 2 keys turn it on for that network, which then fetches and accepts only the version 2
-  envelope (never the version 1 one, from the relay or DNS) and seals only under the hybrid suite.
+  envelope (never the version 1 one, from the relay or DNS) and seals under the higher of its `pqFloor` and the
+  floor the envelope signs (`pq1`: only the hybrid suite).
   Sender-context pool policy: up to 16 contexts per network, filled after Ohttp.warmSenderPool() (the app's
   foreground; a sync start calls it) and refilled only after a context was used, at most 2 fill
   threads on devices of up to 4 cores (else 4), contexts older than 5 minutes (monotonic or wall clock) never
