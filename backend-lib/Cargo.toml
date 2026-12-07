@@ -141,13 +141,14 @@ zcash_encoding = "0.5"
 # choice (2.4.0). 2.5.0 adds relay weights (2.6.0 names `relay_weights_pubkey` when the other
 # network's key is given as one): with a network's relay weights key
 # (`OhttpNetworkConfiguration.relayWeightsPublicKey`), the signed block of the key configuration
-# sets the relays' shares. From crates.io; the engine's `^2.1.0` resolves to the same 2.6.0, so the
+# sets the relays' shares. From crates.io; the engine's `^2.1.0` resolves to the same release, so the
 # graph keeps one copy of the crate.
 # The post-quantum client (`src/main/rust/ohttp_pq.rs`): the hybrid suite MLKEM1024-P384, prepared
 # sender contexts, and behind `unstable-anti-rollback` the version 2 key-configuration envelope
-# with its anti-rollback state. TEMPORARY: these are unreleased, so `[patch.crates-io]` below takes
-# the crate from a pinned commit of the public repository; replace it with the crates.io release.
-zodl-ohttp-client = { version = "2.6.0", default-features = false, features = ["unstable-anti-rollback"] }
+# with its anti-rollback state: 2.7.0, from crates.io; the engine's `^2.1.0` resolves to the same
+# copy. Version 2 envelopes of policy version 2 (with a version 2 relay weights object) are
+# accepted; without `unstable-relay-weights-v2` the object is not read.
+zodl-ohttp-client = { version = "2.7.0", default-features = false, features = ["unstable-anti-rollback"] }
 tonic = "0.14"
 
 # Logging
@@ -320,14 +321,14 @@ base64 = "0.22"
 ed25519-dalek = "2"
 sha2 = "0.10"
 # The gateway of zodl-ohttp-client 1.0.1: the wire protocol these tests exercise is the same under
-# 2.6.0, the client this crate uses, and the gateway reads none of the outer headers. The repository is public, so no token is
+# 2.7.0, the client this crate uses, and the gateway reads none of the outer headers. The repository is public, so no token is
 # needed.
 ohttp-gateway = { git = "https://github.com/zodl-inc/zodl-ohttp.git", rev = "98d3f87febdc005d0f5e2d5de399a1b0eabf9f85" }
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros"] }
-# The gateway at the client's pinned commit (TEMPORARY, with the `[patch.crates-io]` entry): the
-# hybrid suite's decapsulation and the version 2 envelope's signer, for the tests of
-# `ohttp_pq.rs`; and the SLH-DSA key derivation those tests configure the client with.
-zodl-ohttp-gateway = { git = "https://github.com/zodl-inc/zodl-ohttp.git", rev = "bf72ae6be7a03d16478bfba4258541411844a7fd" }
+# The gateway at the commit of the client's 2.7.0 release (tag zodl-ohttp-client-v2.7.0): the
+# hybrid suite's decapsulation and the version 2 envelope's signer (policy versions 1 and 2), for
+# the tests of `ohttp_pq.rs`; and the SLH-DSA key derivation those tests configure the client with.
+zodl-ohttp-gateway = { git = "https://github.com/zodl-inc/zodl-ohttp.git", rev = "635efe2e18957fa130c54c2b519a54f4b7e96dc4" }
 slh-dsa = "=0.2.0"
 # Driving the gateway's streaming response encoder (`chunked_stream::encode_response_stream`,
 # whose upstream items are `anyhow::Result<UpFrame>` over `Bytes`) in the `ohttp.rs` tests,
@@ -364,11 +365,6 @@ crate-type = ["staticlib", "cdylib"]
 #zcash_protocol = { git = "https://github.com/zcash/librustzcash", rev = "REPLACE_ME" }
 #zcash_transparent = { git = "https://github.com/zcash/librustzcash", rev = "REPLACE_ME" }
 #zip321 = { git = "https://github.com/zcash/librustzcash", rev = "REPLACE_ME" }
-
-# TEMPORARY: zodl-ohttp-client from the public repository at a pinned commit (the hybrid suite,
-# the prepared sender contexts and the version 2 envelope are not released yet). The engine's
-# dependency resolves to the same copy. Replace with the crates.io release that carries them.
-zodl-ohttp-client = { git = "https://github.com/zodl-inc/zodl-ohttp.git", rev = "bf72ae6be7a03d16478bfba4258541411844a7fd" }
 
 # Tor hotfix: librustzcash 0.25.0 (branch michal/zcb-0.25.0-arti-0.44) moved to Arti 0.44 (zodl-slipstream
 # comes from crates.io). Arti 0.43's guard sampler

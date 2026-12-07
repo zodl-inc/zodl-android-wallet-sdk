@@ -502,7 +502,8 @@ fn lower_priority() {
 /// (`min_signing_generation`), the release's post-quantum floor (`pq_floor`, `none` or `pq1`) and
 /// (`pq1` only together with the version 2 envelope: [`configure_envelope_v2`] refuses it
 /// otherwise) and the relay weights ML-DSA-87 key (`relay_weights_pubkey_pq`, `ml-dsa-87:<g>:<5184 hex>`; checked
-/// and kept, not used yet: the client reads no version 2 relay weights block so far).
+/// and kept, not used yet: a version 2 envelope of policy version 2 is accepted, the version 2 relay
+/// weights object it carries is not read).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct EnvelopeV2Values {
     pub keys: Vec<String>,
@@ -1219,6 +1220,21 @@ mod tests {
         // A key pair of another generation does not verify it.
         let other = verifier_of(Network::Testnet, &temp_dir("other"), &values(2)).unwrap();
         assert!(accept_envelope_v2(&other, &body, now(), &KeySelection::LIBRARY).is_err());
+    }
+
+    #[test]
+    fn a_version_2_envelope_of_policy_version_2_is_accepted() {
+        // Policy version 2: the envelope carries a version 2 relay weights object, covered by
+        // its signatures and not read here; the key configuration is taken as under policy 1.
+        let dir = temp_dir("policy2");
+        let ks = key_state("5a", "c0");
+        let body = signer(1, 1, &ks)
+            .sign_at_with(now(), b"relay weights object")
+            .unwrap();
+        let verifier = verifier_of(Network::Testnet, &dir, &values(1)).unwrap();
+        let key = accept_envelope_v2(&verifier, &body, now(), &KeySelection::LIBRARY).unwrap();
+        assert_eq!(key.config, hybrid_config(&ks));
+        assert_eq!(key.floor, PqFloor::Pq1);
     }
 
     #[test]

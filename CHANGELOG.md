@@ -8,7 +8,7 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- Post-quantum OHTTP (experimental; `zodl-ohttp-client` from a pinned commit until its release). A key configuration
+- Post-quantum OHTTP (experimental; `zodl-ohttp-client` 2.7.0). A key configuration
   that offers the hybrid suite MLKEM1024-P384 is sealed under it; one without it is read and sealed exactly as
   before (the same 33-byte key, the same bytes on the wire). `OhttpVerifiedKey.key` is longer for a hybrid key and
   `OhttpVerifiedKey.suite`, `OhttpSealedRequest.suite` name the suite; `OhttpCodec.encapsulate` takes the suite of
