@@ -208,6 +208,9 @@ struct VerifiedKey {
     suite: u16,
     not_after: u64,
     network: &'static str,
+    /// Whether the envelope gave a version 2 relay weights object that was taken (or is the one
+    /// held): a key fetch whose envelope gave none looks for the object alone elsewhere.
+    weights_supplied: bool,
 }
 
 impl VerifiedKey {
@@ -219,6 +222,7 @@ impl VerifiedKey {
             floor,
             not_after,
             network: network.as_str(),
+            weights_supplied: false,
         }
     }
 }
@@ -275,7 +279,10 @@ fn verify_key_config(
                 &profile.key_selection,
                 networks.get(network),
             )?;
-            VerifiedKey::new(key.config, key.floor, key.not_after, network)
+            VerifiedKey {
+                weights_supplied: key.weights_supplied,
+                ..VerifiedKey::new(key.config, key.floor, key.not_after, network)
+            }
         }
         None => verify_key_config_with(profile, networks, host, body, now_secs, None)?,
     };
@@ -325,14 +332,8 @@ fn key_sources_of(profile: &ClientProfile, networks: &OhttpNetworks, host: &str)
 fn weights_only_sources_of(networks: &OhttpNetworks, host: &str, now_secs: u64) -> Vec<String> {
     networks
         .network_of_host(host)
-        .and_then(|network| Some((network, networks.get(network)?)))
-        .map(|(network, config)| {
-            crate::ohttp_relay_sources::weights_only_sources(
-                config,
-                crate::ohttp_relay_sources::supplied(network),
-                now_secs,
-            )
-        })
+        .and_then(|network| networks.get(network))
+        .map(|config| crate::ohttp_relay_sources::weights_only_sources(config, now_secs))
         .unwrap_or_default()
 }
 
@@ -770,12 +771,13 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustOhttpTool_verifyK
         Ok(env
             .new_object(
                 JNI_OHTTP_KEY,
-                "([BJLjava/lang/String;I)V",
+                "([BJLjava/lang/String;IZ)V",
                 &[
                     (&key).into(),
                     JValue::Long(jlong::try_from(verified.not_after).unwrap_or(jlong::MAX)),
                     (&network).into(),
                     JValue::Int(jint::from(verified.suite)),
+                    JValue::Bool(u8::from(verified.weights_supplied)),
                 ],
             )?
             .into_raw())

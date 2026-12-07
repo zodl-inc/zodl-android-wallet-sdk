@@ -7,7 +7,8 @@ import androidx.annotation.Keep
 
 /**
  * A verified gateway key: its bytes (33 for the classic suite, longer for the hybrid one), the end of its
- * validity (Unix seconds), its network and the KEM id of its suite.
+ * validity (Unix seconds), its network, the KEM id of its suite, and whether its envelope gave a valid version
+ * 2 relay weights object.
  */
 @Keep
 class JniOhttpKey(
@@ -15,6 +16,7 @@ class JniOhttpKey(
     val notAfter: Long,
     val network: String,
     val suite: Int,
+    val weightsSupplied: Boolean,
 )
 
 /**

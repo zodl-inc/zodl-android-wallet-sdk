@@ -2,6 +2,7 @@ package co.electriccoin.lightwallet.client.internal
 
 import co.electriccoin.lightwallet.client.OhttpCodecRequest
 import co.electriccoin.lightwallet.client.OhttpException
+import co.electriccoin.lightwallet.client.OhttpVerifiedKey
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -102,6 +103,39 @@ class OhttpTransportKeySourcesTest {
         runBlocking { transport().keyConfig() }
         assertEquals(3, sender.getCalls.size)
         assertEquals(1, codec.weightsEnvelopes.size)
+    }
+
+    @Test
+    fun `a key fetch whose envelope gave a valid relay weights object asks no other relay`() {
+        // The envelope itself decides, whatever the core would name: its key says the object was taken.
+        val supplied =
+            FakeOhttpCodec(
+                verify = { _, _, now ->
+                    OhttpVerifiedKey(
+                        key = FakeOhttpCodec.KEY,
+                        notAfter = now + 3_600,
+                        network = "testnet",
+                        weightsSupplied = true,
+                    )
+                },
+            ).apply {
+                relayList = listOf(relayA, relayB, relayC)
+                weightsSources = listOf(relayB, relayC)
+            }
+        val transport =
+            OhttpTransport(
+                relayUrl = relayA,
+                gatewayHost = "ohttp-gateway-testnet.example",
+                codec = supplied,
+                sender = sender,
+                initialKey = null,
+            )
+        sender.queueGet { "envelope".toByteArray() }
+
+        runBlocking { transport.keyConfig() }
+
+        assertEquals(1, sender.getCalls.size)
+        assertTrue(supplied.weightsEnvelopes.isEmpty())
     }
 
     @Test

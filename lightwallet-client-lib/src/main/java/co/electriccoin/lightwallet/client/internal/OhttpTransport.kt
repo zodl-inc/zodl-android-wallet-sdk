@@ -266,8 +266,12 @@ internal class OhttpTransport(
             val error =
                 paused ?: runCatching { fetchFromRelay(url, keyFetchShareMs(index, sources.size, leftMs)) }.fold(
                     onSuccess = { verified ->
-                        // The key stands; the relay weights object alone is looked for further when due.
-                        lookForRelayWeights(sources.drop(index + 1), deadline)
+                        // The key stands. Its envelope decides whether the relay weights object alone is
+                        // looked for further: one that gave a valid object needs no lookup.
+                        if (!verified.weightsSupplied) {
+                            val headers = keyFetchHeaders + traceHeaders(profile.traceOnKeyFetch)
+                            relayWeightsLookup.ask(sources.drop(index + 1), headers, deadline)
+                        }
                         return verified
                     },
                     onFailure = { failure ->
@@ -287,51 +291,8 @@ internal class OhttpTransport(
         return tryDnsFallback(deadline) ?: throw relayError
     }
 
-    /**
-     * After a key fetch through a relay: asks up to [MAX_WEIGHTS_ONLY_SOURCES] of [rest] (the sources after the
-     * one that gave the key) for the version 2 relay weights object alone, when the codec names relays for it
-     * ([OhttpCodec.relayWeightsSources]: the envelope gave no valid object and one is due). Each is asked for
-     * at most [WEIGHTS_ONLY_SOURCE_TIMEOUT_MS] and half of what the key fetch has left, never while excluded
-     * or paused; its envelope is verified like any other and its key is not used. A 429 pauses the relay as on
-     * any other fetch. Nothing here fails the key fetch.
-     */
-    /** Whether the pause of [relay] runs now ([RelayBackoff.check] refuses it); nothing is noted. */
-    private fun isPausedNow(relay: String): Boolean =
-        runCatching { RelayBackoff.check(backoffKeyOf(relay), codec = codec) }.isFailure
-
-    private suspend fun lookForRelayWeights(
-        rest: List<Pair<String, String>>,
-        deadline: CallDeadline,
-    ) {
-        val wanted =
-            if (rest.isEmpty()) {
-                emptyList()
-            } else {
-                runCatching { codec.relayWeightsSources(gatewayHost, currentSeconds()) }.getOrDefault(emptyList())
-            }
-        val headers = keyFetchHeaders + traceHeaders(profile.traceOnKeyFetch)
-        // Only a relay that is neither excluded nor paused now is asked, and only those count: a pause found
-        // here is never noted again (that would move its end forward).
-        val askable =
-            rest
-                .asSequence()
-                .filter { (relay, _) -> relay in wanted && codec.relayPermitted(gatewayHost, relay) }
-                .filter { (relay, _) -> !isPausedNow(relay) }
-        for ((relay, url) in askable.take(MAX_WEIGHTS_ONLY_SOURCES)) {
-            val leftMs = deadline.remainingMsOrNull() ?: return
-            val taken =
-                runCatching {
-                    val timeoutMs = minOf(leftMs / 2, WEIGHTS_ONLY_SOURCE_TIMEOUT_MS).coerceAtLeast(1)
-                    codec.takeRelayWeights(gatewayHost, sender.get(url, headers, timeoutMs), currentSeconds())
-                }
-            taken.exceptionOrNull()?.let { failure ->
-                if (failure is CancellationException) throw failure
-                // A 429 of this fetch pauses the relay like one on any other fetch.
-                if (failure is OhttpException) RelayBackoff.noteIfRateLimited(backoffKeyOf(relay), failure, codec)
-            }
-            if (taken.getOrDefault(false)) return
-        }
-    }
+    /** [RelayWeightsLookup] for this transport's gateway. */
+    private val relayWeightsLookup by lazy { RelayWeightsLookup(codec, sender, gatewayHost, ::backoffKeyOf) }
 
     /**
      * The time of the fetch through the [index]th of [count] relays, out of the [leftMs] the key fetch has
@@ -963,10 +924,6 @@ internal class OhttpTransport(
 
         private const val KEY_FETCH_TIMEOUT_MS = 15_000
 
-        /** The sources asked for the relay weights object alone after a key fetch, and the time of each. */
-        private const val MAX_WEIGHTS_ONLY_SOURCES = 2
-        private const val WEIGHTS_ONLY_SOURCE_TIMEOUT_MS = 2_000
-
         // With a relay list, the key fetch through the stable relay gets half the key fetch's time, within these.
         private const val MIN_FIRST_KEY_FETCH_MS = 3_000
         private const val MAX_FIRST_KEY_FETCH_MS = 10_000
@@ -983,6 +940,70 @@ internal class OhttpTransport(
 }
 
 /** What is left of one call's time; a call whose time is up fails as timed out. */
+/** The sources asked for the relay weights object alone after a key fetch, and the time of each. */
+private const val MAX_WEIGHTS_ONLY_SOURCES = 2
+private const val WEIGHTS_ONLY_SOURCE_TIMEOUT_MS = 2_000
+private const val LOOKUP_MILLIS_PER_SECOND = 1000L
+
+/**
+ * The lookup after a key fetch through a relay whose envelope gave no valid relay weights object
+ * ([OhttpVerifiedKey.weightsSupplied]), for the gateway [gatewayHost]: [ask] asks other relays for the object
+ * alone. [backoffKeyOf] names the pause of a relay as the transport does.
+ */
+private class RelayWeightsLookup(
+    private val codec: OhttpCodec,
+    private val sender: OhttpSender,
+    private val gatewayHost: String,
+    private val backoffKeyOf: (String) -> String,
+) {
+    /** Whether the pause of [relay] runs now ([RelayBackoff.check] refuses it); nothing is noted. */
+    private fun isPausedNow(relay: String): Boolean =
+        runCatching { RelayBackoff.check(backoffKeyOf(relay), codec = codec) }.isFailure
+
+    /**
+     * Asks up to [MAX_WEIGHTS_ONLY_SOURCES] of [rest] (relay and envelope URL of the sources after the one that
+     * gave the key) for the object alone, with the key fetch's [headers], when the codec names relays for it
+     * ([OhttpCodec.relayWeightsSources]: one is due). Each is asked for at most
+     * [WEIGHTS_ONLY_SOURCE_TIMEOUT_MS] and half of what the key fetch has left of its [deadline], never while
+     * excluded or paused, and only those count; its envelope is verified like any other and its key is not
+     * used. A 429 of such a fetch pauses the relay as on any other fetch; a pause found before the fetch is
+     * never noted again. Nothing here fails the key fetch.
+     */
+    suspend fun ask(
+        rest: List<Pair<String, String>>,
+        headers: List<Pair<String, String>>,
+        deadline: CallDeadline,
+    ) {
+        val wanted =
+            if (rest.isEmpty()) {
+                emptyList()
+            } else {
+                runCatching { codec.relayWeightsSources(gatewayHost, nowSeconds()) }.getOrDefault(emptyList())
+            }
+        val askable =
+            rest
+                .asSequence()
+                .filter { (relay, _) -> relay in wanted && codec.relayPermitted(gatewayHost, relay) }
+                .filter { (relay, _) -> !isPausedNow(relay) }
+        for ((relay, url) in askable.take(MAX_WEIGHTS_ONLY_SOURCES)) {
+            val leftMs = deadline.remainingMsOrNull() ?: return
+            val taken =
+                runCatching {
+                    val timeoutMs = minOf(leftMs / 2, WEIGHTS_ONLY_SOURCE_TIMEOUT_MS).coerceAtLeast(1)
+                    codec.takeRelayWeights(gatewayHost, sender.get(url, headers, timeoutMs), nowSeconds())
+                }
+            taken.exceptionOrNull()?.let { failure ->
+                if (failure is CancellationException) throw failure
+                if (failure is OhttpException) RelayBackoff.noteIfRateLimited(backoffKeyOf(relay), failure, codec)
+            }
+            if (taken.getOrDefault(false)) return
+        }
+    }
+
+    /** The time an envelope is verified at: when it arrived. */
+    private fun nowSeconds(): Long = System.currentTimeMillis() / LOOKUP_MILLIS_PER_SECOND
+}
+
 private class CallDeadline(
     timeoutMs: Int,
 ) {

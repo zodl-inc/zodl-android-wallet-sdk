@@ -47,8 +47,9 @@ interface OhttpCodec {
 
     /**
      * The relays to ask for the version 2 relay weights object alone, after a key fetch for [gatewayHost]
-     * succeeded, at [nowSeconds] (Unix time). Empty (the default) unless the fetched envelope gave no valid
-     * object and one is due: none is in force, or the one in force is in the last quarter of its validity.
+     * succeeded with an envelope that gave no valid object ([OhttpVerifiedKey.weightsSupplied] false), at
+     * [nowSeconds] (Unix time). Empty (the default) unless one is due: none is held, or the newest one held is
+     * in the last quarter of its validity.
      * Never an excluded relay or one of weight 0. The caller asks at most two of them, briefly, with
      * [takeRelayWeights].
      */
@@ -393,12 +394,16 @@ class OhttpCodecResponse(
  * @property network `mainnet` or `testnet`
  * @property suite the KEM id of the key's suite ([OhttpSealedRequest.SUITE_CLASSIC],
  *   [OhttpSealedRequest.SUITE_HYBRID]), [OhttpSealedRequest.SUITE_UNPINNED] when not known
+ * @property weightsSupplied whether the envelope gave a version 2 relay weights object that was taken (or is
+ *   the one held); a key fetch whose envelope gave none looks for the object alone through other relays while
+ *   one is due ([OhttpCodec.relayWeightsSources])
  */
 class OhttpVerifiedKey(
     val key: ByteArray,
     val notAfter: Long,
     val network: String,
     val suite: Int = OhttpSealedRequest.SUITE_UNPINNED,
+    val weightsSupplied: Boolean = false,
 )
 
 /**

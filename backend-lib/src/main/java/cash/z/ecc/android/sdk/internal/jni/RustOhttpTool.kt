@@ -264,7 +264,15 @@ class RustOhttpTool private constructor() : OhttpCodec {
         nowSeconds: Long,
     ): OhttpVerifiedKey =
         translating { Companion.verifyKeyConfig(PROFILE_ANDROID, gatewayHost, envelopeJson, nowSeconds) }
-            .let { OhttpVerifiedKey(key = it.key, notAfter = it.notAfter, network = it.network, suite = it.suite) }
+            .let {
+                OhttpVerifiedKey(
+                    key = it.key,
+                    notAfter = it.notAfter,
+                    network = it.network,
+                    suite = it.suite,
+                    weightsSupplied = it.weightsSupplied,
+                )
+            }
 
     override fun keyConfigDnsName(gatewayHost: String): String =
         translating { nativeKeyConfigDnsName(gatewayHost) }
