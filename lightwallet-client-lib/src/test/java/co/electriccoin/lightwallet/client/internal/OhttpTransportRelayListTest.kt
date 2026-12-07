@@ -393,7 +393,8 @@ class OhttpTransportRelayListTest {
     fun `a call whose time runs out while sealing frees the opener and draws no relay`() {
         val slow =
             object : co.electriccoin.lightwallet.client.OhttpCodec by codec {
-                override fun encapsulate(
+                override fun encapsulateFor(
+                    gatewayHost: String,
                     key: ByteArray,
                     request: OhttpCodecRequest,
                     pinnedSuite: Int,
@@ -418,7 +419,8 @@ class OhttpTransportRelayListTest {
         val tooLarge = OhttpRequestTooLargeException("over the cap")
         val failing =
             object : co.electriccoin.lightwallet.client.OhttpCodec by codec {
-                override fun encapsulate(
+                override fun encapsulateFor(
+                    gatewayHost: String,
                     key: ByteArray,
                     request: OhttpCodecRequest,
                     pinnedSuite: Int,
@@ -726,5 +728,88 @@ class OhttpTransportRelayListTest {
         assertEquals("not moved: there is no other relay", 1, sender.postCalls.size)
         assertEquals(0, single.chooseCalls)
         assertTrue(single.relayFailures.isEmpty())
+    }
+
+    @Test
+    fun `the one relay of a network takes no post while it is excluded`() {
+        val single = FakeOhttpCodec()
+        val relay = checkNotNull(single.relayUrlFor("ohttp-gateway-testnet.example"))
+        single.excludedRelays += relay
+        val transport =
+            OhttpTransport(
+                relay,
+                "ohttp-gateway-testnet.example",
+                single,
+                sender,
+                initialKey = FakeOhttpCodec.KEY,
+            )
+
+        assertFailsWith<OhttpException> { runBlocking { transport.roundTrip(request, 10_000) } }
+        assertTrue(sender.postCalls.isEmpty())
+
+        // Permitted again (the object expired, or a newer one lists it): the post goes through.
+        single.excludedRelays.clear()
+        sender.queuePost { "answer".toByteArray() }
+        runBlocking { transport.roundTrip(request, 10_000) }
+        assertEquals(listOf(relay), posted())
+    }
+
+    @Test
+    fun `the key fetch follows the codec's order of sources`() {
+        // As the core's draw with version 2 relay weights on: another relay first, an excluded one left out.
+        codec.keySourceOrder = listOf(relayC, relayA)
+        sender.queueGet { throw OhttpException("Relay/gateway returned HTTP 503", 503) }
+        sender.queueGet { "envelope".toByteArray() }
+
+        runBlocking { transport(initialKey = null).keyConfig() }
+
+        assertEquals(
+            listOf(
+                "https://relay-list-c.example/ohttp-configs/signed",
+                "https://relay-list-a.example/ohttp-configs/signed",
+            ),
+            sender.getCalls.map { it.first },
+        )
+    }
+
+    @Test
+    fun `a key fetch asks other relays for the relay weights object alone while one is due`() {
+        // The core names the relays worth asking: the envelope gave no valid object and one is due.
+        codec.weightsSources = listOf(relayA, relayB, relayC)
+        codec.weightsTaken = false
+        sender.queueGet { "envelope".toByteArray() }
+        sender.queueGet { "weights-b".toByteArray() }
+        sender.queueGet { throw SocketTimeoutException("no answer") }
+
+        val key = runBlocking { transport(initialKey = null).keyConfig() }
+
+        // The key is the first source's; the two others were asked for the object alone, and a failure there
+        // fails nothing.
+        assertTrue(key.contentEquals(FakeOhttpCodec.KEY))
+        assertEquals(
+            listOf(
+                "https://relay-list-a.example/ohttp-configs/signed",
+                "https://relay-list-b.example/ohttp-configs/signed",
+                "https://relay-list-c.example/ohttp-configs/signed",
+            ),
+            sender.getCalls.map { it.first },
+        )
+        assertEquals(listOf("weights-b"), codec.weightsEnvelopes.map { String(it) })
+        assertTrue(sender.getCalls.drop(1).all { it.third <= 2_000 })
+    }
+
+    @Test
+    fun `no relay is asked for the relay weights object when none is due or one was just taken`() {
+        sender.queueGet { "envelope".toByteArray() }
+        runBlocking { transport(initialKey = null).keyConfig() }
+        assertEquals(1, sender.getCalls.size)
+
+        // Due: the first other relay gives a valid object, so the next one is not asked.
+        codec.weightsSources = listOf(relayB, relayC)
+        sender.queueGet { "envelope".toByteArray() }
+        sender.queueGet { "weights-b".toByteArray() }
+        runBlocking { transport(initialKey = null).keyConfig() }
+        assertEquals(3, sender.getCalls.size)
+        assertEquals(1, codec.weightsEnvelopes.size)
     }
 }

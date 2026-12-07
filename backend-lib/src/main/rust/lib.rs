@@ -135,6 +135,7 @@ mod ohttp;
 mod ohttp_config;
 mod ohttp_hosts;
 mod ohttp_pq;
+mod ohttp_relay_sources;
 mod payment_uri;
 mod pczt_txid;
 mod proposal_error;

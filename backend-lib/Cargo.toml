@@ -150,7 +150,7 @@ zcash_encoding = "0.5"
 # of policy version 2 carries (Ed25519 and ML-DSA-87, per-relay exclusion), with its state kept in
 # the state directory (`src/main/rust/ohttp_config.rs`). Both features are unstable (not covered by
 # semantic versioning).
-zodl-ohttp-client = { version = "2.7.0", default-features = false, features = ["unstable-anti-rollback", "unstable-relay-weights-v2"] }
+zodl-ohttp-client = { version = "=2.7.0", default-features = false, features = ["unstable-anti-rollback", "unstable-relay-weights-v2"] }
 tonic = "0.14"
 
 # Logging

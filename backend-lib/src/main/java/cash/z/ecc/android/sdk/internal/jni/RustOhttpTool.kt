@@ -125,6 +125,20 @@ class RustOhttpTool private constructor() : OhttpCodec {
 
     override fun relaysFor(gatewayHost: String): List<String> = nativeRelaysFor(gatewayHost).toList()
 
+    override fun keySourcesFor(gatewayHost: String): List<String> =
+        nativeKeySourcesFor(PROFILE_ANDROID, gatewayHost).toList()
+
+    override fun relayWeightsSources(
+        gatewayHost: String,
+        nowSeconds: Long,
+    ): List<String> = nativeRelayWeightsSources(gatewayHost, nowSeconds).toList()
+
+    override fun takeRelayWeights(
+        gatewayHost: String,
+        envelope: ByteArray,
+        nowSeconds: Long,
+    ): Boolean = translating { nativeTakeRelayWeights(PROFILE_ANDROID, gatewayHost, envelope, nowSeconds) }
+
     override fun chooseRelayFor(gatewayHost: String): String? = nativeChooseRelayFor(gatewayHost)
 
     override fun chooseRelayWhere(
@@ -285,6 +299,20 @@ class RustOhttpTool private constructor() : OhttpCodec {
         key: ByteArray,
         request: OhttpCodecRequest,
         pinnedSuite: Int,
+    ): OhttpSealedRequest = seal(null, key, request, pinnedSuite)
+
+    override fun encapsulateFor(
+        gatewayHost: String,
+        key: ByteArray,
+        request: OhttpCodecRequest,
+        pinnedSuite: Int,
+    ): OhttpSealedRequest = seal(gatewayHost, key, request, pinnedSuite)
+
+    private fun seal(
+        gatewayHost: String?,
+        key: ByteArray,
+        request: OhttpCodecRequest,
+        pinnedSuite: Int,
     ): OhttpSealedRequest =
         translating(sealing = true) {
             Companion.encapsulate(
@@ -297,6 +325,7 @@ class RustOhttpTool private constructor() : OhttpCodec {
                 OhttpFields.pack(request.headers),
                 request.body,
                 pinnedSuite,
+                gatewayHost,
             )
         }.let { OhttpSealedRequest(body = it.body, opener = ResponseOpenerImpl(it.opener), suite = it.suite) }
 
@@ -485,6 +514,7 @@ class RustOhttpTool private constructor() : OhttpCodec {
             headers: ByteArray,
             body: ByteArray,
             pinnedSuite: Int,
+            gatewayHost: String?,
         ): JniOhttpSealed
 
         @JvmStatic
@@ -678,6 +708,40 @@ class RustOhttpTool private constructor() : OhttpCodec {
          */
         @JvmStatic
         private external fun nativeRelaysFor(gatewayHost: String): Array<String>
+
+        /**
+         * The relays to fetch the signed key configuration of [gatewayHost] through, in the order to try them:
+         * the list order, or with version 2 relay weights on the core's draw (no excluded relay, the first drawn
+         * among the relays above weight 0, those of weight 0 last).
+         */
+        @JvmStatic
+        private external fun nativeKeySourcesFor(
+            profile: Int,
+            gatewayHost: String,
+        ): Array<String>
+
+        /**
+         * The relays to ask for the version 2 relay weights object alone after a key fetch for [gatewayHost]:
+         * empty unless the envelope gave no valid object and one is due (none in force, or the one in force in
+         * the last quarter of its validity); never an excluded relay or one of weight 0.
+         */
+        @JvmStatic
+        private external fun nativeRelayWeightsSources(
+            gatewayHost: String,
+            nowSecs: Long,
+        ): Array<String>
+
+        /**
+         * Verifies the envelope of another source and takes its relay weights object (its key is not used);
+         * whether it gave a valid one.
+         */
+        @JvmStatic
+        private external fun nativeTakeRelayWeights(
+            profile: Int,
+            gatewayHost: String,
+            envelope: ByteArray,
+            nowSecs: Long,
+        ): Boolean
 
         /** The relay for one post to [gatewayHost] (a fresh choice per call with a relay list), or null. */
         @JvmStatic

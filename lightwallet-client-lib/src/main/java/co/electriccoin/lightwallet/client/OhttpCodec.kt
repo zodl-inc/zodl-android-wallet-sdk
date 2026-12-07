@@ -38,6 +38,39 @@ interface OhttpCodec {
     fun relaysFor(gatewayHost: String): List<String> = listOfNotNull(relayUrlFor(gatewayHost))
 
     /**
+     * The relays to fetch the signed key configuration of [gatewayHost] through, in the order to try them. By
+     * default [relaysFor] (the list order, the stable relay first). With version 2 relay weights on, the native
+     * core's own order: no excluded relay, the first drawn at random among the relays above weight 0, those of
+     * weight 0 last. Each is still checked with [relayPermitted] right before its fetch.
+     */
+    fun keySourcesFor(gatewayHost: String): List<String> = relaysFor(gatewayHost)
+
+    /**
+     * The relays to ask for the version 2 relay weights object alone, after a key fetch for [gatewayHost]
+     * succeeded, at [nowSeconds] (Unix time). Empty (the default) unless the fetched envelope gave no valid
+     * object and one is due: none is in force, or the one in force is in the last quarter of its validity.
+     * Never an excluded relay or one of weight 0. The caller asks at most two of them, briefly, with
+     * [takeRelayWeights].
+     */
+    fun relayWeightsSources(
+        gatewayHost: String,
+        nowSeconds: Long,
+    ): List<String> = emptyList()
+
+    /**
+     * Verifies [envelope] (a key-configuration envelope of [gatewayHost] from another source) at [nowSeconds]
+     * like [verifyKeyConfig] and takes the relay weights object it carries; its key is not used. Whether it
+     * gave a valid object. False by default.
+     *
+     * @throws KeyConfigVerificationFailedException if the envelope is rejected
+     */
+    fun takeRelayWeights(
+        gatewayHost: String,
+        envelope: ByteArray,
+        nowSeconds: Long,
+    ): Boolean = false
+
+    /**
      * The relay to post ONE request to [gatewayHost] through: with a relay list a fresh random choice on
      * every call, each relay an equal share, passed on while the relay drawn is held out after a failure
      * or paused by a `Retry-After`; with one relay (the default), [relayUrlFor]. Use the string for that
@@ -169,6 +202,20 @@ interface OhttpCodec {
         request: OhttpCodecRequest,
         pinnedSuite: Int = OhttpSealedRequest.SUITE_UNPINNED,
     ): OhttpSealedRequest
+
+    /**
+     * [encapsulate] for a request that goes to the gateway [gatewayHost]: a [key] that is no longer its
+     * network's current one (replaced by a newer key while a transport still holds it) is then held to that
+     * network's post-quantum floor, not to the strictest floor of any network. The default is [encapsulate].
+     *
+     * @throws OhttpException as [encapsulate]
+     */
+    fun encapsulateFor(
+        gatewayHost: String,
+        key: ByteArray,
+        request: OhttpCodecRequest,
+        pinnedSuite: Int = OhttpSealedRequest.SUITE_UNPINNED,
+    ): OhttpSealedRequest = encapsulate(key, request, pinnedSuite)
 
     /**
      * Records that the relay at [relayUrl] asked for [delayMs] before the next request (an outer

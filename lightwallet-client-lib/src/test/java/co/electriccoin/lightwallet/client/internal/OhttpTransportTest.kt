@@ -554,7 +554,8 @@ class OhttpTransportTest {
         val tooLarge = OhttpException("an answer larger than 10485760 bytes")
         val failing =
             object : co.electriccoin.lightwallet.client.OhttpCodec by codec {
-                override fun encapsulate(
+                override fun encapsulateFor(
+                    gatewayHost: String,
                     key: ByteArray,
                     request: OhttpCodecRequest,
                     pinnedSuite: Int,

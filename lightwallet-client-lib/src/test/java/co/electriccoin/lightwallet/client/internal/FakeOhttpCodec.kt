@@ -210,6 +210,32 @@ internal class FakeOhttpCodec(
         relayList.takeIf { it.isNotEmpty() && gatewayHost == "ohttp-gateway-testnet.example" }
             ?: listOfNotNull(relayUrlFor(gatewayHost))
 
+    /** What [keySourcesFor] answers; null (the default) for the list order of [relaysFor]. */
+    var keySourceOrder: List<String>? = null
+
+    override fun keySourcesFor(gatewayHost: String): List<String> = keySourceOrder ?: relaysFor(gatewayHost)
+
+    /** What [relayWeightsSources] answers: the relays to ask for the relay weights object alone. */
+    var weightsSources: List<String> = emptyList()
+
+    /** The envelopes handed to [takeRelayWeights], and what it answers (whether one gave a valid object). */
+    val weightsEnvelopes = mutableListOf<ByteArray>()
+    var weightsTaken = true
+
+    override fun relayWeightsSources(
+        gatewayHost: String,
+        nowSeconds: Long,
+    ): List<String> = weightsSources
+
+    override fun takeRelayWeights(
+        gatewayHost: String,
+        envelope: ByteArray,
+        nowSeconds: Long,
+    ): Boolean {
+        weightsEnvelopes.add(envelope)
+        return weightsTaken
+    }
+
     override fun chooseRelayFor(gatewayHost: String): String? {
         chooseCalls++
         return choices.removeFirstOrNull() ?: relayUrlFor(gatewayHost)

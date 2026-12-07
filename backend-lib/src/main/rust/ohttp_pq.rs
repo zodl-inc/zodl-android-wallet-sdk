@@ -129,32 +129,48 @@ fn forget_key(network: Network) {
     POOL.remove(network);
 }
 
-/// The floor a sealing to `config` is held to: the floor of the network whose verified key it is;
-/// for a key no network verified in this process, `pq1` as soon as any network requires the
-/// version 2 envelope or has a floor (fail closed), else none.
-pub(crate) fn floor_for(config: &SuiteKeyConfig) -> PqFloor {
+/// The floor a sealing to `config` is held to: the floor of the network whose verified key it is.
+/// For a key that is not a network's registered one (rotated out while a transport still holds
+/// it, say):
+/// - of a known `network` without the version 2 envelope: that network's own floor, the higher
+///   of its configured floor and the floor its registered key was verified under;
+/// - of a known `network` with the version 2 envelope: `pq1` (fail closed);
+/// - of no known network: `pq1` as soon as any network requires the version 2 envelope or has
+///   a floor (fail closed), else none.
+pub(crate) fn floor_for(config: &SuiteKeyConfig, network: Option<Network>) -> PqFloor {
     // The lock on the keys is released before the version 2 settings are read: their writer
     // (`configure_envelope_v2`) takes the keys' lock while it holds theirs.
-    let registered = KEYS
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .iter()
-        .flatten()
-        .find(|k| k.config == *config)
-        .map(|k| k.floor);
+    let (registered, of_network) = {
+        let keys = KEYS.lock().unwrap_or_else(PoisonError::into_inner);
+        (
+            keys.iter()
+                .flatten()
+                .find(|k| k.config == *config)
+                .map(|k| k.floor),
+            network.and_then(|n| keys[slot(n)].as_ref().map(|k| k.floor)),
+        )
+    };
     if let Some(floor) = registered {
         return floor;
     }
-    if envelope_v2_any()
-        || FLOORS
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .iter()
-            .any(|f| *f > PqFloor::None)
-    {
-        PqFloor::Pq1
-    } else {
-        PqFloor::None
+    match network {
+        Some(network) if envelope_v2(network).is_none() => {
+            pq_floor(network).max(of_network.unwrap_or(PqFloor::None))
+        }
+        Some(_) => PqFloor::Pq1,
+        None => {
+            if envelope_v2_any()
+                || FLOORS
+                    .read()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .iter()
+                    .any(|f| *f > PqFloor::None)
+            {
+                PqFloor::Pq1
+            } else {
+                PqFloor::None
+            }
+        }
     }
 }
 
@@ -930,16 +946,21 @@ pub(crate) fn accept_envelope_v2(
     weights: Option<&OhttpConfig>,
 ) -> Result<EnvelopeV2Key, Error> {
     let accepted = verifier.accept(body, now)?;
+    // Whether this envelope gave a valid relay weights object: a key fetch that got none looks
+    // for the object alone elsewhere while one is due (`ohttp_relay_sources`).
+    let mut supplied = false;
     if let Some(config) = weights.filter(|c| c.relay_weights_pq_key().is_some()) {
         match config.take_relay_weights_v2_from_envelope_v2_for(verifier.network(), &accepted, now)
         {
-            Ok(_) | Err(RelayWeightsV2Refused::Absent) => {}
+            Ok(_) => supplied = true,
+            Err(RelayWeightsV2Refused::Absent) => {}
             Err(refused) => tracing::debug!(
                 reason = %refused,
                 "OHTTP relay weights object of the envelope not taken"
             ),
         }
     }
+    crate::ohttp_relay_sources::note_envelope(verifier.network(), supplied);
     let floor = accepted.floor();
     let config = select_key(accepted.configs(), selection, floor)?;
     Ok(EnvelopeV2Key {
@@ -1784,7 +1805,7 @@ pub(crate) mod tests {
         )
         .unwrap();
         register_key(Network::Testnet, &classic, PqFloor::None);
-        assert_eq!(floor_for(&classic), PqFloor::None);
+        assert_eq!(floor_for(&classic, None), PqFloor::None);
         let changed = EnvelopeV2Values {
             min_signing_generation: 1,
             ..values(1)
@@ -1794,10 +1815,19 @@ pub(crate) mod tests {
             &first,
             &envelope_v2(Network::Testnet).unwrap()
         ));
-        assert_eq!(floor_for(&classic), PqFloor::Pq1);
+        assert_eq!(floor_for(&classic, None), PqFloor::Pq1);
+        // Named for its network: testnet reads version 2, so its unregistered key stays at pq1;
+        // mainnet does not and has no floor, so a key of mainnet is not held to testnet's.
+        assert_eq!(floor_for(&classic, Some(Network::Testnet)), PqFloor::Pq1);
+        assert_eq!(floor_for(&classic, Some(Network::Mainnet)), PqFloor::None);
+        // A mainnet key verified under pq1 (a version 1 document with the hybrid key, the floor
+        // configured): a key it replaced is held to that floor.
+        register_key(Network::Mainnet, &config, PqFloor::Pq1);
+        assert_eq!(floor_for(&classic, Some(Network::Mainnet)), PqFloor::Pq1);
+        forget_key(Network::Mainnet);
         // Off: an unregistered key has no floor again.
         configure_envelope_v2(None, None, None).unwrap();
-        assert_eq!(floor_for(&classic), PqFloor::None);
+        assert_eq!(floor_for(&classic, None), PqFloor::None);
     }
 
     #[test]
@@ -1809,7 +1839,7 @@ pub(crate) mod tests {
         std::thread::scope(|scope| {
             scope.spawn(|| {
                 while !stop.load(Ordering::Relaxed) {
-                    let _ = floor_for(&unregistered);
+                    let _ = floor_for(&unregistered, None);
                 }
             });
             for i in 0..50 {

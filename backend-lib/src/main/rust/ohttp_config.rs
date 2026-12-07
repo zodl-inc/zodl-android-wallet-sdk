@@ -144,13 +144,13 @@ pub(crate) fn install(mainnet: NetworkValues, testnet: NetworkValues) -> Result<
     let mut installed = INSTALLED.write().unwrap_or_else(PoisonError::into_inner);
     match installed.as_ref() {
         None => {
-            *installed = Some(Installed::new(networks));
+            // Published with the version 2 relay weights keys and with their state loaded, so
+            // that no reader gets the configuration before the stored exclusions apply.
+            *installed = Some(effective_installed(Arc::new(networks)));
         }
         Some(current) if *current.base == networks => return Ok(()),
         Some(_) => return Err(InstallError::AlreadyInstalled),
     }
-    drop(installed);
-    refresh_relay_weights_v2();
     Ok(())
 }
 
@@ -236,9 +236,12 @@ fn log_relay_weights_v2_event(event: RelayWeightsV2Event) {
     tracing::warn!(event = ?event, "OHTTP relay weights version 2 state");
 }
 
-/// Applies the settings of [`set_relay_weights_v2`] to the installed configuration and loads the
-/// state of each network that reads version 2 relay weights, once per process.
-fn refresh_relay_weights_v2() {
+/// `base` as it is installed: read with the version 2 relay weights keys of
+/// [`set_relay_weights_v2`], the state of each network that reads version 2 relay weights
+/// loaded (once per process) before this returns. The caller holds the lock of the installed
+/// configuration and publishes the result, so the state is in place before any reader has the
+/// configuration (the crate keeps it by the keys and the relay list, not by the instance).
+fn effective_installed(base: Arc<OhttpNetworks>) -> Installed {
     static OBSERVER: std::sync::Once = std::sync::Once::new();
     OBSERVER.call_once(|| {
         set_relay_weights_v2_observer(log_relay_weights_v2_event);
@@ -247,19 +250,7 @@ fn refresh_relay_weights_v2() {
         .read()
         .unwrap_or_else(PoisonError::into_inner)
         .clone();
-    let networks = {
-        let mut installed = INSTALLED.write().unwrap_or_else(PoisonError::into_inner);
-        let Some(current) = installed.as_ref() else {
-            return;
-        };
-        let effective = with_relay_weights_v2(&current.base, &weights);
-        if effective != *current.networks {
-            let next = Installed::with(Arc::clone(&current.base), Arc::new(effective));
-            *installed = Some(next);
-        }
-        installed.as_ref().map(|i| Arc::clone(&i.networks))
-    };
-    let Some(networks) = networks else { return };
+    let networks = with_relay_weights_v2(&base, &weights);
     for network in [Network::Mainnet, Network::Testnet] {
         let (Some(w), Some(config)) = (
             &weights[weights_slot(network)],
@@ -270,6 +261,25 @@ fn refresh_relay_weights_v2() {
             continue;
         };
         load_relay_weights_v2(network, config, w);
+    }
+    if networks == *base {
+        Installed::with(Arc::clone(&base), base)
+    } else {
+        Installed::with(base, Arc::new(networks))
+    }
+}
+
+/// Applies the settings of [`set_relay_weights_v2`] to the installed configuration (after they
+/// changed), its relay weights states loaded first. The installed configuration and its host
+/// lists stay as they are when the result is the same.
+fn refresh_relay_weights_v2() {
+    let mut installed = INSTALLED.write().unwrap_or_else(PoisonError::into_inner);
+    let Some(current) = installed.as_ref() else {
+        return;
+    };
+    let next = effective_installed(Arc::clone(&current.base));
+    if *next.networks != *current.networks {
+        *installed = Some(next);
     }
 }
 
