@@ -18,6 +18,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use zodl_ohttp_client::{Network, OhttpConfig, RelayWeightsStatus, SignedConfigUrlRule};
 
+/// How far ahead an object held but not valid yet is looked for ([`weights_only_sources`]): an
+/// object is signed with its validity starting at most a few minutes ahead.
+const HELD_LOOKAHEAD_SECS: u64 = 15 * 60;
+
 /// Per network (mainnet, testnet): the last accepted version 2 envelope gave a relay weights
 /// object that was taken (or is the one held).
 static SUPPLIED: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)];
@@ -74,17 +78,23 @@ pub(crate) fn weights_only_sources(config: &OhttpConfig, supplied: bool, now: u6
     if supplied || config.relay_weights_pq_key().is_none() {
         return Vec::new();
     }
-    let held = match config.relay_weights_at(now) {
+    let in_force = match config.relay_weights_at(now) {
         RelayWeightsStatus::Block(held) => Some(held),
         _ => None,
     };
-    if let Some(held) = &held {
+    // The crate's rule looks at the newest object held, which may be one that is not valid yet
+    // (it is not exposed): an object that comes into force within `HELD_LOOKAHEAD_SECS` counts.
+    let newest = match config.relay_weights_at(now.saturating_add(HELD_LOOKAHEAD_SECS)) {
+        RelayWeightsStatus::Block(held) => Some(held),
+        _ => None,
+    };
+    if let Some(held) = newest.as_ref().or(in_force.as_ref()) {
         let span = held.not_after().saturating_sub(held.not_before());
         if now < held.not_after().saturating_sub(span / 4) {
             return Vec::new();
         }
     }
-    let weights = held.map(|held| held.weights());
+    let weights = in_force.map(|held| held.weights());
     config
         .relays()
         .iter()

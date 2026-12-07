@@ -292,8 +292,8 @@ internal class OhttpTransport(
      * one that gave the key) for the version 2 relay weights object alone, when the codec names relays for it
      * ([OhttpCodec.relayWeightsSources]: the envelope gave no valid object and one is due). Each is asked for
      * at most [WEIGHTS_ONLY_SOURCE_TIMEOUT_MS] and half of what the key fetch has left, never while excluded
-     * or paused; its envelope is verified like any other and its key is not used. Nothing here fails the key
-     * fetch.
+     * or paused; its envelope is verified like any other and its key is not used. A 429 pauses the relay as on
+     * any other fetch. Nothing here fails the key fetch.
      */
     private suspend fun lookForRelayWeights(
         rest: List<Pair<String, String>>,
@@ -315,7 +315,11 @@ internal class OhttpTransport(
                     val timeoutMs = minOf(leftMs / 2, WEIGHTS_ONLY_SOURCE_TIMEOUT_MS).coerceAtLeast(1)
                     codec.takeRelayWeights(gatewayHost, sender.get(url, headers, timeoutMs), currentSeconds())
                 }
-            taken.exceptionOrNull()?.let { if (it is CancellationException) throw it }
+            taken.exceptionOrNull()?.let { failure ->
+                if (failure is CancellationException) throw failure
+                // A 429 here pauses the relay like one on any other fetch.
+                if (failure is OhttpException) RelayBackoff.noteIfRateLimited(backoffKeyOf(relay), failure, codec)
+            }
             if (taken.getOrDefault(false)) return
         }
     }

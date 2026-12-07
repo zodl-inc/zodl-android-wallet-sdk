@@ -299,14 +299,14 @@ fn take_relay_weights(
     let Some(verifier) = ohttp_pq::envelope_v2(network) else {
         return Ok(false);
     };
-    ohttp_pq::accept_envelope_v2(
+    let accepted = ohttp_pq::accept_envelope_v2(
         &verifier,
         body,
         now_secs,
         &profile.key_selection,
         networks.get(network),
     )?;
-    Ok(crate::ohttp_relay_sources::supplied(network))
+    Ok(accepted.weights_supplied)
 }
 
 /// The relays to fetch the signed key configuration of the gateway `host` through, in the order

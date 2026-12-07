@@ -932,6 +932,9 @@ pub(crate) struct EnvelopeV2Key {
     pub config: SuiteKeyConfig,
     pub floor: PqFloor,
     pub not_after: u64,
+    /// Whether this envelope gave a version 2 relay weights object that was taken (or is the one
+    /// held).
+    pub weights_supplied: bool,
 }
 
 /// Accepts the version 2 envelope `body` at `now` (Unix seconds) with `verifier` (its state
@@ -967,6 +970,7 @@ pub(crate) fn accept_envelope_v2(
         config,
         floor,
         not_after: accepted.not_after(),
+        weights_supplied: supplied,
     })
 }
 
