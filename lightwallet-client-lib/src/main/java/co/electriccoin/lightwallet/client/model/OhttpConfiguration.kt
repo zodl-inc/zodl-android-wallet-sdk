@@ -69,8 +69,9 @@ import java.util.Locale
  * @param relayWeightsPublicKeyPq the ML-DSA-87 key of the gateway's version 2 relay weights objects, or null.
  *   With it and the version 2 envelope on (and [relayWeightsPublicKey], the Ed25519 half), the relays' shares
  *   and exclusions come from the version 2 object the envelope carries; without it, or with a key the
- *   configuration cannot use (no Ed25519 half, the other network's key), the network stays on version 1
- *   relay weights (never a configuration error).
+ *   configuration cannot use (a malformed one, no Ed25519 half, the other network's key), the network stays
+ *   on version 1 relay weights, logged by field name (never a configuration error): the exclusions of
+ *   version 2 objects then do not apply.
  */
 @Suppress("LongParameterList")
 @OptIn(ExperimentalPostQuantumOhttp::class)

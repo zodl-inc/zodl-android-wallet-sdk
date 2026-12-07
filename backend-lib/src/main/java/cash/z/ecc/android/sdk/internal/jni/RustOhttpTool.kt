@@ -635,7 +635,7 @@ class RustOhttpTool private constructor() : OhttpCodec {
 
         /**
          * Lets the sender-context pool fill and fills it in the background (nothing is prepared without a hybrid
-         * key); from then on it refills only after a context was used. Returns at once.
+         * key); from then on it refills only when a request asks it for one. Returns at once.
          */
         fun poolWarmNative() = nativePoolWarm()
 

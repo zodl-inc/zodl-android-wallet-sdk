@@ -158,9 +158,9 @@ object Ohttp {
 
     /**
      * Lets the pool of sender contexts of the hybrid suite fill, and fills it in the background: call it when the
-     * app comes to the foreground (a sync start calls it too). From then on the pool refills only after a context
-     * was used. Returns at once; prepares nothing without a hybrid gateway key or while the native library is not
-     * loaded.
+     * app comes to the foreground (a sync start calls it too). From then on the pool refills only when a request
+     * asks it for one. Returns at once; prepares nothing without a hybrid gateway key or while the native
+     * library is not loaded.
      */
     @JvmStatic
     @ExperimentalPostQuantumOhttp

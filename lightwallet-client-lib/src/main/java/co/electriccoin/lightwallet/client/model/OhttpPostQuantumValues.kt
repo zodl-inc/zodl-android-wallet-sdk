@@ -15,7 +15,11 @@ enum class OhttpPqFloor(
     /** No floor: the classic suite is allowed (the default). */
     NONE("none"),
 
-    /** Only the post-quantum hybrid suite: a key configuration without it is refused, never sealed classic. */
+    /**
+     * Only the post-quantum hybrid suite: a key configuration without it is refused, never sealed classic. This
+     * holds for the SDK's own OHTTP transport; the routes the released sync engine makes on its own are not
+     * covered yet (see [OhttpNetworkConfiguration]).
+     */
     PQ1("pq1");
 
     companion object {
@@ -39,10 +43,14 @@ enum class OhttpPqFloor(
  * data; [toString] never shows it, so that a configuration can be logged.
  *
  * The text is not checked here. Its form is checked by the native library alone, when
- * `cash.z.ecc.android.sdk.Ohttp.configure` installs the configuration that carries the key (a key of another
- * form is refused there, naming the field and the rule, never the value): a configuration is built at startup
- * before the native library is loaded, and the rules have one implementation. Surrounding whitespace is
- * removed and the text is lower-cased, as for the other values of a configuration.
+ * `cash.z.ecc.android.sdk.Ohttp.configure` installs the configuration that carries the key: a configuration is
+ * built at startup before the native library is loaded, and the rules have one implementation. What a key of
+ * another form does there depends on the key. An envelope key ([OhttpEnvelopeV2Ed25519Key],
+ * [OhttpEnvelopeV2SlhDsaKey]) is refused, naming the field and the rule, never the value. A relay weights key
+ * ([OhttpRelayWeightsMlDsaKey]) is logged by field name and left out: the configuration is installed and the
+ * network stays on version 1 relay weights, so the exclusions of version 2 objects do not apply.
+ *
+ * Surrounding whitespace is removed and the text is lower-cased, as for the other values of a configuration.
  *
  * @property encoded the key's text, trimmed and lower case
  */

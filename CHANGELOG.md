@@ -30,7 +30,7 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `OhttpRelayWeightsMlDsaKey`, `OhttpPqFloor`; the form of a key is checked by the native library when the
   configuration is installed), and the suite of a key or a sealing is an `OhttpSuite`.
   Sender-context pool policy: up to 16 contexts per network, filled after Ohttp.warmSenderPool() (the app's
-  foreground; a sync start calls it) and refilled only after a context was used, at most 2 fill
+  foreground; a sync start calls it) and refilled only when a request asks it for one, at most 2 fill
   threads on devices of up to 4 cores (else 4), contexts older than 5 minutes (monotonic or wall clock) never
   used and dropped at the next take, refill, stats or clear, and dropped at once on a key change;
   Ohttp.clearSenderPool() (the app's background) empties it and stops refilling, also a refill that is running. The version 2
