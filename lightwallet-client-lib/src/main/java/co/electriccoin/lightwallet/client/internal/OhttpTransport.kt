@@ -295,6 +295,10 @@ internal class OhttpTransport(
      * or paused; its envelope is verified like any other and its key is not used. A 429 pauses the relay as on
      * any other fetch. Nothing here fails the key fetch.
      */
+    /** Whether the pause of [relay] runs now ([RelayBackoff.check] refuses it); nothing is noted. */
+    private fun isPausedNow(relay: String): Boolean =
+        runCatching { RelayBackoff.check(backoffKeyOf(relay), codec = codec) }.isFailure
+
     private suspend fun lookForRelayWeights(
         rest: List<Pair<String, String>>,
         deadline: CallDeadline,
@@ -306,18 +310,23 @@ internal class OhttpTransport(
                 runCatching { codec.relayWeightsSources(gatewayHost, currentSeconds()) }.getOrDefault(emptyList())
             }
         val headers = keyFetchHeaders + traceHeaders(profile.traceOnKeyFetch)
-        for ((relay, url) in rest.filter { it.first in wanted }.take(MAX_WEIGHTS_ONLY_SOURCES)) {
+        // Only a relay that is neither excluded nor paused now is asked, and only those count: a pause found
+        // here is never noted again (that would move its end forward).
+        val askable =
+            rest
+                .asSequence()
+                .filter { (relay, _) -> relay in wanted && codec.relayPermitted(gatewayHost, relay) }
+                .filter { (relay, _) -> !isPausedNow(relay) }
+        for ((relay, url) in askable.take(MAX_WEIGHTS_ONLY_SOURCES)) {
             val leftMs = deadline.remainingMsOrNull() ?: return
             val taken =
                 runCatching {
-                    if (!codec.relayPermitted(gatewayHost, relay)) return@runCatching false
-                    RelayBackoff.check(backoffKeyOf(relay), codec = codec)
                     val timeoutMs = minOf(leftMs / 2, WEIGHTS_ONLY_SOURCE_TIMEOUT_MS).coerceAtLeast(1)
                     codec.takeRelayWeights(gatewayHost, sender.get(url, headers, timeoutMs), currentSeconds())
                 }
             taken.exceptionOrNull()?.let { failure ->
                 if (failure is CancellationException) throw failure
-                // A 429 here pauses the relay like one on any other fetch.
+                // A 429 of this fetch pauses the relay like one on any other fetch.
                 if (failure is OhttpException) RelayBackoff.noteIfRateLimited(backoffKeyOf(relay), failure, codec)
             }
             if (taken.getOrDefault(false)) return

@@ -105,6 +105,42 @@ class OhttpTransportKeySourcesTest {
     }
 
     @Test
+    fun `a 429 on a fetch for the relay weights object alone pauses that relay`() {
+        // Relays of this test alone: the pause it leaves is process-wide.
+        val a = "https://relay-sources-429-a.example/relay"
+        val b = "https://relay-sources-429-b.example/relay"
+        val c = "https://relay-sources-429-c.example/relay"
+        val limited = FakeOhttpCodec().apply { relayList = listOf(a, b, c) }
+        limited.weightsSources = listOf(b, c)
+        limited.weightsTaken = false
+        val transport =
+            OhttpTransport(
+                relayUrl = a,
+                gatewayHost = "ohttp-gateway-testnet.example",
+                codec = limited,
+                sender = sender,
+                initialKey = null,
+            )
+        sender.queueGet { "envelope".toByteArray() }
+        sender.queueGet { throw OhttpException("rate limited", 429, retryAfterSeconds = 30) }
+        sender.queueGet { "weights-c".toByteArray() }
+
+        // The 429 fails nothing: the key is the first source's, and the next relay is still asked.
+        val key = runBlocking { transport.keyConfig() }
+        assertTrue(key.contentEquals(FakeOhttpCodec.KEY))
+
+        // The next key fetch passes over the paused relay, and asks one more in its place.
+        sender.queueGet { "envelope".toByteArray() }
+        sender.queueGet { "weights-c".toByteArray() }
+        runBlocking { transport.keyConfig(forceRefresh = true) }
+
+        assertEquals(
+            listOf("a", "b", "c", "a", "c").map { "https://relay-sources-429-$it.example/ohttp-configs/signed" },
+            sender.getCalls.map { it.first },
+        )
+    }
+
+    @Test
     fun `the one relay of a network takes no post while it is excluded`() {
         val single = FakeOhttpCodec()
         val relay = checkNotNull(single.relayUrlFor("ohttp-gateway-testnet.example"))
