@@ -267,11 +267,8 @@ internal class OhttpTransport(
                 paused ?: runCatching { fetchFromRelay(url, keyFetchShareMs(index, sources.size, leftMs)) }.fold(
                     onSuccess = { verified ->
                         // The key stands. Its envelope decides whether the relay weights object alone is
-                        // looked for further: one that gave a valid object needs no lookup.
-                        if (!verified.weightsSupplied) {
-                            val headers = keyFetchHeaders + traceHeaders(profile.traceOnKeyFetch)
-                            relayWeightsLookup.ask(sources.drop(index + 1), headers, deadline)
-                        }
+                        // looked for further.
+                        lookForRelayWeights(verified, sources.drop(index + 1), deadline)
                         return verified
                     },
                     onFailure = { failure ->
@@ -293,6 +290,19 @@ internal class OhttpTransport(
 
     /** [RelayWeightsLookup] for this transport's gateway. */
     private val relayWeightsLookup by lazy { RelayWeightsLookup(codec, sender, gatewayHost, ::backoffKeyOf) }
+
+    /**
+     * After the key [verified] came through a relay: [RelayWeightsLookup.ask] among [rest], when its envelope
+     * gave no valid relay weights object.
+     */
+    private suspend fun lookForRelayWeights(
+        verified: OhttpVerifiedKey,
+        rest: List<Pair<String, String>>,
+        deadline: CallDeadline,
+    ) {
+        if (verified.weightsSupplied) return
+        relayWeightsLookup.ask(rest, keyFetchHeaders + traceHeaders(profile.traceOnKeyFetch), deadline)
+    }
 
     /**
      * The time of the fetch through the [index]th of [count] relays, out of the [leftMs] the key fetch has
@@ -939,7 +949,6 @@ internal class OhttpTransport(
     }
 }
 
-/** What is left of one call's time; a call whose time is up fails as timed out. */
 /** The sources asked for the relay weights object alone after a key fetch, and the time of each. */
 private const val MAX_WEIGHTS_ONLY_SOURCES = 2
 private const val WEIGHTS_ONLY_SOURCE_TIMEOUT_MS = 2_000
@@ -1004,6 +1013,7 @@ private class RelayWeightsLookup(
     private fun nowSeconds(): Long = System.currentTimeMillis() / LOOKUP_MILLIS_PER_SECOND
 }
 
+/** What is left of one call's time; a call whose time is up fails as timed out. */
 private class CallDeadline(
     timeoutMs: Int,
 ) {
