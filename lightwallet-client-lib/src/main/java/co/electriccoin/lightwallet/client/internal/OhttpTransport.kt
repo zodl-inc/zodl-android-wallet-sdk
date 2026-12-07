@@ -15,6 +15,7 @@ import co.electriccoin.lightwallet.client.OhttpResponseHead
 import co.electriccoin.lightwallet.client.OhttpResponseTooLargeException
 import co.electriccoin.lightwallet.client.OhttpSealedRequest
 import co.electriccoin.lightwallet.client.OhttpSender
+import co.electriccoin.lightwallet.client.OhttpSuite
 import co.electriccoin.lightwallet.client.OhttpVerifiedKey
 import co.electriccoin.lightwallet.client.health.OhttpHealthCenter
 import co.electriccoin.lightwallet.client.health.OhttpHealthOutcome
@@ -156,12 +157,12 @@ internal class OhttpTransport(
      * (a move to another relay, the retry after a freshness refusal) is sealed under it or not at all.
      */
     private class CallSuitePin {
-        var suite: Int = OhttpSealedRequest.SUITE_UNPINNED
+        var suite: OhttpSuite = OhttpSuite.UNPINNED
             private set
 
         /** Records the suite of a sealing ([OhttpSealedRequest.SUITE_UNPINNED]: the codec named none). */
         fun sealed(sealed: OhttpSealedRequest) {
-            if (sealed.suite != OhttpSealedRequest.SUITE_UNPINNED) suite = sealed.suite
+            if (sealed.suite != OhttpSuite.UNPINNED) suite = sealed.suite
         }
     }
 

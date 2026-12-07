@@ -201,7 +201,7 @@ interface OhttpCodec {
     fun encapsulate(
         key: ByteArray,
         request: OhttpCodecRequest,
-        pinnedSuite: Int = OhttpSealedRequest.SUITE_UNPINNED,
+        pinnedSuite: OhttpSuite = OhttpSuite.UNPINNED,
     ): OhttpSealedRequest
 
     /**
@@ -215,7 +215,7 @@ interface OhttpCodec {
         gatewayHost: String,
         key: ByteArray,
         request: OhttpCodecRequest,
-        pinnedSuite: Int = OhttpSealedRequest.SUITE_UNPINNED,
+        pinnedSuite: OhttpSuite = OhttpSuite.UNPINNED,
     ): OhttpSealedRequest = encapsulate(key, request, pinnedSuite)
 
     /**
@@ -392,7 +392,7 @@ class OhttpCodecResponse(
  *   post-quantum hybrid suite (MLKEM1024-P384), which a key configuration that offers it is sealed under
  * @property notAfter Unix time (seconds) up to which the key may be used
  * @property network `mainnet` or `testnet`
- * @property suite the KEM id of the key's suite ([OhttpSealedRequest.SUITE_CLASSIC],
+ * @property suite the key's suite ([OhttpSealedRequest.SUITE_CLASSIC],
  *   [OhttpSealedRequest.SUITE_HYBRID]), [OhttpSealedRequest.SUITE_UNPINNED] when not known
  * @property weightsSupplied whether the envelope gave a version 2 relay weights object that was taken (or is
  *   the one held); a key fetch whose envelope gave none looks for the object alone through other relays while
@@ -402,7 +402,7 @@ class OhttpVerifiedKey(
     val key: ByteArray,
     val notAfter: Long,
     val network: String,
-    val suite: Int = OhttpSealedRequest.SUITE_UNPINNED,
+    val suite: OhttpSuite = OhttpSuite.UNPINNED,
     val weightsSupplied: Boolean = false,
 )
 
@@ -499,19 +499,45 @@ class OhttpResponseHead(
 class OhttpSealedRequest(
     val body: ByteArray,
     val opener: OhttpResponseOpener,
-    val suite: Int = SUITE_UNPINNED,
+    val suite: OhttpSuite = OhttpSuite.UNPINNED,
 ) {
     companion object {
         /** No suite yet: the request's first attempt. */
-        const val SUITE_UNPINNED: Int = 0
+        val SUITE_UNPINNED: OhttpSuite = OhttpSuite.UNPINNED
 
         /** The classic suite, DHKEM(X25519, HKDF-SHA256). */
-        const val SUITE_CLASSIC: Int = 0x0020
+        val SUITE_CLASSIC: OhttpSuite = OhttpSuite.CLASSIC
 
         /** The post-quantum hybrid suite MLKEM1024-P384. */
-        const val SUITE_HYBRID: Int = 0x0051
+        val SUITE_HYBRID: OhttpSuite = OhttpSuite.HYBRID
     }
 }
+
+/**
+ * The HPKE suite of an OHTTP sealing, named by its KEM: what a key offers ([OhttpVerifiedKey.suite]), what a
+ * request was sealed under ([OhttpSealedRequest.suite]) and what a later attempt of the same request is held
+ * to ([OhttpCodec.encapsulate]).
+ *
+ * @property kemId the KEM id of the suite, 0 for [UNPINNED]
+ */
+@JvmInline
+value class OhttpSuite(
+    val kemId: Int,
+) {
+    companion object {
+        /** No suite: a key whose suite is not known, a request not sealed yet. */
+        val UNPINNED = OhttpSuite(0)
+
+        /** The classic suite, DHKEM(X25519, HKDF-SHA256). */
+        val CLASSIC = OhttpSuite(KEM_X25519)
+
+        /** The post-quantum hybrid suite MLKEM1024-P384. */
+        val HYBRID = OhttpSuite(KEM_MLKEM1024_P384)
+    }
+}
+
+private const val KEM_X25519 = 0x0020
+private const val KEM_MLKEM1024_P384 = 0x0051
 
 /**
  * The counters of the native pool of prepared sender contexts of the hybrid suite since the process

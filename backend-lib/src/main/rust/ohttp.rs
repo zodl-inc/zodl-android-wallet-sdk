@@ -1871,6 +1871,7 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustOhttpTool_nativeP
         .iter()
         .map(|&n| jlong::try_from(n).unwrap_or(jlong::MAX))
         .collect();
+        // Lossless: a fixed, short list of counters.
         let array = env.new_long_array(values.len() as i32)?;
         env.set_long_array_region(&array, 0, &values)?;
         Ok(array.into_raw())
@@ -1927,6 +1928,7 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustOhttpTool_nativeS
             .iter()
             .map(|&n| jlong::try_from(n).unwrap_or(jlong::MAX))
             .collect();
+        // Lossless: a fixed, short list of counters.
         let array = env.new_long_array(values.len() as i32)?;
         env.set_long_array_region(&array, 0, &values)?;
         Ok(array.into_raw())

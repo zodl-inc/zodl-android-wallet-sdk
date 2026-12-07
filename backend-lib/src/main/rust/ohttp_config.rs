@@ -227,8 +227,15 @@ fn with_relay_weights_v2(
             }
         }
     };
-    OhttpNetworks::new(config(Network::Mainnet), config(Network::Testnet))
-        .unwrap_or_else(|_| base.clone())
+    OhttpNetworks::new(config(Network::Mainnet), config(Network::Testnet)).unwrap_or_else(|error| {
+        // For one: both networks carry the same post-quantum relay weights key.
+        tracing::warn!(
+            field = "relay_weights_pubkey_pq",
+            reason = %error,
+            "OHTTP relay weights version 2 off for both networks"
+        );
+        base.clone()
+    })
 }
 
 /// Logs a relay weights state event by name (never a value).

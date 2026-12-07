@@ -102,6 +102,24 @@ struct RegisteredKey {
 
 static KEYS: Mutex<[Option<RegisteredKey>; 2]> = Mutex::new([None, None]);
 
+/// Per network (mainnet, testnet): the highest floor a version 2 envelope accepted in this
+/// process signed, whatever the envelope was accepted for (a key fetch, or a lookup of the relay
+/// weights object alone, whose key is not registered). A key in use is held to it too, so a
+/// floor that a newer envelope raised reaches a key verified before it. Reset with the
+/// network's key when its configuration changes.
+static SIGNED_FLOORS: Mutex<[PqFloor; 2]> = Mutex::new([PqFloor::None, PqFloor::None]);
+
+/// Raises `network`'s signed floor to `floor` (never lowers it).
+fn raise_signed_floor(network: Network, floor: PqFloor) {
+    let mut floors = SIGNED_FLOORS.lock().unwrap_or_else(PoisonError::into_inner);
+    floors[slot(network)] = floors[slot(network)].max(floor);
+}
+
+/// The signed floor of the network in `slot`.
+fn signed_floor_at(slot: usize) -> PqFloor {
+    SIGNED_FLOORS.lock().unwrap_or_else(PoisonError::into_inner)[slot]
+}
+
 /// The configuration a verified key document offers under `floor`: `SuiteKeyConfig::select_with`.
 pub(crate) fn select_key(
     document: &[u8],
@@ -114,11 +132,18 @@ pub(crate) fn select_key(
 /// Records `config` as `network`'s verified key under `floor`: the pool drops the contexts of the
 /// network's previous key and, for a hybrid key, prepares new ones in the background.
 pub(crate) fn register_key(network: Network, config: &SuiteKeyConfig, floor: PqFloor) {
-    KEYS.lock().unwrap_or_else(PoisonError::into_inner)[slot(network)] = Some(RegisteredKey {
-        config: config.clone(),
-        floor,
-    });
-    if POOL.install(network, config) && POOL.is_warm() {
+    // The pool's bucket is installed under the keys' lock, so that two registrations for one
+    // network leave the key and the bucket of the same one (nothing takes the pool's lock and
+    // then the keys').
+    let fill = {
+        let mut keys = KEYS.lock().unwrap_or_else(PoisonError::into_inner);
+        keys[slot(network)] = Some(RegisteredKey {
+            config: config.clone(),
+            floor,
+        });
+        POOL.install(network, config)
+    };
+    if fill && POOL.is_warm() {
         POOL.request_refill();
     }
 }
@@ -126,6 +151,7 @@ pub(crate) fn register_key(network: Network, config: &SuiteKeyConfig, floor: PqF
 /// Forgets `network`'s key (its configuration changed) and the contexts prepared for it.
 fn forget_key(network: Network) {
     KEYS.lock().unwrap_or_else(PoisonError::into_inner)[slot(network)] = None;
+    SIGNED_FLOORS.lock().unwrap_or_else(PoisonError::into_inner)[slot(network)] = PqFloor::None;
     POOL.remove(network);
 }
 
@@ -144,14 +170,15 @@ pub(crate) fn floor_for(config: &SuiteKeyConfig, network: Option<Network>) -> Pq
         let keys = KEYS.lock().unwrap_or_else(PoisonError::into_inner);
         (
             keys.iter()
-                .flatten()
-                .find(|k| k.config == *config)
-                .map(|k| k.floor),
+                .enumerate()
+                .find_map(|(i, k)| Some((i, k.as_ref().filter(|k| k.config == *config)?.floor))),
             network.and_then(|n| keys[slot(n)].as_ref().map(|k| k.floor)),
         )
     };
-    if let Some(floor) = registered {
-        return floor;
+    // A registered key is held to the floor it was verified under and to any higher floor an
+    // envelope of its network signed since.
+    if let Some((slot, floor)) = registered {
+        return floor.max(signed_floor_at(slot));
     }
     match network {
         Some(network) if envelope_v2(network).is_none() => {
@@ -207,8 +234,9 @@ fn seal_with(
     bhttp: &[u8],
 ) -> Result<(Vec<u8>, ChunkedResponseOpener), Error> {
     let prepared = pool.take(config);
-    // Refilled only after a context was used: an idle pool prepares nothing.
-    if prepared.is_some() && pool.is_warm() {
+    // Refilled only when a request asked the pool for a context (a hit, or a miss: its contexts
+    // may all have expired since the last one): an idle pool prepares nothing.
+    if pool.is_warm() {
         pool.request_refill();
     }
     match prepared {
@@ -250,6 +278,18 @@ pub(crate) struct PoolStats {
     pub prepare_failures: u64,
     /// Contexts ready now.
     pub ready: u64,
+}
+
+/// Clears the refill flag when the refill thread unwinds. On its normal ways out the thread has
+/// given the flag up already, or another refill holds it.
+struct ReleaseOnPanic<'a>(&'a AtomicBool);
+
+impl Drop for ReleaseOnPanic<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.0.store(false, Ordering::SeqCst);
+        }
+    }
 }
 
 /// A pool of single-use prepared sender contexts, per network, for the hybrid suite.
@@ -297,6 +337,7 @@ impl SenderPool {
     }
 
     fn count(counter: &AtomicU64, n: usize) {
+        // Lossless: `usize` is at most 64 bits on every target.
         counter.fetch_add(n as u64, Ordering::Relaxed);
     }
 
@@ -454,7 +495,9 @@ impl SenderPool {
         let refused = AtomicBool::new(false);
         std::thread::scope(|scope| {
             for _ in 0..threads {
-                scope.spawn(|| {
+                // A thread the system cannot start is passed over (`Scope::spawn` would panic):
+                // the others, or the next refill, prepare what is missing.
+                let spawned = std::thread::Builder::new().spawn_scoped(scope, || {
                     lower_priority();
                     loop {
                         let job = jobs.lock().unwrap_or_else(PoisonError::into_inner).pop();
@@ -476,8 +519,12 @@ impl SenderPool {
                         }
                     }
                 });
+                if spawned.is_err() {
+                    Self::count(&self.prepare_failures, 1);
+                }
             }
         });
+        // Lossless: at most the pool capacity (16 per network) was counted.
         (done.into_inner() as usize, refused.into_inner())
     }
 
@@ -501,6 +548,9 @@ impl SenderPool {
         let spawned = std::thread::Builder::new()
             .name("ohttp-pool".into())
             .spawn(move || {
+                // A panic on this thread (a fill thread's, raised again by its scope) must not
+                // leave the flag set: no refill would ever run again.
+                let _release = ReleaseOnPanic(&self.refilling);
                 lower_priority();
                 loop {
                     let (prepared, refused) = self.fill_since(cleared);
@@ -556,6 +606,7 @@ impl SenderPool {
         let mut ready = 0;
         for bucket in buckets.iter_mut().flatten() {
             self.purge(bucket);
+            // Lossless: `usize` is at most 64 bits on every target.
             ready += bucket.contexts.len() as u64;
         }
         drop(buckets);
@@ -938,7 +989,8 @@ pub(crate) struct EnvelopeV2Key {
 }
 
 /// Accepts the version 2 envelope `body` at `now` (Unix seconds) with `verifier` (its state
-/// persisted first) and selects its key under the effective floor (`pq1` at least). With
+/// persisted first) and selects its key under the effective floor (the higher of the configured and the signed
+/// one; `none` allows a classic key). With
 /// `weights`, the network's configuration when it reads version 2 relay weights, the object the
 /// envelope carries is taken (checked on its own; whatever the outcome, the key stands).
 pub(crate) fn accept_envelope_v2(
@@ -965,6 +1017,8 @@ pub(crate) fn accept_envelope_v2(
         }
     }
     let floor = accepted.floor();
+    // Known from here on, whether or not this envelope's key is the one used.
+    raise_signed_floor(verifier.network(), floor);
     let config = select_key(accepted.configs(), selection, floor)?;
     Ok(EnvelopeV2Key {
         config,
@@ -1828,6 +1882,15 @@ pub(crate) mod tests {
         // configured): a key it replaced is held to that floor.
         register_key(Network::Mainnet, &config, PqFloor::Pq1);
         assert_eq!(floor_for(&classic, Some(Network::Mainnet)), PqFloor::Pq1);
+        forget_key(Network::Mainnet);
+        // A floor that an envelope of the network signed since (accepted for another key, or
+        // for its relay weights object alone) reaches the key in use.
+        register_key(Network::Mainnet, &classic, PqFloor::None);
+        assert_eq!(floor_for(&classic, Some(Network::Mainnet)), PqFloor::None);
+        raise_signed_floor(Network::Mainnet, PqFloor::Pq1);
+        assert_eq!(floor_for(&classic, Some(Network::Mainnet)), PqFloor::Pq1);
+        raise_signed_floor(Network::Mainnet, PqFloor::None);
+        assert_eq!(floor_for(&classic, None), PqFloor::Pq1);
         forget_key(Network::Mainnet);
         // Off: an unregistered key has no floor again.
         configure_envelope_v2(None, None, None).unwrap();

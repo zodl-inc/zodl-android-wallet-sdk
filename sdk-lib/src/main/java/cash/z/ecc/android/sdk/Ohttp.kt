@@ -48,6 +48,12 @@ object Ohttp {
      * off for the wallet's network, a voting session reaches the predefined vote and PIR servers like
      * custom ones (directly with Tor off); with it on they ride the gateway and fail closed.
      *
+     * The post-quantum values of a network (its version 2 envelope keys and its `pqFloor`) are read by the
+     * SDK's own OHTTP transport only: the light client calls through the gateway and the OHTTP HTTP client.
+     * The routes the released sync engine makes on its own (the Slipstream sync, OHTTP over Tor, voting, the
+     * third-party host list refresh) still read the version 1 envelope and may seal classic whatever the floor
+     * says, until the engine release that carries the post-quantum client.
+     *
      * Values are normalized by [co.electriccoin.lightwallet.client.model.OhttpNetworkConfiguration]
      * (trimmed, host names lower-cased) and checked by the native library, the only implementation of
      * the rules.

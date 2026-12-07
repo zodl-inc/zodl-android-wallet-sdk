@@ -42,23 +42,35 @@ import java.util.Locale
  * behaviour without them. The version 2 key-configuration envelope is used only when
  * [OhttpConfiguration.envelopeV2StateDirectory] is set and [signingPublicKeyV2Ed25519] is.
  *
+ * The keys and the floor have types of their own ([OhttpEnvelopeV2Ed25519Key], [OhttpEnvelopeV2SlhDsaKey],
+ * [OhttpRelayWeightsMlDsaKey], [OhttpPqFloor]): a value of the wrong form is refused where it is created, before
+ * any configuration exists.
+ *
+ * **What the version 2 envelope and the floor cover today.** The SDK's own OHTTP transport: the light client
+ * calls it makes through the gateway (`LightWalletClient`, unary and streaming) and its key fetches. They do
+ * not yet cover the routes that the released sync engine makes on its own, which still read the version 1
+ * envelope and may seal under the classic suite whatever [pqFloor] says: the Slipstream sync, OHTTP over Tor,
+ * voting and the third-party host list refresh. Those follow with the engine release that carries the
+ * post-quantum client; until then [OhttpPqFloor.PQ1] means "never classic" for the SDK's own transport only.
+ *
  * @param signingPublicKeyV2Ed25519 the Ed25519 half of the key pair the gateway's version 2 envelope is
- *   signed with, `ed25519:<generation>:<64 hex>`.
- * @param signingPublicKeyPq its SLH-DSA-SHA2-256s half, `slh-dsa-sha2-256s:<generation>:<128 hex>`, of the
- *   same generation; set exactly when [signingPublicKeyV2Ed25519] is.
- * @param signingPublicKeyV2Ed25519Next the successor pair's Ed25519 half (another generation), or empty.
- * @param signingPublicKeyPqNext the successor pair's SLH-DSA-SHA2-256s half, or empty.
+ *   signed with, or null (the default): no version 2 envelope.
+ * @param signingPublicKeyPq its SLH-DSA-SHA2-256s half, of the same generation; set exactly when
+ *   [signingPublicKeyV2Ed25519] is.
+ * @param signingPublicKeyV2Ed25519Next the successor pair's Ed25519 half (another generation), or null.
+ * @param signingPublicKeyPqNext the successor pair's SLH-DSA-SHA2-256s half, or null.
  * @param minSigningGeneration the lowest signing generation of the version 2 envelope this release
  *   accepts (default 0).
- * @param pqFloor the release's post-quantum floor: `none` (the default, also empty) or `pq1` (only the
- *   hybrid suite: a key configuration without it leaves OHTTP unavailable for the network, never classic).
- *   `pq1` is refused by `Ohttp.configure` unless the network has the version 2 envelope on (its key pair
- *   and [OhttpConfiguration.envelopeV2StateDirectory]).
- * @param relayWeightsPublicKeyPq the ML-DSA-87 key of the gateway's version 2 relay weights objects,
- *   `ml-dsa-87:<generation>:<5184 hex>`, or empty. With it and the version 2 envelope on (and
- *   [relayWeightsPublicKey], the Ed25519 half), the relays' shares and exclusions come from the version 2 object
- *   the envelope carries; a key that is empty, malformed or unusable leaves the network on version 1 relay
- *   weights (never a configuration error).
+ * @param pqFloor the release's post-quantum floor, [OhttpPqFloor.NONE] by default. With [OhttpPqFloor.PQ1]
+ *   the SDK's own transport seals only under the hybrid suite: a key configuration without it leaves that
+ *   transport unavailable for the network, never classic (see above for the engine's routes).
+ *   [OhttpPqFloor.PQ1] is refused by `Ohttp.configure` unless the network has the version 2 envelope on (its
+ *   key pair and [OhttpConfiguration.envelopeV2StateDirectory]).
+ * @param relayWeightsPublicKeyPq the ML-DSA-87 key of the gateway's version 2 relay weights objects, or null.
+ *   With it and the version 2 envelope on (and [relayWeightsPublicKey], the Ed25519 half), the relays' shares
+ *   and exclusions come from the version 2 object the envelope carries; without it, or with a key the
+ *   configuration cannot use (no Ed25519 half, the other network's key), the network stays on version 1
+ *   relay weights (never a configuration error).
  */
 @Suppress("LongParameterList")
 @OptIn(ExperimentalPostQuantumOhttp::class)
@@ -70,14 +82,20 @@ class OhttpNetworkConfiguration
         keysDnsName: String,
         signingPublicKey: String,
         relayWeightsPublicKey: String = "",
-        signingPublicKeyV2Ed25519: String = "",
-        signingPublicKeyPq: String = "",
-        signingPublicKeyV2Ed25519Next: String = "",
-        signingPublicKeyPqNext: String = "",
+        @property:ExperimentalPostQuantumOhttp
+        val signingPublicKeyV2Ed25519: OhttpEnvelopeV2Ed25519Key? = null,
+        @property:ExperimentalPostQuantumOhttp
+        val signingPublicKeyPq: OhttpEnvelopeV2SlhDsaKey? = null,
+        @property:ExperimentalPostQuantumOhttp
+        val signingPublicKeyV2Ed25519Next: OhttpEnvelopeV2Ed25519Key? = null,
+        @property:ExperimentalPostQuantumOhttp
+        val signingPublicKeyPqNext: OhttpEnvelopeV2SlhDsaKey? = null,
         @property:ExperimentalPostQuantumOhttp
         val minSigningGeneration: Long = 0,
-        pqFloor: String = "",
-        relayWeightsPublicKeyPq: String = "",
+        @property:ExperimentalPostQuantumOhttp
+        val pqFloor: OhttpPqFloor = OhttpPqFloor.NONE,
+        @property:ExperimentalPostQuantumOhttp
+        val relayWeightsPublicKeyPq: OhttpRelayWeightsMlDsaKey? = null,
     ) {
         /** A configuration without the post-quantum values (no opt-in needed). */
         constructor(
@@ -100,7 +118,7 @@ class OhttpNetworkConfiguration
             keysDnsName,
             signingPublicKey,
             relayWeightsPublicKey,
-            signingPublicKeyV2Ed25519 = "",
+            signingPublicKeyV2Ed25519 = null,
         )
 
         val gatewayHost: String = gatewayHost.trim().lowercase(Locale.ROOT)
@@ -109,25 +127,10 @@ class OhttpNetworkConfiguration
         val signingPublicKey: String = signingPublicKey.trim().lowercase(Locale.ROOT)
         val relayWeightsPublicKey: String = relayWeightsPublicKey.trim().lowercase(Locale.ROOT)
 
-        @ExperimentalPostQuantumOhttp
-        val signingPublicKeyV2Ed25519: String = signingPublicKeyV2Ed25519.trim().lowercase(Locale.ROOT)
-
-        @ExperimentalPostQuantumOhttp
-        val signingPublicKeyPq: String = signingPublicKeyPq.trim().lowercase(Locale.ROOT)
-
-        @ExperimentalPostQuantumOhttp
-        val signingPublicKeyV2Ed25519Next: String = signingPublicKeyV2Ed25519Next.trim().lowercase(Locale.ROOT)
-
-        @ExperimentalPostQuantumOhttp
-        val signingPublicKeyPqNext: String = signingPublicKeyPqNext.trim().lowercase(Locale.ROOT)
-
-        @ExperimentalPostQuantumOhttp
-        val pqFloor: String = pqFloor.trim().lowercase(Locale.ROOT)
-
-        @ExperimentalPostQuantumOhttp
-        val relayWeightsPublicKeyPq: String = relayWeightsPublicKeyPq.trim().lowercase(Locale.ROOT)
-
-        /** The post-quantum values in the order the native library takes them, with [minSigningGeneration] apart. */
+        /**
+         * The post-quantum values in the order and the text form the native library takes them (a key that is
+         * not set and [OhttpPqFloor.NONE] are empty), with [minSigningGeneration] apart.
+         */
         @InternalOhttpApi
         val postQuantumValues: List<String>
             get() = pqValues
@@ -135,12 +138,12 @@ class OhttpNetworkConfiguration
         private val pqValues: List<String>
             get() =
                 listOf(
-                    signingPublicKeyV2Ed25519,
-                    signingPublicKeyPq,
-                    signingPublicKeyV2Ed25519Next,
-                    signingPublicKeyPqNext,
-                    pqFloor,
-                    relayWeightsPublicKeyPq,
+                    signingPublicKeyV2Ed25519?.encoded.orEmpty(),
+                    signingPublicKeyPq?.encoded.orEmpty(),
+                    signingPublicKeyV2Ed25519Next?.encoded.orEmpty(),
+                    signingPublicKeyPqNext?.encoded.orEmpty(),
+                    if (pqFloor == OhttpPqFloor.NONE) "" else pqFloor.configName,
+                    relayWeightsPublicKeyPq?.encoded.orEmpty(),
                 )
 
         override fun equals(other: Any?): Boolean =

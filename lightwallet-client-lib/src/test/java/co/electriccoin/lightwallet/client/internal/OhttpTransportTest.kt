@@ -6,6 +6,7 @@ import co.electriccoin.lightwallet.client.OhttpCodecResponse
 import co.electriccoin.lightwallet.client.OhttpException
 import co.electriccoin.lightwallet.client.OhttpProfileInfo
 import co.electriccoin.lightwallet.client.OhttpSealedRequest
+import co.electriccoin.lightwallet.client.OhttpSuite
 import co.electriccoin.lightwallet.client.OhttpVerifiedKey
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
@@ -558,7 +559,7 @@ class OhttpTransportTest {
                     gatewayHost: String,
                     key: ByteArray,
                     request: OhttpCodecRequest,
-                    pinnedSuite: Int,
+                    pinnedSuite: OhttpSuite,
                 ): OhttpSealedRequest = throw tooLarge
             }
         val transport =

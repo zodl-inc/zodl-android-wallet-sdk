@@ -27,6 +27,7 @@ import co.electriccoin.lightwallet.client.OhttpResponseOpener
 import co.electriccoin.lightwallet.client.OhttpResponseTooLargeException
 import co.electriccoin.lightwallet.client.OhttpSealedRequest
 import co.electriccoin.lightwallet.client.OhttpSenderPoolStats
+import co.electriccoin.lightwallet.client.OhttpSuite
 import co.electriccoin.lightwallet.client.OhttpVerifiedKey
 import java.util.concurrent.atomic.AtomicLong
 
@@ -269,7 +270,7 @@ class RustOhttpTool private constructor() : OhttpCodec {
                     key = it.key,
                     notAfter = it.notAfter,
                     network = it.network,
-                    suite = it.suite,
+                    suite = OhttpSuite(it.suite),
                     weightsSupplied = it.weightsSupplied,
                 )
             }
@@ -306,21 +307,21 @@ class RustOhttpTool private constructor() : OhttpCodec {
     override fun encapsulate(
         key: ByteArray,
         request: OhttpCodecRequest,
-        pinnedSuite: Int,
+        pinnedSuite: OhttpSuite,
     ): OhttpSealedRequest = seal(null, key, request, pinnedSuite)
 
     override fun encapsulateFor(
         gatewayHost: String,
         key: ByteArray,
         request: OhttpCodecRequest,
-        pinnedSuite: Int,
+        pinnedSuite: OhttpSuite,
     ): OhttpSealedRequest = seal(gatewayHost, key, request, pinnedSuite)
 
     private fun seal(
         gatewayHost: String?,
         key: ByteArray,
         request: OhttpCodecRequest,
-        pinnedSuite: Int,
+        pinnedSuite: OhttpSuite,
     ): OhttpSealedRequest =
         translating(sealing = true) {
             Companion.encapsulate(
@@ -332,10 +333,12 @@ class RustOhttpTool private constructor() : OhttpCodec {
                 request.path.toByteArray(Charsets.US_ASCII),
                 OhttpFields.pack(request.headers),
                 request.body,
-                pinnedSuite,
+                pinnedSuite.kemId,
                 gatewayHost,
             )
-        }.let { OhttpSealedRequest(body = it.body, opener = ResponseOpenerImpl(it.opener), suite = it.suite) }
+        }.let {
+            OhttpSealedRequest(body = it.body, opener = ResponseOpenerImpl(it.opener), suite = OhttpSuite(it.suite))
+        }
 
     private fun complete(
         opener: Long,

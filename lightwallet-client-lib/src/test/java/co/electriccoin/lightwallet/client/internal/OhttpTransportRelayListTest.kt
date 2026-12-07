@@ -6,6 +6,7 @@ import co.electriccoin.lightwallet.client.OhttpInternalException
 import co.electriccoin.lightwallet.client.OhttpRelayChoice
 import co.electriccoin.lightwallet.client.OhttpRequestTooLargeException
 import co.electriccoin.lightwallet.client.OhttpResponseTooLargeException
+import co.electriccoin.lightwallet.client.OhttpSuite
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -397,7 +398,7 @@ class OhttpTransportRelayListTest {
                     gatewayHost: String,
                     key: ByteArray,
                     request: OhttpCodecRequest,
-                    pinnedSuite: Int,
+                    pinnedSuite: OhttpSuite,
                 ) = codec.encapsulate(key, request, pinnedSuite).also { Thread.sleep(300) }
             }
         val transport =
@@ -423,7 +424,7 @@ class OhttpTransportRelayListTest {
                     gatewayHost: String,
                     key: ByteArray,
                     request: OhttpCodecRequest,
-                    pinnedSuite: Int,
+                    pinnedSuite: OhttpSuite,
                 ) = throw tooLarge
             }
         val transport =

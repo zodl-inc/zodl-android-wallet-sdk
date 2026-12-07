@@ -16,6 +16,7 @@ import co.electriccoin.lightwallet.client.OhttpResponseEvents
 import co.electriccoin.lightwallet.client.OhttpResponseHead
 import co.electriccoin.lightwallet.client.OhttpResponseOpener
 import co.electriccoin.lightwallet.client.OhttpSealedRequest
+import co.electriccoin.lightwallet.client.OhttpSuite
 import co.electriccoin.lightwallet.client.OhttpVerifiedKey
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
@@ -54,10 +55,10 @@ internal class FakeOhttpCodec(
     val sealedBodies = mutableListOf<ByteArray>()
 
     /** The `pinnedSuite` of every [encapsulate], in order. */
-    val sealedPins = mutableListOf<Int>()
+    val sealedPins = mutableListOf<OhttpSuite>()
 
     /** The suite every [encapsulate] reports. */
-    var sealSuite: Int = OhttpSealedRequest.SUITE_UNPINNED
+    var sealSuite: OhttpSuite = OhttpSuite.UNPINNED
     val completed = mutableListOf<Completion>()
     val freed = mutableListOf<Long>()
     val signedConfigUrls = mutableListOf<String>()
@@ -446,7 +447,7 @@ internal class FakeOhttpCodec(
     override fun encapsulate(
         key: ByteArray,
         request: OhttpCodecRequest,
-        pinnedSuite: Int,
+        pinnedSuite: OhttpSuite,
     ): OhttpSealedRequest {
         val opener = nextOpener++
         liveOpeners.add(opener)

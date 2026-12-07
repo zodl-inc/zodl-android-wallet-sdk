@@ -3,7 +3,11 @@ package co.electriccoin.lightwallet.client
 import co.electriccoin.lightwallet.client.internal.OhttpEndpoints
 import co.electriccoin.lightwallet.client.model.LightWalletEndpoint
 import co.electriccoin.lightwallet.client.model.OhttpConfiguration
+import co.electriccoin.lightwallet.client.model.OhttpEnvelopeV2Ed25519Key
+import co.electriccoin.lightwallet.client.model.OhttpEnvelopeV2SlhDsaKey
 import co.electriccoin.lightwallet.client.model.OhttpNetworkConfiguration
+import co.electriccoin.lightwallet.client.model.OhttpPqFloor
+import co.electriccoin.lightwallet.client.model.OhttpRelayWeightsMlDsaKey
 import org.junit.After
 import org.junit.Before
 import org.junit.Test
@@ -237,15 +241,16 @@ class OhttpConfigurationTest {
                 relayUrl = mainnet.relayUrl,
                 keysDnsName = mainnet.keysDnsName,
                 signingPublicKey = mainnet.signingPublicKey,
-                signingPublicKeyV2Ed25519 = " ${ed.uppercase()} ",
-                signingPublicKeyPq = pq,
+                signingPublicKeyV2Ed25519 = OhttpEnvelopeV2Ed25519Key.parse(" ${ed.uppercase()} "),
+                signingPublicKeyPq = OhttpEnvelopeV2SlhDsaKey.parse(pq),
                 minSigningGeneration = 1,
-                pqFloor = " PQ1\n",
-                relayWeightsPublicKeyPq = "\t$relay ",
+                pqFloor = OhttpPqFloor.of(" PQ1\n"),
+                relayWeightsPublicKeyPq = OhttpRelayWeightsMlDsaKey.parse("\t$relay "),
             )
-        assertEquals(ed, padded.signingPublicKeyV2Ed25519)
-        assertEquals("pq1", padded.pqFloor)
-        assertEquals(relay, padded.relayWeightsPublicKeyPq)
+        assertEquals(ed, padded.signingPublicKeyV2Ed25519?.encoded)
+        assertEquals(1L, padded.signingPublicKeyV2Ed25519?.generation)
+        assertEquals(OhttpPqFloor.PQ1, padded.pqFloor)
+        assertEquals(relay, padded.relayWeightsPublicKeyPq?.encoded)
         assertEquals(listOf(ed, pq, "", "", "pq1", relay), padded.postQuantumValues)
         val same =
             OhttpNetworkConfiguration(
@@ -253,11 +258,11 @@ class OhttpConfigurationTest {
                 relayUrl = mainnet.relayUrl,
                 keysDnsName = mainnet.keysDnsName,
                 signingPublicKey = mainnet.signingPublicKey,
-                signingPublicKeyV2Ed25519 = ed,
-                signingPublicKeyPq = pq,
+                signingPublicKeyV2Ed25519 = OhttpEnvelopeV2Ed25519Key.parse(ed),
+                signingPublicKeyPq = OhttpEnvelopeV2SlhDsaKey.parse(pq),
                 minSigningGeneration = 1,
-                pqFloor = "pq1",
-                relayWeightsPublicKeyPq = relay,
+                pqFloor = OhttpPqFloor.PQ1,
+                relayWeightsPublicKeyPq = OhttpRelayWeightsMlDsaKey.parse(relay),
             )
         assertEquals(same, padded)
         assertEquals(same.hashCode(), padded.hashCode())
@@ -269,7 +274,7 @@ class OhttpConfigurationTest {
                 relayUrl = mainnet.relayUrl,
                 keysDnsName = mainnet.keysDnsName,
                 signingPublicKey = mainnet.signingPublicKey,
-                signingPublicKeyV2Ed25519 = "",
+                signingPublicKeyV2Ed25519 = null,
             ),
         )
         assertFalse(mainnet == padded)
@@ -280,5 +285,28 @@ class OhttpConfigurationTest {
         val withDirectory = OhttpConfiguration(mainnet = padded, testnet = null, envelopeV2StateDirectory = "/data/x")
         assertTrue(withDirectory.toString().contains("envelopeV2StateDirectory=<set>"))
         assertFalse(withDirectory == OhttpConfiguration(mainnet = padded, testnet = null))
+    }
+
+    @Test
+    fun thePostQuantumKeysAndTheFloorAreCheckedWhereTheyAreCreated() {
+        val hex = "ab".repeat(32)
+        // A value of another form never becomes a key, and the message names the field, never the value.
+        listOf("", hex, "ed25519::$hex", "ed25519:01:$hex", "ed25519:1:${hex}00", "slh-dsa-sha2-256s:1:$hex").forEach {
+            val refused = assertFailsWith<IllegalArgumentException> { OhttpEnvelopeV2Ed25519Key.parse(it) }
+            assertTrue(refused.message.orEmpty().startsWith("signingPublicKeyV2Ed25519:"))
+            assertFalse(refused.message.orEmpty().contains(hex))
+        }
+        assertFailsWith<IllegalArgumentException> { OhttpEnvelopeV2SlhDsaKey.parse("ed25519:1:$hex") }
+        assertFailsWith<IllegalArgumentException> { OhttpRelayWeightsMlDsaKey.parse("ml-dsa-87:1:$hex") }
+        // Keys of different kinds are never equal, and none is shown.
+        val key = OhttpEnvelopeV2Ed25519Key.parse("ed25519:2:$hex")
+        assertEquals(key, OhttpEnvelopeV2Ed25519Key.parse(" ED25519:2:${hex.uppercase()}"))
+        assertEquals(2L, key.generation)
+        assertFalse(key.toString().contains(hex))
+        // The floor has two values; any other name is refused.
+        assertEquals(OhttpPqFloor.NONE, OhttpPqFloor.of(""))
+        assertEquals(OhttpPqFloor.NONE, OhttpPqFloor.of("none"))
+        assertEquals(OhttpPqFloor.PQ1, OhttpPqFloor.of("pq1"))
+        listOf("pq-1", "pq2", "1").forEach { assertFailsWith<IllegalArgumentException> { OhttpPqFloor.of(it) } }
     }
 }
