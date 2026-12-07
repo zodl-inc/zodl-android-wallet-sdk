@@ -14,8 +14,10 @@
 //!   ahead of the requests on low-priority background threads (`prepare_chunked_request_for`),
 //!   so that a request seals with AEAD alone. It fills after [`SenderPool::warm`] (app
 //!   foreground, sync start) and refills only after a context was used. A context is single use,
-//!   dropped when the network's key changes, after [`POOL_TTL`], or with [`SenderPool::clear`]
-//!   (app background); it is never persisted and
+//!   dropped when the network's key changes, or with [`SenderPool::clear`] (app background, which
+//!   also stops a refill that is running); one older than [`POOL_TTL`] (by the monotonic clock or
+//!   by the wall clock, so that time the device spent suspended counts) is never used and is
+//!   dropped at the next take, refill, [`SenderPool::stats`] or clear; it is never persisted and
 //!   never leaves the process. With no context ready the request is sealed inline with the
 //!   checked sealing, never an unchecked one. Classic keys are not pooled (their sealing is as
 //!   cheap as an AEAD and stays byte for byte as before). [`SenderPool::stats`] counts hits,
@@ -28,18 +30,22 @@
 //!   file per network in the app-private directory the app passes (`FileRollbackStorage`: a
 //!   compare-and-swap under a file lock, written to a temporary file, synced and renamed). The
 //!   version 1 envelope, from the relay or DNS, is refused for such a network.
+//! - **Relay weights version 2** (with the version 2 envelope and the network's
+//!   `relay_weights_pubkey_pq`): the object a policy version 2 envelope carries is taken after the
+//!   envelope is accepted (`OhttpConfig::take_relay_weights_v2_from_envelope_v2_for`); see
+//!   `ohttp_config.rs` for the key and the state file.
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use zodl_ohttp_client::{
     AntiRollback, ChunkedResponseOpener, CompiledFloors, EnvelopeV2Keys, EnvelopeV2Manifest,
-    EnvelopeV2Verifier, Error, FileRollbackStorage, KeySelection, Network, PqFloor,
-    PreparedChunkedRequest, Suite, SuiteKeyConfig, SuitePin, encapsulate_chunked_request_checked,
-    envelope_v2_manifest_name, prepare_chunked_request_for,
+    EnvelopeV2Verifier, Error, FileRollbackStorage, KeySelection, Network, OhttpConfig, PqFloor,
+    PreparedChunkedRequest, RelayWeightsV2Refused, Suite, SuiteKeyConfig, SuitePin,
+    encapsulate_chunked_request_checked, envelope_v2_manifest_name, prepare_chunked_request_for,
 };
 
 /// The KEM id passed for a request not sealed yet (no suite pinned).
@@ -48,9 +54,10 @@ pub(crate) const SUITE_UNPINNED: u16 = 0;
 /// How many prepared contexts the pool keeps per network.
 pub(crate) const POOL_CAPACITY: usize = 16;
 
-/// How long a prepared context is kept: one older than this is dropped unused (a key change
-/// drops them at once).
-pub(crate) const POOL_TTL: Duration = Duration::from_secs(15 * 60);
+/// How long a prepared context is kept: one older than this, by the monotonic clock or by the
+/// wall clock (the monotonic clock may not advance while the device is suspended), is dropped
+/// unused (a key change drops them at once).
+pub(crate) const POOL_TTL: Duration = Duration::from_secs(5 * 60);
 
 /// The most threads one refill prepares contexts on.
 const MAX_REFILL_THREADS: usize = 4;
@@ -125,9 +132,17 @@ fn forget_key(network: Network) {
 /// for a key no network verified in this process, `pq1` as soon as any network requires the
 /// version 2 envelope or has a floor (fail closed), else none.
 pub(crate) fn floor_for(config: &SuiteKeyConfig) -> PqFloor {
-    let keys = KEYS.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(registered) = keys.iter().flatten().find(|k| k.config == *config) {
-        return registered.floor;
+    // The lock on the keys is released before the version 2 settings are read: their writer
+    // (`configure_envelope_v2`) takes the keys' lock while it holds theirs.
+    let registered = KEYS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .flatten()
+        .find(|k| k.config == *config)
+        .map(|k| k.floor);
+    if let Some(floor) = registered {
+        return floor;
     }
     if envelope_v2_any()
         || FLOORS
@@ -197,7 +212,8 @@ struct Bucket {
     /// Changes with every key installed, so that a context prepared for an earlier key is never
     /// added to a later one's bucket.
     epoch: u64,
-    contexts: VecDeque<PreparedChunkedRequest>,
+    /// The contexts, oldest first, each with the wall-clock time it was prepared at.
+    contexts: VecDeque<(PreparedChunkedRequest, SystemTime)>,
 }
 
 /// What the pool did since the process started. Counts only: nothing about a request.
@@ -209,7 +225,7 @@ pub(crate) struct PoolStats {
     pub misses: u64,
     /// Contexts prepared and added to the pool.
     pub prepared: u64,
-    /// Contexts dropped unused because they were older than the pool's limit.
+    /// Contexts dropped unused because they were older than the pool's limit (or not for the key).
     pub expired: u64,
     /// Contexts dropped unused because the key changed, the pool was cleared or was full.
     pub discarded: u64,
@@ -263,6 +279,23 @@ impl SenderPool {
         counter.fetch_add(n as u64, Ordering::Relaxed);
     }
 
+    /// Whether a context prepared at `wall` (its age `prepared.age()` on the monotonic clock) is
+    /// past the limit by either clock. A wall clock set back before `wall` counts as past.
+    fn expired(&self, prepared: &PreparedChunkedRequest, wall: SystemTime) -> bool {
+        prepared.age() > self.ttl || wall.elapsed().map_or(true, |age| age > self.ttl)
+    }
+
+    /// Drops the expired contexts of `bucket`.
+    fn purge(&self, bucket: &mut Bucket) {
+        let before = bucket.contexts.len();
+        bucket.contexts.retain(|(p, wall)| !self.expired(p, *wall));
+        Self::count(&self.expired, before - bucket.contexts.len());
+    }
+
+    fn next_epoch(&self) -> u64 {
+        self.epochs.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
     /// Makes `config` the key of `network`'s bucket: the contexts of another key are dropped. A
     /// classic key has no bucket. Whether the network now has a bucket to fill.
     pub(crate) fn install(&self, network: Network, config: &SuiteKeyConfig) -> bool {
@@ -282,7 +315,7 @@ impl SenderPool {
         }
         *bucket = Some(Bucket {
             config: config.clone(),
-            epoch: self.epochs.fetch_add(1, Ordering::Relaxed) + 1,
+            epoch: self.next_epoch(),
             contexts: VecDeque::with_capacity(self.capacity),
         });
         true
@@ -297,12 +330,15 @@ impl SenderPool {
 
     /// Drops every prepared context (the keys stay) and stops refilling until the next
     /// [`SenderPool::warm`]: when the app goes to the background, and before the process's memory
-    /// may be copied.
+    /// may be copied. A refill running now adds nothing more: every bucket moves to a new epoch,
+    /// so the contexts it prepares for the old one are dropped, and it does not go on.
     pub(crate) fn clear(&self) {
         self.warm.store(false, Ordering::Release);
-        for bucket in self.buckets().iter_mut().flatten() {
+        let mut buckets = self.buckets();
+        for bucket in buckets.iter_mut().flatten() {
             Self::count(&self.discarded, bucket.contexts.len());
             bucket.contexts.clear();
+            bucket.epoch = self.next_epoch();
         }
     }
 
@@ -315,8 +351,8 @@ impl SenderPool {
             .flatten()
             .find(|bucket| bucket.config == *config);
         if let Some(bucket) = found {
-            while let Some(prepared) = bucket.contexts.pop_front() {
-                if prepared.age() > self.ttl || !prepared.is_for(config) {
+            while let Some((prepared, wall)) = bucket.contexts.pop_front() {
+                if self.expired(&prepared, wall) || !prepared.is_for(config) {
                     Self::count(&self.expired, 1);
                     continue;
                 }
@@ -335,9 +371,7 @@ impl SenderPool {
         let mut wanted = Vec::new();
         for (index, bucket) in buckets.iter_mut().enumerate() {
             let Some(bucket) = bucket else { continue };
-            let before = bucket.contexts.len();
-            bucket.contexts.retain(|p| p.age() <= self.ttl);
-            Self::count(&self.expired, before - bucket.contexts.len());
+            self.purge(bucket);
             let missing = self.capacity.saturating_sub(bucket.contexts.len());
             if missing > 0 {
                 wanted.push((index, bucket.epoch, bucket.config.clone(), missing));
@@ -352,7 +386,7 @@ impl SenderPool {
         let mut buckets = self.buckets();
         match &mut buckets[index] {
             Some(bucket) if bucket.epoch == epoch && bucket.contexts.len() < self.capacity => {
-                bucket.contexts.push_back(prepared);
+                bucket.contexts.push_back((prepared, SystemTime::now()));
                 Self::count(&self.prepared, 1);
             }
             _ => Self::count(&self.discarded, 1),
@@ -401,7 +435,10 @@ impl SenderPool {
     /// Fills the pool on a background thread of low priority, unless a refill is running. Never
     /// blocks the caller.
     pub(crate) fn request_refill(&'static self) {
-        if self.wanted().is_empty() || self.refilling.swap(true, Ordering::AcqRel) {
+        if !self.is_warm()
+            || self.wanted().is_empty()
+            || self.refilling.swap(true, Ordering::AcqRel)
+        {
             return;
         }
         let spawned = std::thread::Builder::new()
@@ -419,9 +456,11 @@ impl SenderPool {
                         "OHTTP sender pool refilled"
                     );
                     self.refilling.store(false, Ordering::Release);
-                    // A request taken meanwhile found the refill running; go on unless nothing
-                    // is missing, nothing could be prepared, or another refill took over.
+                    // A request taken meanwhile found the refill running; go on unless the pool
+                    // was cleared, nothing is missing, nothing could be prepared, or another
+                    // refill took over.
                     if prepared == 0
+                        || !self.is_warm()
                         || self.wanted().is_empty()
                         || self.refilling.swap(true, Ordering::AcqRel)
                     {
@@ -447,14 +486,15 @@ impl SenderPool {
         self.warm.load(Ordering::Acquire)
     }
 
-    /// The counters, and how many contexts are ready now.
+    /// The counters, and how many contexts are ready now (the expired ones dropped first).
     pub(crate) fn stats(&self) -> PoolStats {
-        let ready = self
-            .buckets()
-            .iter()
-            .flatten()
-            .map(|bucket| bucket.contexts.len() as u64)
-            .sum();
+        let mut buckets = self.buckets();
+        let mut ready = 0;
+        for bucket in buckets.iter_mut().flatten() {
+            self.purge(bucket);
+            ready += bucket.contexts.len() as u64;
+        }
+        drop(buckets);
         PoolStats {
             hits: self.hits.load(Ordering::Relaxed),
             misses: self.misses.load(Ordering::Relaxed),
@@ -501,9 +541,11 @@ fn lower_priority() {
 /// the version 1 envelope), the lowest signing generation the release accepts
 /// (`min_signing_generation`), the release's post-quantum floor (`pq_floor`, `none` or `pq1`) and
 /// (`pq1` only together with the version 2 envelope: [`configure_envelope_v2`] refuses it
-/// otherwise) and the relay weights ML-DSA-87 key (`relay_weights_pubkey_pq`, `ml-dsa-87:<g>:<5184 hex>`; checked
-/// and kept, not used yet: a version 2 envelope of policy version 2 is accepted, the version 2 relay
-/// weights object it carries is not read).
+/// otherwise) and the relay weights ML-DSA-87 key (`relay_weights_pubkey_pq`,
+/// `ml-dsa-87:<g>:<5184 hex>`): with it, and with the version 2 envelope on, the network reads
+/// version 2 relay weights objects (`ohttp_config::set_relay_weights_v2`). A key that is malformed
+/// is not a configuration error: it is logged by name and left out (version 1 relay weights, as
+/// without it).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct EnvelopeV2Values {
     pub keys: Vec<String>,
@@ -558,7 +600,7 @@ impl EnvelopeV2Values {
                 });
             }
         };
-        let pq_floor = match pq_floor.trim() {
+        let pq_floor = match pq_floor.trim().to_ascii_lowercase().as_str() {
             "" => PqFloor::None,
             name => PqFloor::from_name(name).ok_or(Error::Setup {
                 what: "pq_floor",
@@ -567,7 +609,17 @@ impl EnvelopeV2Values {
         };
         let relay_weights_pq_key = match relay_weights_pubkey_pq.trim() {
             "" => None,
-            key => Some(check_relay_weights_pq_key(key)?),
+            key => match relay_weights_pq_parts(key) {
+                Ok(_) => Some(key.to_ascii_lowercase()),
+                Err(rule) => {
+                    tracing::warn!(
+                        field = "relay_weights_pubkey_pq",
+                        rule,
+                        "OHTTP relay weights version 2 off: the key is left out"
+                    );
+                    None
+                }
+            },
         };
         Ok(Self {
             keys,
@@ -578,19 +630,17 @@ impl EnvelopeV2Values {
     }
 }
 
-/// `key` checked to be `ml-dsa-87:<decimal generation>:<hex of an ML-DSA-87 public key>`.
-fn check_relay_weights_pq_key(key: &str) -> Result<String, Error> {
-    let refused = |rule: &'static str| Error::Setup {
-        what: "relay_weights_pubkey_pq",
-        rule,
-    };
+/// The generation and the hex key of `key`, `ml-dsa-87:<decimal generation>:<hex of an
+/// ML-DSA-87 public key>` (trimmed; either case), or the rule it breaks.
+pub(crate) fn relay_weights_pq_parts(key: &str) -> Result<(u64, String), &'static str> {
+    let key = key.trim();
     let mut parts = key.splitn(3, ':');
     let (Some(alg), Some(generation), Some(hex_key)) = (parts.next(), parts.next(), parts.next())
     else {
-        return Err(refused("must be ml-dsa-87:<generation>:<hex>"));
+        return Err("must be ml-dsa-87:<generation>:<hex>");
     };
     if !alg.eq_ignore_ascii_case("ml-dsa-87") {
-        return Err(refused("must name ml-dsa-87"));
+        return Err("must name ml-dsa-87");
     }
     if generation.is_empty()
         || generation.len() > 20
@@ -598,14 +648,23 @@ fn check_relay_weights_pq_key(key: &str) -> Result<String, Error> {
         || (generation.len() > 1 && generation.starts_with('0'))
         || generation.parse::<u64>().is_err()
     {
-        return Err(refused("must carry a decimal generation"));
+        return Err("must carry a decimal generation");
     }
     if hex_key.len() != 2 * ML_DSA_87_PUBLIC_KEY_BYTES
         || !hex_key.bytes().all(|b| b.is_ascii_hexdigit())
     {
-        return Err(refused("must be the ML-DSA-87 public key in hex"));
+        return Err("must be the ML-DSA-87 public key in hex");
     }
-    Ok(key.to_ascii_lowercase())
+    let generation = generation
+        .parse::<u64>()
+        .map_err(|_| "must carry a decimal generation")?;
+    Ok((generation, hex_key.to_ascii_lowercase()))
+}
+
+/// The signing generation of a configured version 2 key (`<alg>:<generation>:<hex>`), if it
+/// carries a readable one (the verifier checks the rest).
+fn key_generation(key: &str) -> Option<u64> {
+    key.split(':').nth(1)?.parse().ok()
 }
 
 /// Each network's post-quantum floor from the app configuration (`pq_floor`).
@@ -661,8 +720,11 @@ fn verifier_of(
 
 /// Installs the networks' post-quantum settings (`None`: the defaults, version 1 and no floor).
 /// A network whose settings carry version 2 keys requires the version 2 envelope, its
-/// anti-rollback state in `state_dir` (created if missing; app-private, kept across restarts and
-/// updates); with `state_dir` `None` no network does (version 2 is off). Replaces the settings in
+/// anti-rollback state in `state_dir` (an absolute path, created if missing; app-private, kept
+/// across restarts and updates). Refused (nothing changes): version 2 keys without `state_dir`, an
+/// empty or relative `state_dir`, `pq1` without the version 2 envelope, a `min_signing_generation`
+/// above 0 without version 2 keys or above the highest configured generation. With `state_dir`
+/// `None` and no keys, version 2 is off. Replaces the settings in
 /// force; a network whose version 2 setting changes forgets its key and its prepared contexts, so
 /// that its next request fetches the key afresh, and one whose settings are the same keeps its
 /// verifier (and its verification budget). Nothing changes on an error.
@@ -671,13 +733,43 @@ pub(crate) fn configure_envelope_v2(
     mainnet: Option<&EnvelopeV2Values>,
     testnet: Option<&EnvelopeV2Values>,
 ) -> Result<(), Error> {
+    if state_dir.is_some_and(|dir| dir.as_os_str().is_empty() || !dir.is_absolute()) {
+        return Err(Error::Setup {
+            what: "envelope_v2_state_directory",
+            rule: "must be an absolute path",
+        });
+    }
     for values in [mainnet, testnet].into_iter().flatten() {
+        if !values.keys.is_empty() && state_dir.is_none() {
+            return Err(Error::Setup {
+                what: "envelope_v2_state_directory",
+                rule: "is required with the version 2 keys (signing_pubkey_v2_ed25519)",
+            });
+        }
         if values.pq_floor > PqFloor::None && (state_dir.is_none() || values.keys.is_empty()) {
             return Err(Error::Setup {
                 what: "pq_floor",
                 rule: "may be pq1 only on a network with the version 2 envelope on (its key pair \
                        and the state directory)",
             });
+        }
+        if values.min_signing_generation > 0 {
+            let highest = values.keys.iter().filter_map(|k| key_generation(k)).max();
+            match highest {
+                None => {
+                    return Err(Error::Setup {
+                        what: "min_signing_generation",
+                        rule: "may be above 0 only with the version 2 keys",
+                    });
+                }
+                Some(highest) if values.min_signing_generation > highest => {
+                    return Err(Error::Setup {
+                        what: "min_signing_generation",
+                        rule: "must not be above the highest configured signing generation",
+                    });
+                }
+                Some(_) => {}
+            }
         }
     }
     let mut current = ENVELOPE_V2.write().unwrap_or_else(PoisonError::into_inner);
@@ -721,11 +813,38 @@ pub(crate) fn configure_envelope_v2(
             forget_key(network);
         }
     }
+    // Relay weights version 2 for the networks with the version 2 envelope on and a key.
+    let weights = |network: Network| {
+        let slot = next[slot(network)].as_ref()?;
+        let key = slot.values.relay_weights_pq_key.as_deref()?;
+        let (generation, hex) = relay_weights_pq_parts(key).ok()?;
+        Some(crate::ohttp_config::RelayWeightsV2 {
+            dir: slot.dir.clone(),
+            generation,
+            hex,
+        })
+    };
+    let (mainnet_weights, testnet_weights) = (weights(Network::Mainnet), weights(Network::Testnet));
+    for (network, values, on) in [
+        (Network::Mainnet, mainnet, mainnet_weights.is_some()),
+        (Network::Testnet, testnet, testnet_weights.is_some()),
+    ] {
+        if !on && values.is_some_and(|v| v.relay_weights_pq_key.is_some()) {
+            tracing::warn!(
+                network = network.as_str(),
+                field = "relay_weights_pubkey_pq",
+                rule = "needs the version 2 envelope on",
+                "OHTTP relay weights version 2 off"
+            );
+        }
+    }
     *current = next;
     *FLOORS.write().unwrap_or_else(PoisonError::into_inner) = [
         mainnet.map_or(PqFloor::None, |v| v.pq_floor),
         testnet.map_or(PqFloor::None, |v| v.pq_floor),
     ];
+    drop(current);
+    crate::ohttp_config::set_relay_weights_v2(mainnet_weights, testnet_weights);
     Ok(())
 }
 
@@ -752,14 +871,27 @@ pub(crate) struct EnvelopeV2Key {
 }
 
 /// Accepts the version 2 envelope `body` at `now` (Unix seconds) with `verifier` (its state
-/// persisted first) and selects its key under the effective floor (`pq1` at least).
+/// persisted first) and selects its key under the effective floor (`pq1` at least). With
+/// `weights`, the network's configuration when it reads version 2 relay weights, the object the
+/// envelope carries is taken (checked on its own; whatever the outcome, the key stands).
 pub(crate) fn accept_envelope_v2(
     verifier: &EnvelopeV2Verifier,
     body: &[u8],
     now: u64,
     selection: &KeySelection,
+    weights: Option<&OhttpConfig>,
 ) -> Result<EnvelopeV2Key, Error> {
     let accepted = verifier.accept(body, now)?;
+    if let Some(config) = weights.filter(|c| c.relay_weights_pq_key().is_some()) {
+        match config.take_relay_weights_v2_from_envelope_v2_for(verifier.network(), &accepted, now)
+        {
+            Ok(_) | Err(RelayWeightsV2Refused::Absent) => {}
+            Err(refused) => tracing::debug!(
+                reason = %refused,
+                "OHTTP relay weights object of the envelope not taken"
+            ),
+        }
+    }
     let floor = accepted.floor();
     let config = select_key(accepted.configs(), selection, floor)?;
     Ok(EnvelopeV2Key {
@@ -845,7 +977,8 @@ fn bench_keys() -> Result<(SuiteKeyConfig, SuiteKeyConfig), Error> {
 /// `[classic inline p50, p95, hybrid inline p50, p95, hybrid pooled (the sealing of a prepared
 /// context) p50, p95, hybrid preparation p50, p95]`, over `iterations` sealings of a 2 KiB
 /// request (the smallest size class) each. Uses keys of its own and contexts of its own: the
-/// pool and the network keys are not touched. For G3 on real devices (debug and test builds).
+/// pool and the network keys are not touched. For measurements on real devices (debug and test
+/// builds).
 #[cfg(any(test, debug_assertions, feature = "android-test-fixtures"))]
 pub(crate) fn seal_benchmark(iterations: usize) -> Result<[u64; 8], Error> {
     let iterations = iterations.clamp(1, 10_000);
@@ -898,7 +1031,7 @@ fn percentiles(mut samples: Vec<u64>) -> (u64, u64) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::Arc;
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -949,7 +1082,7 @@ mod tests {
             .as_secs()
     }
 
-    fn temp_dir(name: &str) -> PathBuf {
+    pub(crate) fn temp_dir(name: &str) -> PathBuf {
         let dir =
             std::env::temp_dir().join(format!("ohttp-pq-{}-{name}-{}", std::process::id(), now()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -1162,7 +1295,7 @@ mod tests {
         )
     }
 
-    fn public_keys(generation: u64) -> Vec<String> {
+    pub(crate) fn public_keys(generation: u64) -> Vec<String> {
         let ed = ed25519_dalek::SigningKey::from_bytes(&ED_SEED).verifying_key();
         let slh = slh_dsa::SigningKey::<slh_dsa::Sha2_256s>::slh_keygen_internal(
             &SLH_SEEDS[0],
@@ -1192,7 +1325,7 @@ mod tests {
         EnvelopeV2Signer::new("testnet", &settings, ks.public_config_all(), true).unwrap()
     }
 
-    fn values(generation: u64) -> EnvelopeV2Values {
+    pub(crate) fn values(generation: u64) -> EnvelopeV2Values {
         EnvelopeV2Values {
             keys: public_keys(generation),
             min_signing_generation: 0,
@@ -1207,7 +1340,8 @@ mod tests {
         let ks = key_state("5a", "bc");
         let body = signer(1, 1, &ks).sign_at(now()).unwrap();
         let verifier = verifier_of(Network::Testnet, &dir, &values(1)).unwrap();
-        let key = accept_envelope_v2(&verifier, &body, now(), &KeySelection::LIBRARY).unwrap();
+        let key =
+            accept_envelope_v2(&verifier, &body, now(), &KeySelection::LIBRARY, None).unwrap();
         assert_eq!(key.config, hybrid_config(&ks));
         assert_eq!(key.floor, PqFloor::Pq1);
         assert!(key.not_after > now());
@@ -1215,11 +1349,18 @@ mod tests {
         assert!(rollback_state_path(&dir, Network::Testnet).exists());
         // A version 1 envelope (JSON) is refused.
         assert!(
-            accept_envelope_v2(&verifier, br#"{"v":1}"#, now(), &KeySelection::LIBRARY).is_err()
+            accept_envelope_v2(
+                &verifier,
+                br#"{"v":1}"#,
+                now(),
+                &KeySelection::LIBRARY,
+                None
+            )
+            .is_err()
         );
         // A key pair of another generation does not verify it.
         let other = verifier_of(Network::Testnet, &temp_dir("other"), &values(2)).unwrap();
-        assert!(accept_envelope_v2(&other, &body, now(), &KeySelection::LIBRARY).is_err());
+        assert!(accept_envelope_v2(&other, &body, now(), &KeySelection::LIBRARY, None).is_err());
     }
 
     #[test]
@@ -1232,7 +1373,8 @@ mod tests {
             .sign_at_with(now(), b"relay weights object")
             .unwrap();
         let verifier = verifier_of(Network::Testnet, &dir, &values(1)).unwrap();
-        let key = accept_envelope_v2(&verifier, &body, now(), &KeySelection::LIBRARY).unwrap();
+        let key =
+            accept_envelope_v2(&verifier, &body, now(), &KeySelection::LIBRARY, None).unwrap();
         assert_eq!(key.config, hybrid_config(&ks));
         assert_eq!(key.floor, PqFloor::Pq1);
     }
@@ -1244,10 +1386,10 @@ mod tests {
         let newer = signer(1, 2, &ks).sign_at(now()).unwrap();
         let older = signer(1, 1, &ks).sign_at(now()).unwrap();
         let first = verifier_of(Network::Testnet, &dir, &values(1)).unwrap();
-        accept_envelope_v2(&first, &newer, now(), &KeySelection::LIBRARY).unwrap();
+        accept_envelope_v2(&first, &newer, now(), &KeySelection::LIBRARY, None).unwrap();
         // A new process: the state is read back from the file.
         let restarted = verifier_of(Network::Testnet, &dir, &values(1)).unwrap();
-        let refused = accept_envelope_v2(&restarted, &older, now(), &KeySelection::LIBRARY);
+        let refused = accept_envelope_v2(&restarted, &older, now(), &KeySelection::LIBRARY, None);
         assert!(matches!(
             refused,
             Err(Error::Rollback(RollbackError::Rollback))
@@ -1265,7 +1407,7 @@ mod tests {
         let ks = key_state("5a", "be");
         let body = signer(1, 1, &ks).sign_at(now()).unwrap();
         let verifier = verifier_of(Network::Testnet, &dir, &values(1)).unwrap();
-        accept_envelope_v2(&verifier, &body, now(), &KeySelection::LIBRARY).unwrap();
+        accept_envelope_v2(&verifier, &body, now(), &KeySelection::LIBRARY, None).unwrap();
         let written = std::fs::read(&path).unwrap();
         let version = zodl_ohttp_client::rollback_blob_version(&written);
         assert_eq!(version, 1);
@@ -1300,6 +1442,7 @@ mod tests {
 
     #[test]
     fn the_envelope_settings_are_checked() {
+        let _installed = crate::ohttp_config::lock_installed();
         let dir = temp_dir("settings");
         let mut bad = values(1);
         bad.keys.pop();
@@ -1373,6 +1516,7 @@ mod tests {
 
     #[test]
     fn pq1_is_refused_without_the_version_2_envelope() {
+        let _installed = crate::ohttp_config::lock_installed();
         let floor_only = EnvelopeV2Values {
             pq_floor: PqFloor::Pq1,
             ..EnvelopeV2Values::default()
@@ -1467,7 +1611,8 @@ mod tests {
         let assembled = dns_v2_assemble(keys_name, &manifest, &refs).unwrap();
         assert_eq!(assembled, body);
         let verifier = verifier_of(Network::Testnet, &temp_dir("dns"), &values(1)).unwrap();
-        let key = accept_envelope_v2(&verifier, &assembled, now(), &KeySelection::LIBRARY).unwrap();
+        let key =
+            accept_envelope_v2(&verifier, &assembled, now(), &KeySelection::LIBRARY, None).unwrap();
         assert_eq!(key.config, hybrid_config(&ks));
         // A part missing or out of order is refused.
         assert!(dns_v2_assemble(keys_name, &manifest, &refs[1..]).is_err());
@@ -1493,9 +1638,249 @@ mod tests {
         assert!(EnvelopeV2Values::from_config(&ed, "", "", "", 0, "", "").is_err());
         assert!(EnvelopeV2Values::from_config("", "", &ed, &pq, 0, "", "").is_err());
         assert!(EnvelopeV2Values::from_config("", "", "", "", 0, "pq2", "").is_err());
-        assert!(EnvelopeV2Values::from_config("", "", "", "", 0, "", "ml-dsa-87:1:00").is_err());
+        // A malformed relay weights key is left out, never a configuration error.
+        let malformed =
+            EnvelopeV2Values::from_config("", "", "", "", 0, "", "ml-dsa-87:1:00").unwrap();
+        assert_eq!(malformed.relay_weights_pq_key, None);
+        // The floor and the keys are normalised (trimmed, either case).
+        let upper = EnvelopeV2Values::from_config(
+            &format!(
+                " {} ",
+                ed.to_ascii_uppercase().replace("ED25519", "ed25519")
+            ),
+            &pq,
+            "",
+            "",
+            0,
+            " PQ1 ",
+            &format!(
+                " {} ",
+                relay.to_ascii_uppercase().replace("ML-DSA-87", "ml-dsa-87")
+            ),
+        )
+        .unwrap();
+        assert_eq!(upper.pq_floor, PqFloor::Pq1);
+        assert_eq!(upper.keys[0], ed);
+        assert_eq!(upper.relay_weights_pq_key.as_deref(), Some(relay.as_str()));
         let both = EnvelopeV2Values::from_config(&ed, &pq, &ed, &pq, 0, "none", "").unwrap();
         assert_eq!(both.keys.len(), 4);
+    }
+
+    #[test]
+    fn partial_or_inconsistent_settings_are_refused_and_install_nothing() {
+        let _installed = crate::ohttp_config::lock_installed();
+        configure_envelope_v2(None, None, None).unwrap();
+        let refused = |dir: Option<&Path>, v: &EnvelopeV2Values| match configure_envelope_v2(
+            dir,
+            None,
+            Some(v),
+        ) {
+            Err(Error::Setup { what, .. }) => what,
+            other => panic!("expected a refusal, got {other:?}"),
+        };
+        // Version 2 keys without the state directory (no silent version 1).
+        assert_eq!(refused(None, &values(1)), "envelope_v2_state_directory");
+        // An empty or relative directory.
+        assert_eq!(
+            refused(Some(Path::new("")), &values(1)),
+            "envelope_v2_state_directory"
+        );
+        assert_eq!(
+            refused(Some(Path::new("relative/dir")), &values(1)),
+            "envelope_v2_state_directory"
+        );
+        // A minimum signing generation without keys, or above the configured ones.
+        let generation_only = EnvelopeV2Values {
+            min_signing_generation: 1,
+            ..EnvelopeV2Values::default()
+        };
+        assert_eq!(
+            refused(Some(&temp_dir("partial")), &generation_only),
+            "min_signing_generation"
+        );
+        let above = EnvelopeV2Values {
+            min_signing_generation: 2,
+            ..values(1)
+        };
+        assert_eq!(
+            refused(Some(&temp_dir("partial")), &above),
+            "min_signing_generation"
+        );
+        assert!(envelope_v2(Network::Testnet).is_none());
+        // The highest configured generation itself is accepted.
+        let at = EnvelopeV2Values {
+            min_signing_generation: 1,
+            ..values(1)
+        };
+        configure_envelope_v2(Some(&temp_dir("partial-ok")), None, Some(&at)).unwrap();
+        assert!(envelope_v2(Network::Testnet).is_some());
+        configure_envelope_v2(None, None, None).unwrap();
+    }
+
+    #[test]
+    fn the_same_settings_keep_the_verifier_and_a_change_forgets_the_key() {
+        let _installed = crate::ohttp_config::lock_installed();
+        let dir = temp_dir("reuse");
+        configure_envelope_v2(Some(&dir), None, Some(&values(1))).unwrap();
+        let first = envelope_v2(Network::Testnet).unwrap();
+        configure_envelope_v2(Some(&dir), None, Some(&values(1))).unwrap();
+        assert!(Arc::ptr_eq(&first, &envelope_v2(Network::Testnet).unwrap()));
+        // A key verified for the network, then a change of its settings: the key is forgotten,
+        // and a key no network verified is held to pq1 while version 2 is on.
+        let config = hybrid_config(&key_state("5a", "c2"));
+        register_key(Network::Testnet, &config, PqFloor::Pq1);
+        let classic = select_key(
+            &classic_only("6a").public_config_all(),
+            &KeySelection::LIBRARY,
+            PqFloor::None,
+        )
+        .unwrap();
+        register_key(Network::Testnet, &classic, PqFloor::None);
+        assert_eq!(floor_for(&classic), PqFloor::None);
+        let changed = EnvelopeV2Values {
+            min_signing_generation: 1,
+            ..values(1)
+        };
+        configure_envelope_v2(Some(&dir), None, Some(&changed)).unwrap();
+        assert!(!Arc::ptr_eq(
+            &first,
+            &envelope_v2(Network::Testnet).unwrap()
+        ));
+        assert_eq!(floor_for(&classic), PqFloor::Pq1);
+        // Off: an unregistered key has no floor again.
+        configure_envelope_v2(None, None, None).unwrap();
+        assert_eq!(floor_for(&classic), PqFloor::None);
+    }
+
+    #[test]
+    fn floor_for_and_a_reconfiguration_never_deadlock() {
+        let _installed = crate::ohttp_config::lock_installed();
+        let dir = temp_dir("deadlock");
+        let unregistered = hybrid_config(&key_state("5a", "c3"));
+        let stop = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !stop.load(Ordering::Relaxed) {
+                    let _ = floor_for(&unregistered);
+                }
+            });
+            for i in 0..50 {
+                let v = EnvelopeV2Values {
+                    min_signing_generation: i % 2,
+                    ..values(1)
+                };
+                configure_envelope_v2(Some(&dir), None, Some(&v)).unwrap();
+            }
+            stop.store(true, Ordering::Relaxed);
+        });
+        configure_envelope_v2(None, None, None).unwrap();
+    }
+
+    #[test]
+    fn a_relay_weights_key_turns_version_2_relay_weights_on_only_with_the_envelope() {
+        let _installed = crate::ohttp_config::lock_installed();
+        let key = crate::ohttp_config::weights_v2_fixtures::ml_pub_config(0x71, 1);
+        let with_key = EnvelopeV2Values {
+            relay_weights_pq_key: Some(key.clone()),
+            ..values(1)
+        };
+        // With the envelope on: accepted (the key goes to the installed configuration).
+        configure_envelope_v2(Some(&temp_dir("weights-on")), None, Some(&with_key)).unwrap();
+        // Without the version 2 keys: no error, version 1 relay weights.
+        let key_only = EnvelopeV2Values {
+            relay_weights_pq_key: Some(key),
+            ..EnvelopeV2Values::default()
+        };
+        configure_envelope_v2(None, None, Some(&key_only)).unwrap();
+        configure_envelope_v2(None, None, None).unwrap();
+    }
+
+    #[test]
+    fn a_policy_version_2_envelope_gives_its_relay_weights_object() {
+        use crate::ohttp_config::weights_v2_fixtures as w;
+        let tag = "envelope";
+        let config = w::config(tag, Some(0x72))
+            .with_relay_weights_pq_key(1, &w::ml_pub_hex(0x73))
+            .unwrap();
+        let object = w::object(&config, now() - 60, &[0, 100, 0], &[1, 0, 0], 0x72, 0x73);
+        let ks = key_state("5a", "c4");
+        let body = signer(1, 1, &ks).sign_at_with(now(), &object).unwrap();
+        let verifier = verifier_of(Network::Testnet, &temp_dir("weights"), &values(1)).unwrap();
+        // Without the configuration: the key, the object not read.
+        let key =
+            accept_envelope_v2(&verifier, &body, now(), &KeySelection::LIBRARY, None).unwrap();
+        assert_eq!(key.config, hybrid_config(&ks));
+        assert_eq!(config.excluded_relays(), vec![false, false, false]);
+        // With it: the object is taken, the first relay excluded.
+        let key = accept_envelope_v2(
+            &verifier,
+            &body,
+            now(),
+            &KeySelection::LIBRARY,
+            Some(&config),
+        )
+        .unwrap();
+        assert_eq!(key.config, hybrid_config(&ks));
+        assert_eq!(config.excluded_relays(), vec![true, false, false]);
+        // An object the configuration refuses (another relay list) leaves the key standing.
+        let other = w::config("envelope-other", Some(0x72))
+            .with_relay_weights_pq_key(1, &w::ml_pub_hex(0x73))
+            .unwrap();
+        let foreign = w::object(&other, now() - 30, &[100, 0, 0], &[0, 0, 0], 0x72, 0x73);
+        let body = signer(1, 2, &ks).sign_at_with(now(), &foreign).unwrap();
+        assert!(
+            accept_envelope_v2(
+                &verifier,
+                &body,
+                now(),
+                &KeySelection::LIBRARY,
+                Some(&config)
+            )
+            .is_ok()
+        );
+        assert_eq!(config.excluded_relays(), vec![true, false, false]);
+    }
+
+    #[test]
+    fn clearing_during_a_refill_leaves_the_pool_empty() {
+        static CLEARED: SenderPool = SenderPool::new(16, Duration::from_secs(60));
+        let config = hybrid_config(&key_state("5a", "c5"));
+        CLEARED.install(Network::Testnet, &config);
+        CLEARED.warm();
+        // Clear while the refill runs, then wait for it to end.
+        std::thread::sleep(Duration::from_millis(5));
+        CLEARED.clear();
+        let start = Instant::now();
+        while CLEARED.refilling.load(Ordering::Acquire) {
+            assert!(
+                start.elapsed() < Duration::from_secs(30),
+                "the refill never ended"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(CLEARED.stats().ready, 0);
+        assert!(!CLEARED.is_warm());
+        // Not warm: a request for a refill prepares nothing.
+        CLEARED.request_refill();
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(CLEARED.stats().ready, 0);
+    }
+
+    #[test]
+    fn a_context_past_the_wall_clock_limit_is_never_used() {
+        let pool = SenderPool::new(2, Duration::from_secs(60));
+        let config = hybrid_config(&key_state("5a", "c6"));
+        pool.install(Network::Testnet, &config);
+        pool.fill();
+        // As after a suspend: the monotonic age is small, the wall-clock age is not.
+        for bucket in pool.buckets().iter_mut().flatten() {
+            for (_, wall) in bucket.contexts.iter_mut() {
+                *wall = SystemTime::now() - Duration::from_secs(120);
+            }
+        }
+        assert_eq!(pool.stats().ready, 0);
+        assert_eq!(pool.stats().expired, 2);
+        assert!(pool.take(&config).is_none());
     }
 
     #[test]
@@ -1507,7 +1892,7 @@ mod tests {
         }
     }
 
-    /// `cargo test --release -- --ignored seal_benchmark_report --nocapture`: G3 on this host.
+    /// `cargo test --release -- --ignored seal_benchmark_report --nocapture`: the numbers of this host.
     #[test]
     #[ignore]
     fn seal_benchmark_report() {

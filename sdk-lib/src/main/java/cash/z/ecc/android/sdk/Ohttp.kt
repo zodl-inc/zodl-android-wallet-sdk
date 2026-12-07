@@ -8,6 +8,7 @@ import co.electriccoin.lightwallet.client.InternalOhttpApi
 import co.electriccoin.lightwallet.client.OhttpSenderPoolStats
 import co.electriccoin.lightwallet.client.internal.OhttpEndpoints
 import co.electriccoin.lightwallet.client.model.OhttpConfiguration
+import co.electriccoin.lightwallet.client.model.OhttpNetworkConfiguration
 
 /**
  * The OHTTP (RFC 9458) configuration of the process.
@@ -95,8 +96,10 @@ object Ohttp {
     private fun installNative(configuration: OhttpConfiguration?) {
         val mainnet = configuration?.mainnet
         val testnet = configuration?.testnet
-        // The post-quantum settings first, so that a value they refuse leaves nothing installed. Version 2 is
-        // off unless the app gives a state directory and a network its version 2 keys.
+        // The post-quantum settings first, so that a value they refuse leaves nothing installed; when the base
+        // configuration is refused after them, they are reset to the defaults again, so that neither stays
+        // installed alone. Version 2 is off unless the app gives a state directory and a network its version 2
+        // keys.
         RustOhttpTool.configureEnvelopeV2Native(
             stateDirectory = configuration?.envelopeV2StateDirectory,
             mainnet = mainnet?.postQuantumValues,
@@ -104,6 +107,26 @@ object Ohttp {
             testnet = testnet?.postQuantumValues,
             testnetMinSigningGeneration = testnet?.minSigningGeneration ?: 0,
         )
+        try {
+            configureBaseNative(mainnet, testnet)
+        } catch (
+            @Suppress("TooGenericExceptionCaught") e: RuntimeException
+        ) {
+            RustOhttpTool.configureEnvelopeV2Native(
+                stateDirectory = null,
+                mainnet = null,
+                mainnetMinSigningGeneration = 0,
+                testnet = null,
+                testnetMinSigningGeneration = 0,
+            )
+            throw e
+        }
+    }
+
+    private fun configureBaseNative(
+        mainnet: OhttpNetworkConfiguration?,
+        testnet: OhttpNetworkConfiguration?,
+    ) {
         RustOhttpTool.configureNative(
             mainnetGatewayHost = mainnet?.gatewayHost,
             mainnetRelayUrl = mainnet?.relayUrl,
@@ -120,7 +143,7 @@ object Ohttp {
 
     /**
      * The counters of the pool of prepared sender contexts of the post-quantum hybrid suite (hits, misses,
-     * prepared, expired, discarded), for diagnostics and the G3 measurements; counts only. Null while the
+     * prepared, expired, discarded), for diagnostics and measurements; counts only. Null while the
      * native library is not loaded.
      */
     @JvmStatic

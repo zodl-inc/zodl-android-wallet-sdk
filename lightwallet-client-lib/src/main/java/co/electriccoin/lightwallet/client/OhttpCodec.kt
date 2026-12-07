@@ -69,6 +69,16 @@ interface OhttpCodec {
             ?.let { OhttpRelayChoice(it, OhttpRelayChoice.NO_PROBE) }
 
     /**
+     * Whether a post or a key fetch may go through [relayUrl] to [gatewayHost] now: one of the network's relays
+     * and not excluded by a version 2 relay weights object. Checked immediately before each post and each key
+     * fetch through a relay. The default permits every relay (no version 2 relay weights).
+     */
+    fun relayPermitted(
+        gatewayHost: String,
+        relayUrl: String,
+    ): Boolean = true
+
+    /**
      * Reports that the post through [relayUrl], sent [sentNanosAgo] ns ago (measured with
      * [System.nanoTime]), failed at the relay: no connection, a broken exchange, an outer status for
      * which [relayStatusFailsOver] holds, an answer that is no sealed response or does not open. The

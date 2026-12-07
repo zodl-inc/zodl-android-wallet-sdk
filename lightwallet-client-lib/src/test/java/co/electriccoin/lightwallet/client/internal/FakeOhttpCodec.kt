@@ -215,6 +215,14 @@ internal class FakeOhttpCodec(
         return choices.removeFirstOrNull() ?: relayUrlFor(gatewayHost)
     }
 
+    /** The relays a version 2 relay weights object excludes now: [relayPermitted] is false for them. */
+    val excludedRelays = mutableSetOf<String>()
+
+    override fun relayPermitted(
+        gatewayHost: String,
+        relayUrl: String,
+    ): Boolean = relayUrl !in excludedRelays
+
     /** The `ineligible` set of every [chooseRelayFor] with a criterion, in order. */
     val ineligibleSeen = mutableListOf<Set<String>>()
 

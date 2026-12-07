@@ -265,8 +265,13 @@ fn verify_key_config(
     let network = network_of(profile, networks, host)?;
     let verified = match ohttp_pq::envelope_v2(network) {
         Some(verifier) => {
-            let key =
-                ohttp_pq::accept_envelope_v2(&verifier, body, now_secs, &profile.key_selection)?;
+            let key = ohttp_pq::accept_envelope_v2(
+                &verifier,
+                body,
+                now_secs,
+                &profile.key_selection,
+                networks.get(network),
+            )?;
             VerifiedKey::new(key.config, key.floor, key.not_after, network)
         }
         None => verify_key_config_with(profile, networks, host, body, now_secs, None)?,
@@ -1054,6 +1059,40 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustOhttpTool_nativeC
     unwrap_exc_or(&mut env, res, ptr::null_mut())
 }
 
+/// Whether a request or a key fetch may go through `relay_url` to the gateway `gateway_host` now:
+/// one of the relays of its network and not excluded by a version 2 relay weights object
+/// (`OhttpConfig::relay_permitted`). False for a host that is no configured gateway.
+fn relay_permitted(networks: &OhttpNetworks, gateway_host: &str, relay_url: &str) -> bool {
+    networks
+        .network_of_host(gateway_host)
+        .and_then(|network| networks.get(network))
+        .is_some_and(|config| config.relay_permitted(relay_url))
+}
+
+/// [`relay_permitted`] for the JVM: checked immediately before a post or a key fetch goes out.
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustOhttpTool_nativeRelayPermitted<
+    'local,
+>(
+    mut env: JNIEnv<'local>,
+    _: JClass<'local>,
+    gateway_host: JString<'local>,
+    relay_url: JString<'local>,
+) -> jboolean {
+    let res = catch_unwind(&mut env, |env| {
+        let gateway_host = java_string_to_rust(env, &gateway_host)?;
+        let relay_url = java_string_to_rust(env, &relay_url)?;
+        Ok(
+            if relay_permitted(&installed_networks(), &gateway_host, &relay_url) {
+                JNI_TRUE
+            } else {
+                JNI_FALSE
+            },
+        )
+    });
+    unwrap_exc_or(&mut env, res, JNI_FALSE)
+}
+
 /// Reports that the request posted through `relay_url` `sent_nanos_ago` nanoseconds ago, with the
 /// raw `RelayProbe` bits `probe` of its choice, failed at the relay
 /// (`RelaySelector::note_failure_of_probe`): no connection, a broken exchange, a
@@ -1572,6 +1611,14 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustOhttpTool_nativeK
     unwrap_exc_or(&mut env, res, ptr::null_mut())
 }
 
+/// The `minSigningGeneration` the JVM passes (a `long`): refused when negative, never read as 0.
+fn min_signing_generation(value: jlong) -> Result<u64, Error> {
+    u64::try_from(value).map_err(|_| Error::Setup {
+        what: "min_signing_generation",
+        rule: "must not be negative",
+    })
+}
+
 /// The strings of a Java `String[]`, or `None` for null.
 fn string_array(
     env: &mut JNIEnv,
@@ -1626,7 +1673,7 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustOhttpTool_nativeC
                 pq,
                 ed_next,
                 pq_next,
-                u64::try_from(min).unwrap_or(0),
+                min_signing_generation(min)?,
                 floor,
                 relay_pq,
             )
@@ -2842,5 +2889,68 @@ mod tests {
         // The vector's block expired long before the wall clock now: the diagnostic, which reads
         // the clock, shows the app's own shares.
         assert_eq!(crate::ohttp_config::relay_weights_block_id(true), "");
+    }
+
+    #[test]
+    fn a_negative_minimum_signing_generation_is_refused() {
+        assert_eq!(min_signing_generation(0).unwrap(), 0);
+        assert_eq!(min_signing_generation(7).unwrap(), 7);
+        assert!(matches!(
+            min_signing_generation(-1),
+            Err(Error::Setup {
+                what: "min_signing_generation",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn a_version_2_network_refuses_a_version_1_envelope() {
+        let _guard = crate::ohttp_config::lock_installed();
+        let dir = crate::ohttp_pq::tests::temp_dir("v1-refused");
+        ohttp_pq::configure_envelope_v2(Some(&dir), None, Some(&crate::ohttp_pq::tests::values(1)))
+            .unwrap();
+        let networks = crate::ohttp_config::example::networks();
+        let v1 = envelope(&signer(), "testnet", NOW - 3600, NOW + 3600);
+        let refused = verify_key_config(&android(), &networks, TESTNET_HOST, &v1, NOW);
+        ohttp_pq::configure_envelope_v2(None, None, None).unwrap();
+        assert!(refused.is_err());
+    }
+
+    #[test]
+    fn a_classic_key_held_to_pq1_is_never_sealed() {
+        let _guard = crate::ohttp_config::lock_installed();
+        let key = verified_key();
+        let config = SuiteKeyConfig::from_bytes(&key.key).unwrap();
+        ohttp_pq::register_key(Network::Testnet, &config, PqFloor::Pq1);
+        let refused =
+            encapsulate_pinned(&android(), &key.key, &request(), ohttp_pq::SUITE_UNPINNED);
+        ohttp_pq::register_key(Network::Testnet, &config, PqFloor::None);
+        assert!(refused.is_err());
+    }
+
+    #[test]
+    fn an_excluded_relay_is_not_permitted() {
+        use crate::ohttp_config::weights_v2_fixtures as w;
+        let tag = "permitted";
+        let config = w::config(tag, Some(0x81))
+            .with_relay_weights_pq_key(1, &w::ml_pub_hex(0x82))
+            .unwrap();
+        let networks = OhttpNetworks::new(None, Some(config.clone())).unwrap();
+        let [a, b, _] = w::relays(tag);
+        let gateway = w::gateway(tag);
+        assert!(relay_permitted(&networks, &gateway, &a));
+        assert!(!relay_permitted(&networks, "not-a-gateway.example", &a));
+        assert!(!relay_permitted(
+            &networks,
+            &gateway,
+            "https://elsewhere.example/relay"
+        ));
+        let object = w::object(&config, w::now() - 60, &[0, 100, 0], &[1, 0, 0], 0x81, 0x82);
+        config
+            .take_relay_weights_v2(Network::Testnet, &object)
+            .unwrap();
+        assert!(!relay_permitted(&networks, &gateway, &a));
+        assert!(relay_permitted(&networks, &gateway, &b));
     }
 }

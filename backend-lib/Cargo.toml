@@ -146,9 +146,11 @@ zcash_encoding = "0.5"
 # The post-quantum client (`src/main/rust/ohttp_pq.rs`): the hybrid suite MLKEM1024-P384, prepared
 # sender contexts, and behind `unstable-anti-rollback` the version 2 key-configuration envelope
 # with its anti-rollback state: 2.7.0, from crates.io; the engine's `^2.1.0` resolves to the same
-# copy. Version 2 envelopes of policy version 2 (with a version 2 relay weights object) are
-# accepted; without `unstable-relay-weights-v2` the object is not read.
-zodl-ohttp-client = { version = "2.7.0", default-features = false, features = ["unstable-anti-rollback"] }
+# copy. Behind `unstable-relay-weights-v2` the version 2 relay weights object a version 2 envelope
+# of policy version 2 carries (Ed25519 and ML-DSA-87, per-relay exclusion), with its state kept in
+# the state directory (`src/main/rust/ohttp_config.rs`). Both features are unstable (not covered by
+# semantic versioning).
+zodl-ohttp-client = { version = "2.7.0", default-features = false, features = ["unstable-anti-rollback", "unstable-relay-weights-v2"] }
 tonic = "0.14"
 
 # Logging
@@ -330,6 +332,9 @@ tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros"] }
 # the tests of `ohttp_pq.rs`; and the SLH-DSA key derivation those tests configure the client with.
 zodl-ohttp-gateway = { git = "https://github.com/zodl-inc/zodl-ohttp.git", rev = "635efe2e18957fa130c54c2b519a54f4b7e96dc4" }
 slh-dsa = "=0.2.0"
+# Signs the version 2 relay weights objects of the tests (`ohttp_config.rs`): the ML-DSA-87 release
+# `zodl-ohttp-client` verifies with, one copy in the graph.
+ml-dsa = { version = "=0.1.2", default-features = false }
 # Driving the gateway's streaming response encoder (`chunked_stream::encode_response_stream`,
 # whose upstream items are `anyhow::Result<UpFrame>` over `Bytes`) in the `ohttp.rs` tests,
 # so the JNI `complete` path is checked against what the gateway really sends.
@@ -392,6 +397,8 @@ zip321 = { git = "https://github.com/zcash/librustzcash", rev = "9a3ffd33a8cd05b
 # those crates; nothing else, and no other profile, changes.
 # The version 2 envelope tests sign and verify SLH-DSA-SHA2-256s, which takes minutes unoptimized.
 [profile.test.package.slh-dsa]
+opt-level = 3
+[profile.test.package.ml-dsa]
 opt-level = 3
 [profile.test.package.fips205]
 opt-level = 3

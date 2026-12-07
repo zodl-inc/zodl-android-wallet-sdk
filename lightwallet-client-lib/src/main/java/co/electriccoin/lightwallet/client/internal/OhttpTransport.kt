@@ -170,7 +170,8 @@ internal class OhttpTransport(
      *
      * Non-https URLs fail closed without any request. The envelope is fetched through the stable relay
      * ([relayUrl]); with a relay list, when that fails, through the others in list order, then from
-     * DNS-over-HTTPS; when all of that fails, the stable relay's error is thrown. A 429, or a relay's
+     * DNS-over-HTTPS; when all of that fails, the stable relay's error is thrown. A relay a version 2 relay
+     * weights object excludes is skipped ([OhttpCodec.relayPermitted]). A 429, or a relay's
      * running pause, is the relay's back-off signal, not a relay that could not deliver: such a relay is
      * passed over, and when every relay answered so it is thrown without the DNS fallback. [timeoutMs] (at
      * most [KEY_FETCH_TIMEOUT_MS]) bounds every relay fetch and every DNS attempt together; with a list the
@@ -198,8 +199,9 @@ internal class OhttpTransport(
                 cacheGeneration
             }
 
-        // Configuration errors fail closed, before any request and without the DNS fallback.
-        val sources = keySources
+        // Configuration errors fail closed, before any request and without the DNS fallback. A relay that a
+        // version 2 relay weights object excludes is no source (checked again just before each fetch).
+        val sources = keySources.filter { (relay, _) -> codec.relayPermitted(gatewayHost, relay) }
         val deadline = CallDeadline(minOf(timeoutMs, KEY_FETCH_TIMEOUT_MS))
         val verified = fetchThroughRelays(sources, deadline)
 
@@ -243,7 +245,13 @@ internal class OhttpTransport(
             // A running pause fails this source closed before the fetch whose 429 would be noted: a refusal
             // `check` produces is never noted again (that moved the pause end forward by up to a second per
             // attempt).
-            val paused = runCatching { RelayBackoff.check(relayKey, codec = codec) }.exceptionOrNull()
+            val paused =
+                runCatching {
+                    if (!codec.relayPermitted(gatewayHost, relay)) {
+                        throw OhttpException("The relay is excluded now; nothing was sent")
+                    }
+                    RelayBackoff.check(relayKey, codec = codec)
+                }.exceptionOrNull()
             val error =
                 paused ?: runCatching { fetchFromRelay(url, keyFetchShareMs(index, sources.size, leftMs)) }.fold(
                     onSuccess = { return it },
@@ -650,7 +658,7 @@ internal class OhttpTransport(
     private fun chooseRelay(): OhttpRelayChoice {
         if (!severalRelays) return OhttpRelayChoice(relayUrl, OhttpRelayChoice.NO_PROBE)
         val paused = relays.filter(::isPaused).toSet()
-        val chosen = codec.chooseRelayWhere(gatewayHost, paused)
+        val chosen = permittedChoice(paused)
         if (chosen == null) {
             throw relays.firstNotNullOfOrNull(::pauseOf)
                 ?: OhttpException("No relay of the list can take the request now; nothing was sent")
@@ -664,7 +672,22 @@ internal class OhttpTransport(
      * take it now (every eligible one has its probe out).
      */
     private fun moveTarget(failed: String): OhttpRelayChoice? =
-        codec.chooseRelayWhere(gatewayHost, relays.filter(::isPaused).toSet() + failed)?.let(::ofThisList)
+        permittedChoice(relays.filter(::isPaused).toSet() + failed)?.let(::ofThisList)
+
+    /**
+     * The core's choice passing over [ineligible], checked with [OhttpCodec.relayPermitted] immediately before
+     * the post: a relay a version 2 relay weights object excluded in between is passed over too and the choice
+     * made again (at most once per relay of the list). Null when no permitted relay can take the request now.
+     */
+    private fun permittedChoice(ineligible: Set<String>): OhttpRelayChoice? {
+        var passedOver = ineligible
+        var choice = codec.chooseRelayWhere(gatewayHost, passedOver)
+        while (choice != null && !codec.relayPermitted(gatewayHost, choice.url) && passedOver.size < relays.size) {
+            passedOver = passedOver + choice.url
+            choice = codec.chooseRelayWhere(gatewayHost, passedOver)
+        }
+        return choice?.takeIf { codec.relayPermitted(gatewayHost, it.url) }
+    }
 
     /** [choice], refused (nothing sent) when its relay is not one of this transport's list. */
     private fun ofThisList(choice: OhttpRelayChoice): OhttpRelayChoice {

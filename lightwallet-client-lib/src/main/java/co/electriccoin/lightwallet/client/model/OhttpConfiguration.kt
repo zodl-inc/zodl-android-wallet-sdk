@@ -37,8 +37,9 @@ import java.util.Locale
  *   equal to it nor to a key of the other network. Empty (the default): no key, no block is read and
  *   every relay gets an equal share, exactly as without the parameter.
  *
- * The post-quantum values are optional and experimental ([ExperimentalPostQuantumOhttp]); empty (the
- * defaults) means exactly the behaviour without them. The version 2 key-configuration envelope is used only when
+ * The post-quantum values are optional and experimental ([ExperimentalPostQuantumOhttp]: the constructor that
+ * takes them needs the opt-in, the ones without them do not); empty (the defaults) means exactly the
+ * behaviour without them. The version 2 key-configuration envelope is used only when
  * [OhttpConfiguration.envelopeV2StateDirectory] is set and [signingPublicKeyV2Ed25519] is.
  *
  * @param signingPublicKeyV2Ed25519 the Ed25519 half of the key pair the gateway's version 2 envelope is
@@ -53,105 +54,135 @@ import java.util.Locale
  *   hybrid suite: a key configuration without it leaves OHTTP unavailable for the network, never classic).
  *   `pq1` is refused by `Ohttp.configure` unless the network has the version 2 envelope on (its key pair
  *   and [OhttpConfiguration.envelopeV2StateDirectory]).
- * @param relayWeightsPublicKeyPq the ML-DSA-87 key of the gateway's version 2 relay weights block,
- *   `ml-dsa-87:<generation>:<5184 hex>`, or empty. Checked and kept; not used yet.
+ * @param relayWeightsPublicKeyPq the ML-DSA-87 key of the gateway's version 2 relay weights objects,
+ *   `ml-dsa-87:<generation>:<5184 hex>`, or empty. With it and the version 2 envelope on (and
+ *   [relayWeightsPublicKey], the Ed25519 half), the relays' shares and exclusions come from the version 2 object
+ *   the envelope carries; a key that is empty, malformed or unusable leaves the network on version 1 relay
+ *   weights (never a configuration error).
  */
 @Suppress("LongParameterList")
 @OptIn(ExperimentalPostQuantumOhttp::class)
-class OhttpNetworkConfiguration(
-    gatewayHost: String,
-    relayUrl: String,
-    keysDnsName: String,
-    signingPublicKey: String,
-    relayWeightsPublicKey: String = "",
-    signingPublicKeyV2Ed25519: String = "",
-    signingPublicKeyPq: String = "",
-    signingPublicKeyV2Ed25519Next: String = "",
-    signingPublicKeyPqNext: String = "",
-    @property:ExperimentalPostQuantumOhttp
-    val minSigningGeneration: Long = 0,
-    pqFloor: String = "",
-    relayWeightsPublicKeyPq: String = "",
-) {
-    val gatewayHost: String = gatewayHost.trim().lowercase(Locale.ROOT)
-    val relayUrl: String = relayUrl.trim()
-    val keysDnsName: String = keysDnsName.trim().lowercase(Locale.ROOT)
-    val signingPublicKey: String = signingPublicKey.trim().lowercase(Locale.ROOT)
-    val relayWeightsPublicKey: String = relayWeightsPublicKey.trim().lowercase(Locale.ROOT)
-
+class OhttpNetworkConfiguration
     @ExperimentalPostQuantumOhttp
-    val signingPublicKeyV2Ed25519: String = signingPublicKeyV2Ed25519.trim().lowercase(Locale.ROOT)
+    constructor(
+        gatewayHost: String,
+        relayUrl: String,
+        keysDnsName: String,
+        signingPublicKey: String,
+        relayWeightsPublicKey: String = "",
+        signingPublicKeyV2Ed25519: String = "",
+        signingPublicKeyPq: String = "",
+        signingPublicKeyV2Ed25519Next: String = "",
+        signingPublicKeyPqNext: String = "",
+        @property:ExperimentalPostQuantumOhttp
+        val minSigningGeneration: Long = 0,
+        pqFloor: String = "",
+        relayWeightsPublicKeyPq: String = "",
+    ) {
+        /** A configuration without the post-quantum values (no opt-in needed). */
+        constructor(
+            gatewayHost: String,
+            relayUrl: String,
+            keysDnsName: String,
+            signingPublicKey: String,
+        ) : this(gatewayHost, relayUrl, keysDnsName, signingPublicKey, relayWeightsPublicKey = "")
 
-    @ExperimentalPostQuantumOhttp
-    val signingPublicKeyPq: String = signingPublicKeyPq.trim().lowercase(Locale.ROOT)
-
-    @ExperimentalPostQuantumOhttp
-    val signingPublicKeyV2Ed25519Next: String = signingPublicKeyV2Ed25519Next.trim().lowercase(Locale.ROOT)
-
-    @ExperimentalPostQuantumOhttp
-    val signingPublicKeyPqNext: String = signingPublicKeyPqNext.trim().lowercase(Locale.ROOT)
-
-    @ExperimentalPostQuantumOhttp
-    val pqFloor: String = pqFloor.trim().lowercase(Locale.ROOT)
-
-    @ExperimentalPostQuantumOhttp
-    val relayWeightsPublicKeyPq: String = relayWeightsPublicKeyPq.trim().lowercase(Locale.ROOT)
-
-    /** The post-quantum values in the order the native library takes them, with [minSigningGeneration] apart. */
-    @InternalOhttpApi
-    val postQuantumValues: List<String>
-        get() = pqValues
-
-    private val pqValues: List<String>
-        get() =
-            listOf(
-                signingPublicKeyV2Ed25519,
-                signingPublicKeyPq,
-                signingPublicKeyV2Ed25519Next,
-                signingPublicKeyPqNext,
-                pqFloor,
-                relayWeightsPublicKeyPq,
-            )
-
-    override fun equals(other: Any?): Boolean =
-        other is OhttpNetworkConfiguration &&
-            gatewayHost == other.gatewayHost &&
-            relayUrl == other.relayUrl &&
-            keysDnsName == other.keysDnsName &&
-            signingPublicKey == other.signingPublicKey &&
-            relayWeightsPublicKey == other.relayWeightsPublicKey &&
-            pqValues == other.pqValues &&
-            minSigningGeneration == other.minSigningGeneration
-
-    override fun hashCode(): Int =
-        listOf(
+        /** A configuration with a relay weights key and without the post-quantum values (no opt-in needed). */
+        constructor(
+            gatewayHost: String,
+            relayUrl: String,
+            keysDnsName: String,
+            signingPublicKey: String,
+            relayWeightsPublicKey: String,
+        ) : this(
             gatewayHost,
             relayUrl,
             keysDnsName,
             signingPublicKey,
             relayWeightsPublicKey,
-            pqValues,
-            minSigningGeneration,
-        ).hashCode()
+            signingPublicKeyV2Ed25519 = "",
+        )
 
-    override fun toString(): String =
-        "OhttpNetworkConfiguration(gatewayHost=${shown(gatewayHost)}, relayUrl=${shown(relayUrl)}, " +
-            "keysDnsName=${shown(keysDnsName)}, signingPublicKey=${shown(signingPublicKey)}$shownRelayWeightsKey" +
-            "$shownEnvelopeV2Keys)"
+        val gatewayHost: String = gatewayHost.trim().lowercase(Locale.ROOT)
+        val relayUrl: String = relayUrl.trim()
+        val keysDnsName: String = keysDnsName.trim().lowercase(Locale.ROOT)
+        val signingPublicKey: String = signingPublicKey.trim().lowercase(Locale.ROOT)
+        val relayWeightsPublicKey: String = relayWeightsPublicKey.trim().lowercase(Locale.ROOT)
 
-    /** The post-quantum values are named only when set, so that a configuration without them is shown as before. */
-    private val shownEnvelopeV2Keys: String
-        get() {
-            val set = pqValues.count { it.isNotEmpty() } + if (minSigningGeneration != 0L) 1 else 0
-            return if (set == 0) "" else ", postQuantumValues=<$set set>"
-        }
+        @ExperimentalPostQuantumOhttp
+        val signingPublicKeyV2Ed25519: String = signingPublicKeyV2Ed25519.trim().lowercase(Locale.ROOT)
 
-    /** The relay weights key is named only when set, so that a configuration without one is shown as before. */
-    private val shownRelayWeightsKey: String
-        get() = if (relayWeightsPublicKey.isEmpty()) "" else ", relayWeightsPublicKey=${shown(relayWeightsPublicKey)}"
+        @ExperimentalPostQuantumOhttp
+        val signingPublicKeyPq: String = signingPublicKeyPq.trim().lowercase(Locale.ROOT)
 
-    private fun shown(value: String) = if (value.isEmpty()) "<empty>" else "<set>"
-}
+        @ExperimentalPostQuantumOhttp
+        val signingPublicKeyV2Ed25519Next: String = signingPublicKeyV2Ed25519Next.trim().lowercase(Locale.ROOT)
+
+        @ExperimentalPostQuantumOhttp
+        val signingPublicKeyPqNext: String = signingPublicKeyPqNext.trim().lowercase(Locale.ROOT)
+
+        @ExperimentalPostQuantumOhttp
+        val pqFloor: String = pqFloor.trim().lowercase(Locale.ROOT)
+
+        @ExperimentalPostQuantumOhttp
+        val relayWeightsPublicKeyPq: String = relayWeightsPublicKeyPq.trim().lowercase(Locale.ROOT)
+
+        /** The post-quantum values in the order the native library takes them, with [minSigningGeneration] apart. */
+        @InternalOhttpApi
+        val postQuantumValues: List<String>
+            get() = pqValues
+
+        private val pqValues: List<String>
+            get() =
+                listOf(
+                    signingPublicKeyV2Ed25519,
+                    signingPublicKeyPq,
+                    signingPublicKeyV2Ed25519Next,
+                    signingPublicKeyPqNext,
+                    pqFloor,
+                    relayWeightsPublicKeyPq,
+                )
+
+        override fun equals(other: Any?): Boolean =
+            other is OhttpNetworkConfiguration &&
+                gatewayHost == other.gatewayHost &&
+                relayUrl == other.relayUrl &&
+                keysDnsName == other.keysDnsName &&
+                signingPublicKey == other.signingPublicKey &&
+                relayWeightsPublicKey == other.relayWeightsPublicKey &&
+                pqValues == other.pqValues &&
+                minSigningGeneration == other.minSigningGeneration
+
+        override fun hashCode(): Int =
+            listOf(
+                gatewayHost,
+                relayUrl,
+                keysDnsName,
+                signingPublicKey,
+                relayWeightsPublicKey,
+                pqValues,
+                minSigningGeneration,
+            ).hashCode()
+
+        override fun toString(): String =
+            "OhttpNetworkConfiguration(gatewayHost=${shown(gatewayHost)}, relayUrl=${shown(relayUrl)}, " +
+                "keysDnsName=${shown(keysDnsName)}, signingPublicKey=${shown(signingPublicKey)}$shownRelayWeightsKey" +
+                "$shownEnvelopeV2Keys)"
+
+        /** The post-quantum values are named only when set, so that a configuration without them is shown as before. */
+        private val shownEnvelopeV2Keys: String
+            get() {
+                val set = pqValues.count { it.isNotEmpty() } + if (minSigningGeneration != 0L) 1 else 0
+                return if (set == 0) "" else ", postQuantumValues=<$set set>"
+            }
+
+        /** The relay weights key is named only when set, so that a configuration without one is shown as before. */
+        private val shownRelayWeightsKey: String
+            get() =
+                if (relayWeightsPublicKey.isEmpty()) "" else ", relayWeightsPublicKey=${shown(relayWeightsPublicKey)}"
+
+        private fun shown(value: String) = if (value.isEmpty()) "<empty>" else "<set>"
+    }
 
 /**
  * The OHTTP configuration of mainnet and testnet that the app installs once at startup with
@@ -165,28 +196,38 @@ class OhttpNetworkConfiguration(
  *   backed up to another device; for example a directory under `Context.noBackupFilesDir`) for the
  *   anti-rollback state of the version 2 key-configuration envelope, created if missing. Set, the
  *   networks that carry [OhttpNetworkConfiguration.signingPublicKeyV2Ed25519] fetch and accept only the
- *   version 2 envelope and seal only under the post-quantum hybrid suite. Null (the default): version
- *   2 is off and every network uses the version 1 envelope, as before. Experimental.
+ *   version 2 envelope and seal only under the post-quantum hybrid suite; it also holds their version 2
+ *   relay weights state. An absolute path. Null (the default): version 2 is off and every network uses the
+ *   version 1 envelope, as before; a network with version 2 keys is then refused by `Ohttp.configure`.
+ *   Experimental.
  */
 @OptIn(ExperimentalPostQuantumOhttp::class)
-class OhttpConfiguration(
-    val mainnet: OhttpNetworkConfiguration?,
-    val testnet: OhttpNetworkConfiguration?,
-    @property:ExperimentalPostQuantumOhttp
-    val envelopeV2StateDirectory: String? = null,
-) {
-    /** The configuration of testnet ([isTestnet] true) or mainnet, null when OHTTP is off for it. */
-    fun forNetwork(isTestnet: Boolean): OhttpNetworkConfiguration? = if (isTestnet) testnet else mainnet
+class OhttpConfiguration
+    @ExperimentalPostQuantumOhttp
+    constructor(
+        val mainnet: OhttpNetworkConfiguration?,
+        val testnet: OhttpNetworkConfiguration?,
+        @property:ExperimentalPostQuantumOhttp
+        val envelopeV2StateDirectory: String?,
+    ) {
+        /** The configuration of both networks without the version 2 state directory (no opt-in needed). */
+        constructor(
+            mainnet: OhttpNetworkConfiguration?,
+            testnet: OhttpNetworkConfiguration?,
+        ) : this(mainnet, testnet, envelopeV2StateDirectory = null)
 
-    override fun equals(other: Any?): Boolean =
-        other is OhttpConfiguration &&
-            mainnet == other.mainnet &&
-            testnet == other.testnet &&
-            envelopeV2StateDirectory == other.envelopeV2StateDirectory
+        /** The configuration of testnet ([isTestnet] true) or mainnet, null when OHTTP is off for it. */
+        fun forNetwork(isTestnet: Boolean): OhttpNetworkConfiguration? = if (isTestnet) testnet else mainnet
 
-    override fun hashCode(): Int = listOf(mainnet, testnet, envelopeV2StateDirectory).hashCode()
+        override fun equals(other: Any?): Boolean =
+            other is OhttpConfiguration &&
+                mainnet == other.mainnet &&
+                testnet == other.testnet &&
+                envelopeV2StateDirectory == other.envelopeV2StateDirectory
 
-    override fun toString(): String =
-        "OhttpConfiguration(mainnet=$mainnet, testnet=$testnet" +
-            (if (envelopeV2StateDirectory == null) "" else ", envelopeV2StateDirectory=<set>") + ")"
-}
+        override fun hashCode(): Int = listOf(mainnet, testnet, envelopeV2StateDirectory).hashCode()
+
+        override fun toString(): String =
+            "OhttpConfiguration(mainnet=$mainnet, testnet=$testnet" +
+                (if (envelopeV2StateDirectory == null) "" else ", envelopeV2StateDirectory=<set>") + ")"
+    }

@@ -135,6 +135,11 @@ class RustOhttpTool private constructor() : OhttpCodec {
             // The same 64 bits, passed back unchanged with the report.
             ?.let { OhttpRelayChoice(it.url, it.probe.toULong()) }
 
+    override fun relayPermitted(
+        gatewayHost: String,
+        relayUrl: String,
+    ): Boolean = nativeRelayPermitted(gatewayHost, relayUrl)
+
     override fun noteRelayAnswered(
         relayUrl: String,
         probe: ULong,
@@ -687,6 +692,16 @@ class RustOhttpTool private constructor() : OhttpCodec {
             gatewayHost: String,
             ineligible: Array<String>,
         ): JniRelayChoice?
+
+        /**
+         * Whether a post or a key fetch may go through [relayUrl] to [gatewayHost] now (one of its relays, not
+         * excluded by a version 2 relay weights object); false for a host that is no configured gateway.
+         */
+        @JvmStatic
+        private external fun nativeRelayPermitted(
+            gatewayHost: String,
+            relayUrl: String,
+        ): Boolean
 
         /** Reports an outer status about the request itself for the post with the raw probe bits [probe]. */
         @JvmStatic

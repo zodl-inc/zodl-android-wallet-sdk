@@ -151,6 +151,23 @@ class OhttpTransportRelayListTest {
     }
 
     @Test
+    fun `an excluded relay is no key source and never takes a post`() {
+        codec.excludedRelays += relayA
+        // The core's draw lands on the excluded relay (as a choice made just before the exclusion would).
+        codec.choices += relayA
+        sender.queueGet { "envelope".toByteArray() }
+        sender.queuePost { "answer".toByteArray() }
+
+        runBlocking { transport(initialKey = null).roundTrip(request, 10_000) }
+
+        // The key came through the next relay of the list, not the excluded stable one.
+        assertEquals(listOf("https://relay-list-b.example/ohttp-configs/signed"), sender.getCalls.map { it.first })
+        // The choice was made again with the excluded relay passed over.
+        assertEquals(listOf(relayB), posted())
+        assertEquals(setOf(relayA), codec.ineligibleSeen.last())
+    }
+
+    @Test
     fun `a choice that is no probe reports none, and a move reports the probe of the move's own choice`() {
         val moveProbe = 42uL
         codec.probes[relayC] = moveProbe

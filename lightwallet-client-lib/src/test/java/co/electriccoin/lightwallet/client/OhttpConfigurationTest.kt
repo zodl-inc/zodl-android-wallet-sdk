@@ -17,7 +17,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
-@OptIn(InternalOhttpApi::class)
+@OptIn(InternalOhttpApi::class, ExperimentalPostQuantumOhttp::class)
 class OhttpConfigurationTest {
     private val mainnet =
         OhttpNetworkConfiguration(
@@ -224,5 +224,61 @@ class OhttpConfigurationTest {
         assertNull(LightWalletClient.ohttpGatewayHost(isTestnet = false))
         assertFalse(LightWalletClient.isOhttpGateway(LightWalletEndpoint(mainnet.gatewayHost, 443, true)))
         assertFailsWith<IllegalStateException> { OhttpEndpoints.install(both) {} }
+    }
+
+    @Test
+    fun thePostQuantumValuesAreNormalizedComparedAndNeverShown() {
+        val ed = "ed25519:1:" + "ab".repeat(32)
+        val pq = "slh-dsa-sha2-256s:1:" + "cd".repeat(64)
+        val relay = "ml-dsa-87:1:" + "ef".repeat(2592)
+        val padded =
+            OhttpNetworkConfiguration(
+                gatewayHost = mainnet.gatewayHost,
+                relayUrl = mainnet.relayUrl,
+                keysDnsName = mainnet.keysDnsName,
+                signingPublicKey = mainnet.signingPublicKey,
+                signingPublicKeyV2Ed25519 = " ${ed.uppercase()} ",
+                signingPublicKeyPq = pq,
+                minSigningGeneration = 1,
+                pqFloor = " PQ1\n",
+                relayWeightsPublicKeyPq = "\t$relay ",
+            )
+        assertEquals(ed, padded.signingPublicKeyV2Ed25519)
+        assertEquals("pq1", padded.pqFloor)
+        assertEquals(relay, padded.relayWeightsPublicKeyPq)
+        assertEquals(listOf(ed, pq, "", "", "pq1", relay), padded.postQuantumValues)
+        val same =
+            OhttpNetworkConfiguration(
+                gatewayHost = mainnet.gatewayHost,
+                relayUrl = mainnet.relayUrl,
+                keysDnsName = mainnet.keysDnsName,
+                signingPublicKey = mainnet.signingPublicKey,
+                signingPublicKeyV2Ed25519 = ed,
+                signingPublicKeyPq = pq,
+                minSigningGeneration = 1,
+                pqFloor = "pq1",
+                relayWeightsPublicKeyPq = relay,
+            )
+        assertEquals(same, padded)
+        assertEquals(same.hashCode(), padded.hashCode())
+        // Without the values (the constructor that needs no opt-in): equal to empty values, unequal to these.
+        assertEquals(
+            mainnet,
+            OhttpNetworkConfiguration(
+                gatewayHost = mainnet.gatewayHost,
+                relayUrl = mainnet.relayUrl,
+                keysDnsName = mainnet.keysDnsName,
+                signingPublicKey = mainnet.signingPublicKey,
+                signingPublicKeyV2Ed25519 = "",
+            ),
+        )
+        assertFalse(mainnet == padded)
+        val shown = padded.toString()
+        listOf(ed, pq, relay).forEach { assertFalse(shown.contains(it), shown) }
+        assertTrue(shown.contains("postQuantumValues=<5 set>"), shown)
+        assertFalse(mainnet.toString().contains("postQuantumValues"))
+        val withDirectory = OhttpConfiguration(mainnet = padded, testnet = null, envelopeV2StateDirectory = "/data/x")
+        assertTrue(withDirectory.toString().contains("envelopeV2StateDirectory=<set>"))
+        assertFalse(withDirectory == OhttpConfiguration(mainnet = padded, testnet = null))
     }
 }

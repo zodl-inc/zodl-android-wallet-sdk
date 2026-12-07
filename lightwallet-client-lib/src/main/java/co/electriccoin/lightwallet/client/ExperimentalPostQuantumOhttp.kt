@@ -10,5 +10,10 @@ package co.electriccoin.lightwallet.client
     message = "The post-quantum OHTTP API is experimental and may change. Opt in where the app enables it."
 )
 @Retention(AnnotationRetention.BINARY)
-@Target(AnnotationTarget.CLASS, AnnotationTarget.FUNCTION, AnnotationTarget.PROPERTY)
+@Target(
+    AnnotationTarget.CLASS,
+    AnnotationTarget.CONSTRUCTOR,
+    AnnotationTarget.FUNCTION,
+    AnnotationTarget.PROPERTY,
+)
 annotation class ExperimentalPostQuantumOhttp
