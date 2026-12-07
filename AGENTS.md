@@ -162,12 +162,22 @@ construction through the backend" above, and it is limited to these types.
 - **What the types do.** They are semantic wrappers (a key cannot be passed
   where another kind of value is expected), and they only trim the text and
   lower-case it. They hold public verification keys, never secret material.
-- **Where the check happens.** `Ohttp.configure` passes the values to the
-  native library, which is the only place that checks their form
-  (`zodl-ohttp-client`). A malformed envelope key makes `Ohttp.configure`
-  throw. A malformed relay weights key is logged by
-  field name (never by value) and left out. No request is sent under a
-  configuration that was not checked.
+- **Where the check happens.** The native library is the only place that
+  checks the form of these values (`zodl-ohttp-client`), and it does so when
+  the configuration is installed there. That is one of two moments:
+  - The library is already loaded when the app calls `Ohttp.configure`: a
+    malformed envelope key makes `Ohttp.configure` throw
+    `IllegalArgumentException`.
+  - The library is not loaded yet (the case this exception is for):
+    `Ohttp.configure` keeps the configuration and returns, and the check
+    runs when the library loads. Nothing is thrown that the app could
+    catch: a refused key turns OHTTP off for the process (both networks),
+    with one log line that names the field, never the value. Do not rely
+    on a `try`/`catch` around `Ohttp.configure` to detect a bad key.
+
+  In both cases a malformed relay weights key is logged by field name and
+  left out, and no request is sent under a configuration that was not
+  checked.
 - **Do not extend it.** Never add a regex, a prefix check or a length check
   to these types in Kotlin, and do not copy the pattern for a type that
   holds secret key material, an address or a seed: those validate on
