@@ -241,14 +241,13 @@ class OhttpConfigurationTest {
                 relayUrl = mainnet.relayUrl,
                 keysDnsName = mainnet.keysDnsName,
                 signingPublicKey = mainnet.signingPublicKey,
-                signingPublicKeyV2Ed25519 = OhttpEnvelopeV2Ed25519Key.parse(" ${ed.uppercase()} "),
-                signingPublicKeyPq = OhttpEnvelopeV2SlhDsaKey.parse(pq),
+                signingPublicKeyV2Ed25519 = OhttpEnvelopeV2Ed25519Key.of(" ${ed.uppercase()} "),
+                signingPublicKeyPq = OhttpEnvelopeV2SlhDsaKey.of(pq),
                 minSigningGeneration = 1,
                 pqFloor = OhttpPqFloor.of(" PQ1\n"),
-                relayWeightsPublicKeyPq = OhttpRelayWeightsMlDsaKey.parse("\t$relay "),
+                relayWeightsPublicKeyPq = OhttpRelayWeightsMlDsaKey.of("\t$relay "),
             )
         assertEquals(ed, padded.signingPublicKeyV2Ed25519?.encoded)
-        assertEquals(1L, padded.signingPublicKeyV2Ed25519?.generation)
         assertEquals(OhttpPqFloor.PQ1, padded.pqFloor)
         assertEquals(relay, padded.relayWeightsPublicKeyPq?.encoded)
         assertEquals(listOf(ed, pq, "", "", "pq1", relay), padded.postQuantumValues)
@@ -258,11 +257,11 @@ class OhttpConfigurationTest {
                 relayUrl = mainnet.relayUrl,
                 keysDnsName = mainnet.keysDnsName,
                 signingPublicKey = mainnet.signingPublicKey,
-                signingPublicKeyV2Ed25519 = OhttpEnvelopeV2Ed25519Key.parse(ed),
-                signingPublicKeyPq = OhttpEnvelopeV2SlhDsaKey.parse(pq),
+                signingPublicKeyV2Ed25519 = OhttpEnvelopeV2Ed25519Key.of(ed),
+                signingPublicKeyPq = OhttpEnvelopeV2SlhDsaKey.of(pq),
                 minSigningGeneration = 1,
                 pqFloor = OhttpPqFloor.PQ1,
-                relayWeightsPublicKeyPq = OhttpRelayWeightsMlDsaKey.parse(relay),
+                relayWeightsPublicKeyPq = OhttpRelayWeightsMlDsaKey.of(relay),
             )
         assertEquals(same, padded)
         assertEquals(same.hashCode(), padded.hashCode())
@@ -288,21 +287,16 @@ class OhttpConfigurationTest {
     }
 
     @Test
-    fun thePostQuantumKeysAndTheFloorAreCheckedWhereTheyAreCreated() {
+    fun thePostQuantumKeysAreTypedAndNeverShownAndTheFloorHasTwoValues() {
         val hex = "ab".repeat(32)
-        // A value of another form never becomes a key, and the message names the field, never the value.
-        listOf("", hex, "ed25519::$hex", "ed25519:01:$hex", "ed25519:1:${hex}00", "slh-dsa-sha2-256s:1:$hex").forEach {
-            val refused = assertFailsWith<IllegalArgumentException> { OhttpEnvelopeV2Ed25519Key.parse(it) }
-            assertTrue(refused.message.orEmpty().startsWith("signingPublicKeyV2Ed25519:"))
-            assertFalse(refused.message.orEmpty().contains(hex))
-        }
-        assertFailsWith<IllegalArgumentException> { OhttpEnvelopeV2SlhDsaKey.parse("ed25519:1:$hex") }
-        assertFailsWith<IllegalArgumentException> { OhttpRelayWeightsMlDsaKey.parse("ml-dsa-87:1:$hex") }
-        // Keys of different kinds are never equal, and none is shown.
-        val key = OhttpEnvelopeV2Ed25519Key.parse("ed25519:2:$hex")
-        assertEquals(key, OhttpEnvelopeV2Ed25519Key.parse(" ED25519:2:${hex.uppercase()}"))
-        assertEquals(2L, key.generation)
+        // A key keeps its text (trimmed, lower case); its form is the native library's to check, at install.
+        val key = OhttpEnvelopeV2Ed25519Key.of(" ED25519:2:${hex.uppercase()}\n")
+        assertEquals("ed25519:2:$hex", key.encoded)
+        assertEquals(key, OhttpEnvelopeV2Ed25519Key.of("ed25519:2:$hex"))
         assertFalse(key.toString().contains(hex))
+        // Keys of different kinds are never equal, whatever their text.
+        assertFalse(key.equals(OhttpEnvelopeV2SlhDsaKey.of("ed25519:2:$hex")))
+        assertFalse(OhttpRelayWeightsMlDsaKey.of("x").toString().contains("x)"))
         // The floor has two values; any other name is refused.
         assertEquals(OhttpPqFloor.NONE, OhttpPqFloor.of(""))
         assertEquals(OhttpPqFloor.NONE, OhttpPqFloor.of("none"))

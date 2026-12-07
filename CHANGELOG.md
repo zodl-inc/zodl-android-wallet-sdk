@@ -27,7 +27,8 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   engine makes on its own (the Slipstream sync, OHTTP over Tor, voting, the third-party host list refresh): those
   still read the version 1 envelope and may seal classic whatever `pqFloor` says, until the engine release with the
   post-quantum client. The keys and the floor are typed (`OhttpEnvelopeV2Ed25519Key`, `OhttpEnvelopeV2SlhDsaKey`,
-  `OhttpRelayWeightsMlDsaKey`, `OhttpPqFloor`), and the suite of a key or a sealing is an `OhttpSuite`.
+  `OhttpRelayWeightsMlDsaKey`, `OhttpPqFloor`; the form of a key is checked by the native library when the
+  configuration is installed), and the suite of a key or a sealing is an `OhttpSuite`.
   Sender-context pool policy: up to 16 contexts per network, filled after Ohttp.warmSenderPool() (the app's
   foreground; a sync start calls it) and refilled only after a context was used, at most 2 fill
   threads on devices of up to 4 cores (else 4), contexts older than 5 minutes (monotonic or wall clock) never

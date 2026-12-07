@@ -43,8 +43,8 @@ import java.util.Locale
  * [OhttpConfiguration.envelopeV2StateDirectory] is set and [signingPublicKeyV2Ed25519] is.
  *
  * The keys and the floor have types of their own ([OhttpEnvelopeV2Ed25519Key], [OhttpEnvelopeV2SlhDsaKey],
- * [OhttpRelayWeightsMlDsaKey], [OhttpPqFloor]): a value of the wrong form is refused where it is created, before
- * any configuration exists.
+ * [OhttpRelayWeightsMlDsaKey], [OhttpPqFloor]), so that one cannot be passed for another. The form of a key is
+ * checked, like every other value, by the native library when the configuration is installed.
  *
  * **What the version 2 envelope and the floor cover today.** The SDK's own OHTTP transport: the light client
  * calls it makes through the gateway (`LightWalletClient`, unary and streaming) and its key fetches. They do

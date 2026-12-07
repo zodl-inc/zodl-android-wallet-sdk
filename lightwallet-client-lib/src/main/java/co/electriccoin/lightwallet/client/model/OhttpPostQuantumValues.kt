@@ -35,19 +35,22 @@ enum class OhttpPqFloor(
 }
 
 /**
- * A public key of the post-quantum OHTTP configuration in its tagged form `<algorithm>:<generation>:<hex>`,
- * checked for that form when it is created. Public data; [toString] never shows it, so that a configuration
- * can be logged.
+ * A public key of the post-quantum OHTTP configuration, as its text `<algorithm>:<generation>:<hex>`. Public
+ * data; [toString] never shows it, so that a configuration can be logged.
  *
- * @property encoded the key in its tagged form, lower case
+ * The text is not checked here. Its form is checked by the native library alone, when
+ * `cash.z.ecc.android.sdk.Ohttp.configure` installs the configuration that carries the key (a key of another
+ * form is refused there, naming the field and the rule, never the value): a configuration is built at startup
+ * before the native library is loaded, and the rules have one implementation. Surrounding whitespace is
+ * removed and the text is lower-cased, as for the other values of a configuration.
+ *
+ * @property encoded the key's text, trimmed and lower case
  */
 @ExperimentalPostQuantumOhttp
 sealed class OhttpTaggedPublicKey(
-    val encoded: String,
+    text: String,
 ) {
-    /** The key's generation. */
-    val generation: Long
-        get() = encoded.split(':')[1].toLong()
+    val encoded: String = text.trim().lowercase(Locale.ROOT)
 
     final override fun equals(other: Any?): Boolean =
         other is OhttpTaggedPublicKey && other::class == this::class && other.encoded == encoded
@@ -60,18 +63,11 @@ sealed class OhttpTaggedPublicKey(
 /** The Ed25519 half of a key pair the gateway's version 2 envelope is signed with, `ed25519:<generation>:<64 hex>`. */
 @ExperimentalPostQuantumOhttp
 class OhttpEnvelopeV2Ed25519Key private constructor(
-    encoded: String,
-) : OhttpTaggedPublicKey(encoded) {
+    text: String,
+) : OhttpTaggedPublicKey(text) {
     companion object {
-        /**
-         * The key in [text].
-         *
-         * @throws IllegalArgumentException when [text] does not have the key's form (the message carries no value)
-         */
-        fun parse(text: String) =
-            OhttpEnvelopeV2Ed25519Key(
-                checkedTaggedKey(text, "signingPublicKeyV2Ed25519", "ed25519", ED25519_HEX_LENGTH)
-            )
+        /** The key with the text [text]; its form is checked when the configuration is installed. */
+        fun of(text: String) = OhttpEnvelopeV2Ed25519Key(text)
     }
 }
 
@@ -81,56 +77,21 @@ class OhttpEnvelopeV2Ed25519Key private constructor(
  */
 @ExperimentalPostQuantumOhttp
 class OhttpEnvelopeV2SlhDsaKey private constructor(
-    encoded: String,
-) : OhttpTaggedPublicKey(encoded) {
+    text: String,
+) : OhttpTaggedPublicKey(text) {
     companion object {
-        /**
-         * The key in [text].
-         *
-         * @throws IllegalArgumentException when [text] does not have the key's form (the message carries no value)
-         */
-        fun parse(text: String) =
-            OhttpEnvelopeV2SlhDsaKey(
-                checkedTaggedKey(text, "signingPublicKeyPq", "slh-dsa-sha2-256s", SLH_DSA_HEX_LENGTH)
-            )
+        /** The key with the text [text]; its form is checked when the configuration is installed. */
+        fun of(text: String) = OhttpEnvelopeV2SlhDsaKey(text)
     }
 }
 
 /** The ML-DSA-87 key of the gateway's version 2 relay weights objects, `ml-dsa-87:<generation>:<5184 hex>`. */
 @ExperimentalPostQuantumOhttp
 class OhttpRelayWeightsMlDsaKey private constructor(
-    encoded: String,
-) : OhttpTaggedPublicKey(encoded) {
+    text: String,
+) : OhttpTaggedPublicKey(text) {
     companion object {
-        /**
-         * The key in [text].
-         *
-         * @throws IllegalArgumentException when [text] does not have the key's form (the message carries no value)
-         */
-        fun parse(text: String) =
-            OhttpRelayWeightsMlDsaKey(checkedTaggedKey(text, "relayWeightsPublicKeyPq", "ml-dsa-87", ML_DSA_HEX_LENGTH))
+        /** The key with the text [text]; its form is checked when the configuration is installed. */
+        fun of(text: String) = OhttpRelayWeightsMlDsaKey(text)
     }
 }
-
-/**
- * [text] trimmed and lower-cased when it is `<algorithm>:<generation>:<hexLength hex digits>`, the generation a
- * decimal number without leading zeros that fits a `Long`.
- *
- * @throws IllegalArgumentException naming [field] and the rule, never the value
- */
-private fun checkedTaggedKey(
-    text: String,
-    field: String,
-    algorithm: String,
-    hexLength: Int,
-): String {
-    val normalized = text.trim().lowercase(Locale.ROOT)
-    val form = Regex("$algorithm:(0|[1-9][0-9]*):[0-9a-f]{$hexLength}")
-    val generation = form.matchEntire(normalized)?.groupValues?.get(1)
-    require(generation?.toLongOrNull() != null) { "$field: must be $algorithm:<generation>:<$hexLength hex digits>" }
-    return normalized
-}
-
-private const val ED25519_HEX_LENGTH = 64
-private const val SLH_DSA_HEX_LENGTH = 128
-private const val ML_DSA_HEX_LENGTH = 5184
