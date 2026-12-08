@@ -7,6 +7,36 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [8.3.0] - 2026-12-08
+
+### Changed
+- `OhttpHttpClient` now also strips an `x-api-key` header from requests to `near.zodl.com` and `cmc.zodl.com`, as it
+  does for `swapkit.zodl.com`: the gateway injects those hosts' credentials itself.
+- `OhttpHttpClient` matches the mapped third-party hosts (`api.swapkit.dev`, `1click.chaindefuser.com`,
+  `pro-api.coinmarketcap.com`, `api.flexa.co`, `voting.valargroup.dev` and their aliases) case-insensitively, so a
+  URL such as `https://API.swapkit.dev/...` is routed to its alias too.
+
+### Added
+- `OhttpHttpClient` routes `api.swapkit.dev` through the gateway alias `swapkit.zodl.com` (also accepted directly).
+  The gateway adds SwapKit's credentials, so `x-api-key` and `Authorization` headers to the alias are stripped. The
+  alias is mainnet only: a testnet client's `canHandle` returns false for it, and `execute` refuses it with
+  `OhttpUnsupportedHostException` before anything is sent. Its traffic counts under the `SWAPS` health scope.
+- Coinbase Onramp ("Buy ZEC"), behind the opt-in `@ExperimentalCoinbaseOnrampApi` (package
+  `cash.z.ecc.android.sdk.onramp`). `Synchronizer.createCoinbaseOnrampBuyRequest(account, usk, preset, previous)` takes
+  an external transparent address of the account and signs the gateway's fixed session message with that address's key; it
+  returns an opaque `CoinbaseOnrampBuyRequest` (its `new` and `bodyText` are for `Synchronizer` implementations only,
+  behind `@InternalCoinbaseOnrampApi`). `CoinbaseOnramp(client, aliasHost)` sends it through OHTTP only
+  (`requestBuySession`, returning a `CoinbaseOnrampSession` whose `url` is always under `https://pay.coinbase.com/`)
+  and reads `availability()` (the countries where buying is offered, empty when switched off). Failures are
+  `CoinbaseOnrampException` subclasses; `InvalidSignature` usually means the device clock is off. Passing the
+  account's last request as `previous` uses its address again while it has received no funds, so failed or
+  abandoned attempts take no new address; otherwise a request takes the next transparent address within the gap
+  limit. `OhttpHttpClient.executeForInjectedAlias` (opt-in `@InternalOhttpApi`) sends a request to a gateway alias
+  the app injected at build time, which the client's own host list does not name; only through the gateway. Privacy: the gateway learns the address and the
+  optional preset amount, not the device IP; Coinbase learns the address with the user's identity, IP and payment
+  method, and the bought ZEC arrives transparent. `Synchronizer.createCoinbaseOnrampBuyRequest` has a default
+  implementation that throws `UnsupportedOperationException`, so custom implementations keep compiling.
+
 ## [8.2.0] - 2026-11-30
 
 ### Added

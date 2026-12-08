@@ -66,6 +66,9 @@ import cash.z.ecc.android.sdk.model.UnifiedSpendingKey
 import cash.z.ecc.android.sdk.model.Zatoshi
 import cash.z.ecc.android.sdk.model.ZcashNetwork
 import cash.z.ecc.android.sdk.model.voting.VotingTorLease
+import cash.z.ecc.android.sdk.onramp.CoinbaseOnrampBuyRequest
+import cash.z.ecc.android.sdk.onramp.CoinbaseOnrampPreset
+import cash.z.ecc.android.sdk.onramp.ExperimentalCoinbaseOnrampApi
 import cash.z.ecc.android.sdk.tool.CheckpointTool
 import cash.z.ecc.android.sdk.type.AddressType
 import cash.z.ecc.android.sdk.type.ConsensusMatchType
@@ -453,6 +456,34 @@ interface Synchronizer {
      */
     @Throws(RustLayerException.GetAddressException::class)
     suspend fun getTransparentAddress(account: Account): String
+
+    /**
+     * Creates a signed Coinbase Onramp buy session request for an external transparent address of
+     * [account], to send with [cash.z.ecc.android.sdk.onramp.CoinbaseOnramp.requestBuySession].
+     *
+     * Each call takes the account's next transparent address (never the Unified Address), unless [previous] is given
+     * and its address has received no funds yet: then that address is used again, so a failed or abandoned attempt
+     * takes no new address. Keep the last request of the account and pass it here. The call signs the gateway's
+     * fixed session message (`zodl-onramp-session-v1`, the address and the current time) with that address's key from
+     * [usk]. Nothing else can be signed through this call. The bought
+     * ZEC arrives transparent at that address; the wallet detects it on chain like any other receipt and shields
+     * it from there.
+     *
+     * Privacy: the gateway learns the address and [preset]; Coinbase learns the address together with the
+     * user's identity, IP and payment method. Show the user a disclosure before the first use.
+     *
+     * @param preset an optional preset amount for the hosted page
+     * @param previous the account's last request, whose address is used again while it is unfunded
+     * @throws cash.z.ecc.android.sdk.onramp.CoinbaseOnrampException.RequestNotCreated when no request could be made
+     */
+    @ExperimentalCoinbaseOnrampApi
+    suspend fun createCoinbaseOnrampBuyRequest(
+        account: Account,
+        usk: UnifiedSpendingKey,
+        preset: CoinbaseOnrampPreset? = null,
+        previous: CoinbaseOnrampBuyRequest? = null
+    ): CoinbaseOnrampBuyRequest =
+        throw UnsupportedOperationException("Coinbase Onramp is not supported by this Synchronizer implementation")
 
     /**
      * Refreshes [exchangeRateUsd].

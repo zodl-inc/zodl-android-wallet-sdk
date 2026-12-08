@@ -166,22 +166,31 @@ internal val OHTTP_FIXED_DESTINATION_HOSTS =
         "near.zodl.com",
         "raw.githubusercontent.com",
         "flexa.zodl.com",
+        "swapkit.zodl.com",
     )
 
 /**
+ * Alias hosts that only the mainnet gateway routes: the testnet gateway has no route for them and answers
+ * `unknown authority`, so a testnet client refuses them before anything is sent.
+ */
+internal val OHTTP_MAINNET_ONLY_ALIAS_HOSTS = setOf("swapkit.zodl.com")
+
+/**
  * Maps a real external-service hostname to the zodl OHTTP proxy hostname.
- * Pass-through entries (near.zodl.com, cmc.zodl.com, vote.zodl.com) allow the app to use
- * the zodl aliases directly instead of the original hostnames.
+ * Pass-through entries (near.zodl.com, cmc.zodl.com, vote.zodl.com, swapkit.zodl.com) allow the app to use
+ * the zodl aliases directly instead of the original hostnames. Host names match case-insensitively.
  */
 internal fun proxyGatewayHostFor(originalHost: String): String? =
-    when (originalHost) {
+    when (originalHost.lowercase()) {
         "1click.chaindefuser.com" -> "near.zodl.com"
         "pro-api.coinmarketcap.com" -> "cmc.zodl.com"
         "api.flexa.co" -> "flexa.zodl.com"
         "voting.valargroup.dev" -> "vote.zodl.com"
+        "api.swapkit.dev" -> "swapkit.zodl.com"
         "near.zodl.com" -> "near.zodl.com"
         "cmc.zodl.com" -> "cmc.zodl.com"
         "vote.zodl.com" -> "vote.zodl.com"
         "flexa.zodl.com" -> "flexa.zodl.com"
+        "swapkit.zodl.com" -> "swapkit.zodl.com"
         else -> null
     }
