@@ -132,7 +132,8 @@ class OhttpHttpClient private constructor(
      * Returns true if [url] can be routed through the OHTTP gateway right now: the host is a fixed destination
      * (a static proxy mapping such as near.zodl.com or vote.zodl.com, or the voting config mirror), or the
      * gateway's host list carries it (exact, case-insensitive match; the compiled list until the gateway's own
-     * was fetched), and for such a host the URL is `https` on port 443, the only form [execute] admits. It asks
+     * was fetched), and for such a host the URL is `https` on port 443, the only form [execute] admits. A
+     * mainnet-only alias (swapkit.zodl.com) is never handled by a testnet client. It asks
      * the list as it is and fetches nothing: [execute] and [executeStreaming] refresh it
      * when that is worthwhile and refuse a host it does not carry with [OhttpUnsupportedHostException].
      */
@@ -143,13 +144,18 @@ class OhttpHttpClient private constructor(
             if (OhttpDebugFlags.logRequests) Log.w(Constants.LOG_TAG, "OHTTP canHandle: no host in $url")
             return false
         }
-        val fixed = OhttpThirdPartyHosts.isFixedDestination(host)
+        val testnetRefused = testnet && OhttpThirdPartyHosts.isMainnetOnly(host)
+        val fixed = !testnetRefused && OhttpThirdPartyHosts.isFixedDestination(host)
         val carried =
-            !fixed &&
+            !testnetRefused &&
+                !fixed &&
                 OhttpThirdPartyHosts.isRoutableForm(uri.scheme, uri.port) &&
                 OhttpThirdPartyHosts.isCarried(codec, testnet, host)
         if (OhttpDebugFlags.logRequests) {
-            Log.d(Constants.LOG_TAG, "OHTTP canHandle host=$host fixed=$fixed carried=$carried")
+            Log.d(
+                Constants.LOG_TAG,
+                "OHTTP canHandle host=$host fixed=$fixed carried=$carried testnetRefused=$testnetRefused",
+            )
         }
         return fixed || carried
     }
@@ -177,7 +183,8 @@ class OhttpHttpClient private constructor(
      * Sends [request] like [execute] to a host that is not in this library's list but that the app injected at
      * build time as one of the gateway's aliases (for example its onramp alias). The inner `:authority` is the
      * URL's host, unchanged; the gateway answers a host it does not serve with its own refusal. Nothing is ever sent
-     * anywhere but through the gateway. Requires an `https` URL.
+     * anywhere but through the gateway. Requires an `https` URL. A testnet client refuses a mainnet-only alias
+     * with [OhttpUnsupportedHostException] before anything is sent.
      */
     @InternalOhttpApi
     suspend fun executeForInjectedAlias(
@@ -189,6 +196,7 @@ class OhttpHttpClient private constructor(
         require(uri.scheme == "https" && uri.host != null && uri.userInfo == null && uri.port == -1) {
             "An injected alias request needs a plain https URL"
         }
+        if (testnet && OhttpThirdPartyHosts.isMainnetOnly(uri.host)) throw OhttpUnsupportedHostException(uri.host)
         val bReq = codecRequest(request, injectedAlias = uri.host)
         val bRes = withOhttpDecisiveCall { withContext(Dispatchers.IO) { transport.roundTrip(bReq, timeoutMs) } }
         return Response(status = bRes.status, body = bRes.body, headers = bRes.headers)

@@ -33,7 +33,7 @@ object OhttpHealthTraffic {
                 OhttpHealthScope.EXCHANGE_RATES
             }
 
-            "near.zodl.com" -> {
+            "near.zodl.com", "swapkit.zodl.com" -> {
                 OhttpHealthScope.SWAPS
             }
 

@@ -7,7 +7,18 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- `OhttpHttpClient` now also strips an `x-api-key` header from requests to `near.zodl.com` and `cmc.zodl.com`, as it
+  does for `swapkit.zodl.com`: the gateway injects those hosts' credentials itself.
+- `OhttpHttpClient` matches the mapped third-party hosts (`api.swapkit.dev`, `1click.chaindefuser.com`,
+  `pro-api.coinmarketcap.com`, `api.flexa.co`, `voting.valargroup.dev` and their aliases) case-insensitively, so a
+  URL such as `https://API.swapkit.dev/...` is routed to its alias too.
+
 ### Added
+- `OhttpHttpClient` routes `api.swapkit.dev` through the gateway alias `swapkit.zodl.com` (also accepted directly).
+  The gateway adds SwapKit's credentials, so `x-api-key` and `Authorization` headers to the alias are stripped. The
+  alias is mainnet only: a testnet client's `canHandle` returns false for it, and `execute` refuses it with
+  `OhttpUnsupportedHostException` before anything is sent. Its traffic counts under the `SWAPS` health scope.
 - Coinbase Onramp ("Buy ZEC"), behind the opt-in `@ExperimentalCoinbaseOnrampApi` (package
   `cash.z.ecc.android.sdk.onramp`). `Synchronizer.createCoinbaseOnrampBuyRequest(account, usk, preset, previous)` takes
   an external transparent address of the account and signs the gateway's fixed session message with that address's key; it
