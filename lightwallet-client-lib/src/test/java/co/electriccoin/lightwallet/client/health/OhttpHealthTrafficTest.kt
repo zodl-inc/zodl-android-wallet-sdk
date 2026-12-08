@@ -27,6 +27,7 @@ class OhttpHealthTrafficTest {
     fun scopeFollowsTheAuthority() {
         assertEquals(OhttpHealthScope.EXCHANGE_RATES, OhttpHealthTraffic.scope("cmc.zodl.com"))
         assertEquals(OhttpHealthScope.SWAPS, OhttpHealthTraffic.scope("NEAR.zodl.com"))
+        assertEquals(OhttpHealthScope.SWAPS, OhttpHealthTraffic.scope("swapkit.zodl.com"))
         assertEquals(OhttpHealthScope.FLEXA, OhttpHealthTraffic.scope("flexa.zodl.com"))
         assertEquals(OhttpHealthScope.VOTING, OhttpHealthTraffic.scope("vote.zodl.com"))
         assertEquals(OhttpHealthScope.LIGHTWALLETD, OhttpHealthTraffic.scope("ohttp-gateway.example"))

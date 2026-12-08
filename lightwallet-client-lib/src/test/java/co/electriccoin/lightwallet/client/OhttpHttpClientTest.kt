@@ -294,6 +294,170 @@ class OhttpHttpClientTest {
         }
     }
 
+    @OptIn(InternalOhttpApi::class)
+    @Test
+    fun `an injected alias is sealed to the gateway with its own authority, and only over https`() {
+        val codec = FakeOhttpCodec()
+        val sender = RecordingSender()
+        sender.queueGet { "envelope".toByteArray() }
+        sender.queuePost { "answer".toByteArray() }
+        val client = OhttpHttpClient.create(codec, sender)
+        assertFalse(client.canHandle("https://onramp.example.com/v1/session"))
+
+        runBlocking {
+            client.executeForInjectedAlias(
+                OhttpHttpClient.Request(url = "https://onramp.example.com/v1/session", method = "POST")
+            )
+        }
+
+        val sealed = codec.sealedRequests.single()
+        assertEquals("onramp.example.com", sealed.authority)
+        assertEquals("/v1/session", sealed.path)
+        assertEquals("ohttp-gateway.example", codec.verified.single().first)
+        val refusedUrls =
+            listOf(
+                "http://onramp.example.com/v1",
+                "https://user@onramp.example.com/v1",
+                "https://onramp.example.com:8443/v1",
+            )
+        for (url in refusedUrls) {
+            val refused =
+                runCatching {
+                    runBlocking { client.executeForInjectedAlias(OhttpHttpClient.Request(url = url)) }
+                }.exceptionOrNull()
+            assertTrue(url, refused is IllegalArgumentException)
+        }
+        assertEquals(1, sender.postCalls.size)
+    }
+
+    @Test
+    fun `canHandle returns true for the SwapKit host and its alias on mainnet`() {
+        val client = client()
+        assertTrue(client.canHandle("https://api.swapkit.dev/tokens?provider=MAYACHAIN"))
+        assertTrue(client.canHandle("https://swapkit.zodl.com/v3/quote"))
+        assertTrue(client.canHandle("https://API.SWAPKIT.DEV/v3/quote"))
+        assertTrue(client.canHandle("https://Swapkit.Zodl.com/v3/quote"))
+    }
+
+    @Test
+    fun `a SwapKit request is sent under the swapkit alias with its path and query, without credentials`() {
+        val cases =
+            listOf(
+                "https://api.swapkit.dev/tokens?provider=MAYACHAIN" to "/tokens?provider=MAYACHAIN",
+                "https://swapkit.zodl.com/v3/quote" to "/v3/quote",
+                "https://API.SWAPKIT.DEV/price" to "/price",
+                "https://api.swapkit.dev:443/track" to "/track",
+            )
+        for ((url, path) in cases) {
+            val codec = FakeOhttpCodec()
+            val sender = RecordingSender()
+            sender.queueGet { "envelope".toByteArray() }
+            sender.queuePost { "answer".toByteArray() }
+
+            runBlocking {
+                OhttpHttpClient.create(codec, sender).execute(
+                    OhttpHttpClient.Request(
+                        url = url,
+                        method = "POST",
+                        headers =
+                            listOf(
+                                "Content-Type" to "application/json",
+                                "x-api-key" to "swapkit-key",
+                                "Authorization" to "Bearer token",
+                            ),
+                    )
+                )
+            }
+
+            val sealed = codec.sealedRequests.single()
+            assertEquals("swapkit.zodl.com", sealed.authority)
+            assertEquals(path, sealed.path)
+            val names = sealed.headers.map { it.first.lowercase() }
+            assertTrue(url, "content-type" in names)
+            assertFalse(url, "x-api-key" in names)
+            assertFalse(url, "authorization" in names)
+        }
+    }
+
+    @Test
+    fun `a testnet client refuses the SwapKit hosts before anything is sent`() {
+        val codec = FakeOhttpCodec()
+        val sender = RecordingSender()
+        val client = OhttpHttpClient.create(codec, sender, testnet = true)
+        val urls =
+            listOf(
+                "https://api.swapkit.dev/tokens?provider=MAYACHAIN",
+                "https://swapkit.zodl.com/v3/quote",
+                "https://API.SWAPKIT.DEV/v3/quote",
+            )
+        for (url in urls) {
+            assertFalse(url, client.canHandle(url))
+            val refused =
+                runCatching {
+                    runBlocking { client.execute(OhttpHttpClient.Request(url = url)) }
+                }.exceptionOrNull()
+            assertTrue(url, refused is OhttpUnsupportedHostException)
+        }
+        assertTrue(client.canHandle("https://near.zodl.com/v0/tokens"))
+        assertTrue(codec.sealedRequests.isEmpty())
+        assertTrue(sender.getCalls.isEmpty())
+        assertTrue(sender.postCalls.isEmpty())
+    }
+
+    @Test
+    fun `a testnet client refuses a streamed SwapKit request before anything is sent`() {
+        val codec = FakeOhttpCodec()
+        val sender = RecordingSender()
+        val client = OhttpHttpClient.create(codec, sender, testnet = true)
+        val listener =
+            object : OhttpHttpClient.ResponseListener {
+                override fun onHead(
+                    status: Int,
+                    headers: List<Pair<String, String>>,
+                ) = Unit
+
+                override fun onData(bytes: ByteArray) = Unit
+
+                override fun onEnd() = Unit
+            }
+
+        val refused =
+            runCatching {
+                runBlocking {
+                    client.executeStreaming(
+                        OhttpHttpClient.Request(url = "https://swapkit.zodl.com/v3/quote", method = "POST"),
+                        timeoutMs = 5_000,
+                        listener = listener,
+                    )
+                }
+            }.exceptionOrNull()
+
+        assertTrue(refused is OhttpUnsupportedHostException)
+        assertTrue(codec.sealedRequests.isEmpty())
+        assertTrue(sender.getCalls.isEmpty())
+        assertTrue(sender.postCalls.isEmpty())
+    }
+
+    @OptIn(InternalOhttpApi::class)
+    @Test
+    fun `a testnet client refuses a SwapKit host as an injected alias before anything is sent`() {
+        val codec = FakeOhttpCodec()
+        val sender = RecordingSender()
+        val client = OhttpHttpClient.create(codec, sender, testnet = true)
+
+        val refused =
+            runCatching {
+                runBlocking {
+                    client.executeForInjectedAlias(OhttpHttpClient.Request(url = "https://swapkit.zodl.com/v3/quote"))
+                }
+            }.exceptionOrNull()
+
+        assertTrue(refused is OhttpUnsupportedHostException)
+        assertTrue(codec.sealedRequests.isEmpty())
+        assertTrue(sender.getCalls.isEmpty())
+        assertTrue(sender.postCalls.isEmpty())
+    }
+
     @Test
     fun `isOhttpGateway matches only exact configured gateway hosts`() {
         val endpoints = OhttpEndpoints
