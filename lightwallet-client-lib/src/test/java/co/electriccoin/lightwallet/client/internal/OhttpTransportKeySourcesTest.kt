@@ -1,6 +1,7 @@
 package co.electriccoin.lightwallet.client.internal
 
 import co.electriccoin.lightwallet.client.OhttpCodecRequest
+import co.electriccoin.lightwallet.client.OhttpEnvelopeStateException
 import co.electriccoin.lightwallet.client.OhttpException
 import co.electriccoin.lightwallet.client.OhttpVerifiedKey
 import kotlinx.coroutines.runBlocking
@@ -103,6 +104,32 @@ class OhttpTransportKeySourcesTest {
         runBlocking { transport().keyConfig() }
         assertEquals(3, sender.getCalls.size)
         assertEquals(1, codec.weightsEnvelopes.size)
+    }
+
+    @Test
+    fun `a failure of the envelope's state ends the key fetch at its first source`() {
+        // The anti-rollback state refuses every source alike: only the app can repair it.
+        val failing =
+            FakeOhttpCodec(
+                verify = { _, _, _ -> throw OhttpEnvelopeStateException("version 2 envelope state: storage") },
+            ).apply { relayList = listOf(relayA, relayB, relayC) }
+        val transport =
+            OhttpTransport(
+                relayUrl = relayA,
+                gatewayHost = "ohttp-gateway-testnet.example",
+                codec = failing,
+                sender = sender,
+                initialKey = null,
+            )
+        repeat(3) { sender.queueGet { "envelope".toByteArray() } }
+
+        assertFailsWith<OhttpEnvelopeStateException> { runBlocking { transport.keyConfig() } }
+
+        // The first relay alone was asked: no other relay, and no DNS resolver.
+        assertEquals(
+            listOf("https://relay-sources-a.example/ohttp-configs/signed"),
+            sender.getCalls.map { it.first },
+        )
     }
 
     @Test

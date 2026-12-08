@@ -51,10 +51,11 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use zodl_ohttp_client::{
-    AntiRollback, ChunkedResponseOpener, CompiledFloors, EnvelopeV2Keys, EnvelopeV2Manifest,
-    EnvelopeV2Verifier, Error, FileRollbackStorage, KeySelection, Network, OhttpConfig, PqFloor,
-    PreparedChunkedRequest, RelayWeightsV2Refused, Suite, SuiteKeyConfig, SuitePin,
-    encapsulate_chunked_request_checked, envelope_v2_manifest_name, prepare_chunked_request_for,
+    AntiRollback, ChunkedResponseOpener, CompiledFloors, ENVELOPE_V2_VERIFICATION_WINDOW,
+    EnvelopeV2Keys, EnvelopeV2Manifest, EnvelopeV2Verifier, Error, FileRollbackStorage,
+    KeySelection, Network, OhttpConfig, PqFloor, PreparedChunkedRequest, RelayWeightsV2Refused,
+    RollbackError, Suite, SuiteKeyConfig, SuitePin, encapsulate_chunked_request_checked,
+    envelope_v2_manifest_name, prepare_chunked_request_for,
 };
 
 /// How many prepared contexts the pool keeps per network.
@@ -1078,6 +1079,7 @@ struct EnvelopeV2Slot {
     dir: PathBuf,
     values: EnvelopeV2Values,
     verifier: Arc<EnvelopeV2Verifier>,
+    state_failure: Arc<StateFailure>,
 }
 
 /// The networks that require the version 2 envelope.
@@ -1185,6 +1187,7 @@ pub(crate) fn configure_envelope_v2(
                     dir: s.dir.clone(),
                     values: s.values.clone(),
                     verifier: Arc::clone(&s.verifier),
+                    state_failure: Arc::clone(&s.state_failure),
                 },
                 None => {
                     files.prepare_directory(dir).map_err(|_| Error::Setup {
@@ -1195,6 +1198,7 @@ pub(crate) fn configure_envelope_v2(
                         dir: dir.to_path_buf(),
                         values: values.clone(),
                         verifier: Arc::new(verifier_of(network, dir, values)?),
+                        state_failure: Arc::default(),
                     }
                 }
             });
@@ -1263,6 +1267,17 @@ fn raise_signed_floor_under(verifier: &EnvelopeV2Verifier, floor: PqFloor) {
     }
 }
 
+/// `network`'s verifier with the record of its state's last failure, when the network requires
+/// the version 2 envelope.
+pub(crate) fn envelope_v2_with_state(
+    network: Network,
+) -> Option<(Arc<EnvelopeV2Verifier>, Arc<StateFailure>)> {
+    // `slot` is 0 or 1 (one per network), the length of the array.
+    ENVELOPE_V2.read().unwrap_or_else(PoisonError::into_inner)[slot(network)]
+        .as_ref()
+        .map(|s| (Arc::clone(&s.verifier), Arc::clone(&s.state_failure)))
+}
+
 /// `network`'s verifier when it requires the version 2 envelope.
 pub(crate) fn envelope_v2(network: Network) -> Option<Arc<EnvelopeV2Verifier>> {
     ENVELOPE_V2.read().unwrap_or_else(PoisonError::into_inner)[slot(network)]
@@ -1288,19 +1303,114 @@ pub(crate) struct EnvelopeV2Key {
     pub(crate) weights_supplied: WeightsObject,
 }
 
+/// The last failure of a network's anti-rollback state and when it happened (Unix seconds),
+/// until an envelope is accepted again. Kept with the network's verifier: the verifications
+/// such failures use up are not given back, so the refusals that follow for the verification
+/// budget, within the budget's window, are the state's failure too. The lock is held across an
+/// acceptance, so that what is kept is the outcome of the latest one.
+#[derive(Debug, Default)]
+pub(crate) struct StateFailure(Mutex<Option<(String, u64)>>);
+
+/// Why a version 2 envelope gave no key.
+#[derive(Debug)]
+#[non_exhaustive]
+pub(crate) enum AcceptError {
+    /// The anti-rollback state failed (it cannot be read, belongs to another network, or its
+    /// storage fails or stays contended). This says nothing about the envelope, and no other
+    /// source can do better: only the app can repair the state. The text names the failure,
+    /// never a value.
+    State(String),
+    /// The envelope, or what it offers, was refused.
+    Refused(Error),
+}
+
+impl std::fmt::Display for AcceptError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::State(detail) => write!(f, "{ENVELOPE_STATE_PREFIX}: {detail}"),
+            Self::Refused(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for AcceptError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::State(_) => None,
+            Self::Refused(error) => Some(error),
+        }
+    }
+}
+
+impl From<Error> for AcceptError {
+    fn from(error: Error) -> Self {
+        Self::Refused(error)
+    }
+}
+
+/// How the text of [`AcceptError::State`] begins.
+pub(crate) const ENVELOPE_STATE_PREFIX: &str = "version 2 envelope state";
+
+/// Whether `error` of an acceptance is the anti-rollback state's own failure, not a verdict on
+/// the envelope.
+fn is_state_failure(error: &Error) -> bool {
+    matches!(
+        error,
+        Error::Rollback(
+            RollbackError::UnreadableState
+                | RollbackError::OtherNetwork
+                | RollbackError::Storage(_)
+                | RollbackError::Contended
+        )
+    )
+}
+
+/// Whether `error` is the verifier's refusal for having no verification left in its window: a
+/// refusal that says nothing about the envelope.
+fn is_budget_refusal(error: &Error) -> bool {
+    matches!(error, Error::KeyConfig(detail) if detail.contains("verification budget"))
+}
+
 /// Accepts the version 2 envelope `body` at `now` (Unix seconds) with `verifier` (its state
-/// persisted first) and selects its key under the effective floor (the higher of the configured and the signed
+/// persisted first; a failure of that state is [`AcceptError::State`], kept in `state`) and selects its key under the effective floor (the higher of the configured and the signed
 /// one; `none` allows a classic key). With
 /// `weights`, the network's configuration when it reads version 2 relay weights, the object the
 /// envelope carries is taken (checked on its own; whatever the outcome, the key stands).
 pub(crate) fn accept_envelope_v2(
     verifier: &EnvelopeV2Verifier,
+    state: &StateFailure,
     body: &[u8],
     now: u64,
     selection: &KeySelection,
     weights: Option<&OhttpConfig>,
-) -> Result<EnvelopeV2Key, Error> {
-    let accepted = verifier.accept(body, now)?;
+) -> Result<EnvelopeV2Key, AcceptError> {
+    let accepted = {
+        let mut failure = state.0.lock().unwrap_or_else(PoisonError::into_inner);
+        match verifier.accept(body, now) {
+            Ok(accepted) => {
+                *failure = None;
+                accepted
+            }
+            Err(e) if is_state_failure(&e) => {
+                let detail = e.to_string();
+                *failure = Some((detail.clone(), now));
+                return Err(AcceptError::State(detail));
+            }
+            // The failed writes used the verifier's budget up: still the state's failure, while
+            // the verifications of that failure are in the budget's window.
+            Err(e) if is_budget_refusal(&e) => {
+                return Err(match failure.as_ref() {
+                    Some((detail, at))
+                        if now.saturating_sub(*at) < ENVELOPE_V2_VERIFICATION_WINDOW.as_secs() =>
+                    {
+                        AcceptError::State(detail.clone())
+                    }
+                    _ => AcceptError::Refused(e),
+                });
+            }
+            Err(e) => return Err(AcceptError::Refused(e)),
+        }
+    };
     let floor = accepted.floor();
     // Known from here on (before the relay weights object is taken, which may wait on its
     // file), whether or not this envelope's key is the one used; only while `verifier` is still
@@ -1776,12 +1886,28 @@ pub(crate) mod tests {
         assert_eq!(signed_floor_at(at), PqFloor::None);
         // A verifier that is not the network's (settings replaced during a fetch): no floor.
         let other = verifier_of(Network::Testnet, &temp_dir("floor-other"), &values(1)).unwrap();
-        let key = accept_envelope_v2(&other, &body, now(), &KeySelection::LIBRARY, None).unwrap();
+        let key = accept_envelope_v2(
+            &other,
+            &StateFailure::default(),
+            &body,
+            now(),
+            &KeySelection::LIBRARY,
+            None,
+        )
+        .unwrap();
         assert_eq!(key.floor, PqFloor::Pq1);
         assert_eq!(signed_floor_at(at), PqFloor::None);
         // The network's own verifier: the floor of the envelope is kept.
         let own = envelope_v2(Network::Testnet).unwrap();
-        accept_envelope_v2(&own, &body, now(), &KeySelection::LIBRARY, None).unwrap();
+        accept_envelope_v2(
+            &own,
+            &StateFailure::default(),
+            &body,
+            now(),
+            &KeySelection::LIBRARY,
+            None,
+        )
+        .unwrap();
         assert_eq!(signed_floor_at(at), PqFloor::Pq1);
         // New settings start without it.
         configure_envelope_v2(files, None, None, None).unwrap();
@@ -1794,8 +1920,15 @@ pub(crate) mod tests {
         let ks = key_state("5a", "bc");
         let body = signer(1, 1, &ks).sign_at(now()).unwrap();
         let verifier = verifier_of(Network::Testnet, &dir, &values(1)).unwrap();
-        let key =
-            accept_envelope_v2(&verifier, &body, now(), &KeySelection::LIBRARY, None).unwrap();
+        let key = accept_envelope_v2(
+            &verifier,
+            &StateFailure::default(),
+            &body,
+            now(),
+            &KeySelection::LIBRARY,
+            None,
+        )
+        .unwrap();
         assert_eq!(key.config, hybrid_config(&ks));
         assert_eq!(key.floor, PqFloor::Pq1);
         assert!(key.not_after > now());
@@ -1805,6 +1938,7 @@ pub(crate) mod tests {
         assert!(
             accept_envelope_v2(
                 &verifier,
+                &StateFailure::default(),
                 br#"{"v":1}"#,
                 now(),
                 &KeySelection::LIBRARY,
@@ -1814,7 +1948,17 @@ pub(crate) mod tests {
         );
         // A key pair of another generation does not verify it.
         let other = verifier_of(Network::Testnet, &temp_dir("other"), &values(2)).unwrap();
-        assert!(accept_envelope_v2(&other, &body, now(), &KeySelection::LIBRARY, None).is_err());
+        assert!(
+            accept_envelope_v2(
+                &other,
+                &StateFailure::default(),
+                &body,
+                now(),
+                &KeySelection::LIBRARY,
+                None
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -1827,8 +1971,15 @@ pub(crate) mod tests {
             .sign_at_with(now(), b"relay weights object")
             .unwrap();
         let verifier = verifier_of(Network::Testnet, &dir, &values(1)).unwrap();
-        let key =
-            accept_envelope_v2(&verifier, &body, now(), &KeySelection::LIBRARY, None).unwrap();
+        let key = accept_envelope_v2(
+            &verifier,
+            &StateFailure::default(),
+            &body,
+            now(),
+            &KeySelection::LIBRARY,
+            None,
+        )
+        .unwrap();
         assert_eq!(key.config, hybrid_config(&ks));
         assert_eq!(key.floor, PqFloor::Pq1);
     }
@@ -1840,13 +1991,30 @@ pub(crate) mod tests {
         let newer = signer(1, 2, &ks).sign_at(now()).unwrap();
         let older = signer(1, 1, &ks).sign_at(now()).unwrap();
         let first = verifier_of(Network::Testnet, &dir, &values(1)).unwrap();
-        accept_envelope_v2(&first, &newer, now(), &KeySelection::LIBRARY, None).unwrap();
+        accept_envelope_v2(
+            &first,
+            &StateFailure::default(),
+            &newer,
+            now(),
+            &KeySelection::LIBRARY,
+            None,
+        )
+        .unwrap();
         // A new process: the state is read back from the file.
         let restarted = verifier_of(Network::Testnet, &dir, &values(1)).unwrap();
-        let refused = accept_envelope_v2(&restarted, &older, now(), &KeySelection::LIBRARY, None);
+        let refused = accept_envelope_v2(
+            &restarted,
+            &StateFailure::default(),
+            &older,
+            now(),
+            &KeySelection::LIBRARY,
+            None,
+        );
         assert!(matches!(
             refused,
-            Err(Error::Rollback(RollbackError::Rollback))
+            Err(AcceptError::Refused(Error::Rollback(
+                RollbackError::Rollback
+            )))
         ));
         assert_eq!(
             restarted.rollback().state().unwrap().position(),
@@ -1861,7 +2029,15 @@ pub(crate) mod tests {
         let ks = key_state("5a", "be");
         let body = signer(1, 1, &ks).sign_at(now()).unwrap();
         let verifier = verifier_of(Network::Testnet, &dir, &values(1)).unwrap();
-        accept_envelope_v2(&verifier, &body, now(), &KeySelection::LIBRARY, None).unwrap();
+        accept_envelope_v2(
+            &verifier,
+            &StateFailure::default(),
+            &body,
+            now(),
+            &KeySelection::LIBRARY,
+            None,
+        )
+        .unwrap();
         let written = std::fs::read(&path).unwrap();
         let version = zodl_ohttp_client::rollback_blob_version(&written);
         assert_eq!(version, 1);
@@ -2085,8 +2261,15 @@ pub(crate) mod tests {
         let assembled = dns_v2_assemble(keys_name, &manifest, &refs).unwrap();
         assert_eq!(assembled, body);
         let verifier = verifier_of(Network::Testnet, &temp_dir("dns"), &values(1)).unwrap();
-        let key =
-            accept_envelope_v2(&verifier, &assembled, now(), &KeySelection::LIBRARY, None).unwrap();
+        let key = accept_envelope_v2(
+            &verifier,
+            &StateFailure::default(),
+            &assembled,
+            now(),
+            &KeySelection::LIBRARY,
+            None,
+        )
+        .unwrap();
         assert_eq!(key.config, hybrid_config(&ks));
         // A part missing or out of order is refused.
         assert!(dns_v2_assemble(keys_name, &manifest, &refs[1..]).is_err());
@@ -2402,13 +2585,21 @@ pub(crate) mod tests {
         let body = signer(1, 1, &ks).sign_at_with(now(), &object).unwrap();
         let verifier = verifier_of(Network::Testnet, &temp_dir("weights"), &values(1)).unwrap();
         // Without the configuration: the key, the object not read.
-        let key =
-            accept_envelope_v2(&verifier, &body, now(), &KeySelection::LIBRARY, None).unwrap();
+        let key = accept_envelope_v2(
+            &verifier,
+            &StateFailure::default(),
+            &body,
+            now(),
+            &KeySelection::LIBRARY,
+            None,
+        )
+        .unwrap();
         assert_eq!(key.config, hybrid_config(&ks));
         assert_eq!(config.excluded_relays(), vec![false, false, false]);
         // With it: the object is taken, the first relay excluded.
         let key = accept_envelope_v2(
             &verifier,
+            &StateFailure::default(),
             &body,
             now(),
             &KeySelection::LIBRARY,
@@ -2426,6 +2617,7 @@ pub(crate) mod tests {
         assert!(
             accept_envelope_v2(
                 &verifier,
+                &StateFailure::default(),
                 &body,
                 now(),
                 &KeySelection::LIBRARY,
@@ -2639,6 +2831,51 @@ pub(crate) mod tests {
         assert_eq!(MISSED.stats().misses, misses + 1);
         wait_ready(&MISSED, 2);
         MISSED.clear();
+    }
+
+    #[test]
+    fn a_failing_state_is_told_apart_from_a_refused_envelope() {
+        let ks = key_state("5a", "bc");
+        let body = signer(1, 1, &ks).sign_at(now()).unwrap();
+        let values = values(1);
+        // The state file's place is taken by a directory: the state can be neither read nor
+        // written.
+        let dir = temp_dir("state-fails");
+        std::fs::create_dir_all(rollback_state_path(&dir, Network::Testnet)).unwrap();
+        let verifier = verifier_of(Network::Testnet, &dir, &values).unwrap();
+        let state = StateFailure::default();
+        // More attempts than the verifier's budget of a window: each is the state's failure.
+        for attempt in 0..8 {
+            match accept_envelope_v2(
+                &verifier,
+                &state,
+                &body,
+                now(),
+                &KeySelection::LIBRARY,
+                None,
+            ) {
+                Err(AcceptError::State(detail)) => assert!(!detail.is_empty()),
+                Err(other) => panic!("attempt {attempt}: not the state's failure: {other}"),
+                Ok(_) => panic!("attempt {attempt}: a key without its state stored"),
+            }
+        }
+        assert!(
+            AcceptError::State("x".to_owned())
+                .to_string()
+                .starts_with(ENVELOPE_STATE_PREFIX)
+        );
+        // An envelope that is refused for what it is stays a refusal.
+        assert!(matches!(
+            accept_envelope_v2(
+                &verifier,
+                &state,
+                br#"{"v":1}"#,
+                now(),
+                &KeySelection::LIBRARY,
+                None
+            ),
+            Err(AcceptError::Refused(_))
+        ));
     }
 
     #[test]

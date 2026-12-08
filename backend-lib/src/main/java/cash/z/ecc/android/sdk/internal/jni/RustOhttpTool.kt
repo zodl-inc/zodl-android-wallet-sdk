@@ -13,6 +13,7 @@ import co.electriccoin.lightwallet.client.OhttpCodec
 import co.electriccoin.lightwallet.client.OhttpCodecRequest
 import co.electriccoin.lightwallet.client.OhttpCodecResponse
 import co.electriccoin.lightwallet.client.OhttpCompletion
+import co.electriccoin.lightwallet.client.OhttpEnvelopeStateException
 import co.electriccoin.lightwallet.client.OhttpException
 import co.electriccoin.lightwallet.client.OhttpHostListRefresh
 import co.electriccoin.lightwallet.client.OhttpHostListRefreshOutcome
@@ -431,6 +432,7 @@ class RustOhttpTool private constructor() : OhttpCodec {
         internal const val KIND_NOT_A_RESPONSE = 4
         internal const val KIND_BHTTP_FORMAT = 5
         internal const val KIND_TOO_LARGE = 6
+        internal const val KIND_ENVELOPE_STATE = 10
 
         private val instance = RustOhttpTool()
 
@@ -486,7 +488,8 @@ class RustOhttpTool private constructor() : OhttpCodec {
 
         /**
          * Maps a failure of the native core to the exceptions of the [OhttpCodec] contract: a rejected
-         * key configuration is a [KeyConfigVerificationFailedException], an answer that does not open
+         * key configuration is a [KeyConfigVerificationFailedException], a failure of the version 2 envelope's
+         * anti-rollback state an [OhttpEnvelopeStateException], an answer that does not open
          * (AEAD, chunk framing, Binary HTTP) an [OhttpInternalException], a request over the size cap
          * ([sealing]) an [OhttpRequestTooLargeException], an answer over it an [OhttpResponseTooLargeException],
          * anything else an [OhttpException].
@@ -497,6 +500,7 @@ class RustOhttpTool private constructor() : OhttpCodec {
         ): OhttpException =
             when {
                 e.kind == KIND_KEY_CONFIG -> KeyConfigVerificationFailedException(e.message.orEmpty(), e)
+                e.kind == KIND_ENVELOPE_STATE -> OhttpEnvelopeStateException(e.message.orEmpty(), e)
                 e.kind in ANSWER_DOES_NOT_OPEN -> OhttpInternalException(e.message.orEmpty(), e)
                 sealing && e.kind == KIND_TOO_LARGE -> OhttpRequestTooLargeException(e.message.orEmpty(), e)
                 e.kind == KIND_TOO_LARGE -> OhttpResponseTooLargeException(e.message.orEmpty(), e)

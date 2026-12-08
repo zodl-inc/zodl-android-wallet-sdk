@@ -5,6 +5,7 @@ import co.electriccoin.lightwallet.client.OhttpCodec
 import co.electriccoin.lightwallet.client.OhttpCodecRequest
 import co.electriccoin.lightwallet.client.OhttpCodecResponse
 import co.electriccoin.lightwallet.client.OhttpCompletion
+import co.electriccoin.lightwallet.client.OhttpEnvelopeStateException
 import co.electriccoin.lightwallet.client.OhttpException
 import co.electriccoin.lightwallet.client.OhttpProfileInfo
 import co.electriccoin.lightwallet.client.OhttpRelayChoice
@@ -277,7 +278,7 @@ internal class OhttpTransport(
                         failure
                     },
                 )
-            if (error is CancellationException) throw error
+            if (error.endsTheKeyFetch()) throw error
             if (firstError == null) firstError = error
             if (!error.isRelayRateLimit()) onlyBackoff = false
             logger("OHTTP key config through relay ${index + 1} of ${sources.size} failed: $error")
@@ -288,6 +289,14 @@ internal class OhttpTransport(
         logger("OHTTP relay key config failed, trying DNS")
         return tryDnsFallback(deadline) ?: throw relayError
     }
+
+    /**
+     * Whether a source's failure ends the key fetch: a cancellation, or a failure of the version 2 envelope's
+     * anti-rollback state, which refuses every source alike (no other relay and no resolver is asked, and the
+     * caller is told it is the state).
+     */
+    private fun Throwable.endsTheKeyFetch(): Boolean =
+        this is CancellationException || this is OhttpEnvelopeStateException
 
     /** [RelayWeightsLookup] for this transport's gateway. */
     private val relayWeightsLookup by lazy { RelayWeightsLookup(codec, sender, gatewayHost, ::backoffKeyOf) }
@@ -356,7 +365,7 @@ internal class OhttpTransport(
             RelayBackoff.check(backoffKey, codec = codec)
             val result = runCatching { fetchFromDns(resolver, timeoutMs) }
             val error = result.exceptionOrNull()
-            if (error is CancellationException) throw error
+            if (error != null && error.endsTheKeyFetch()) throw error
             if (error == null) {
                 logger("OHTTP key config fetched and verified from DNS via $resolver")
                 return result.getOrThrow()
@@ -1158,6 +1167,7 @@ private fun OhttpHealthRequest.recordFailure(
         when {
             headReceived -> OhttpHealthStage.RESPONSE_BODY
             error is KeyConfigVerificationFailedException -> OhttpHealthStage.KEY_CONFIGURATION
+            error is OhttpEnvelopeStateException -> OhttpHealthStage.KEY_CONFIGURATION
             error is OhttpException && error.httpStatus != null -> OhttpHealthStage.RESPONSE_HEAD
             else -> OhttpHealthStage.CONNECTION
         }

@@ -84,6 +84,9 @@ const KIND_TOO_LARGE: jint = 6;
 const KIND_REFUSED: jint = 7;
 const KIND_MEDIA_TYPE: jint = 8;
 const KIND_ARGUMENT: jint = 9;
+/// The anti-rollback state of the version 2 envelope failed: no source can give a key until the
+/// app repairs it.
+const KIND_ENVELOPE_STATE: jint = 10;
 
 // What `complete` found, as the `kind` of `JniOhttpOutcome`. Mirrored by `RustOhttpTool.kt`.
 const OUTCOME_RESPONSE: jint = 0;
@@ -123,6 +126,24 @@ impl From<Error> for Failure {
         Failure {
             kind,
             message: error.to_string(),
+        }
+    }
+}
+
+impl From<ohttp_pq::AcceptError> for Failure {
+    fn from(error: ohttp_pq::AcceptError) -> Self {
+        match error {
+            ohttp_pq::AcceptError::State(_) => Failure {
+                kind: KIND_ENVELOPE_STATE,
+                message: error.to_string(),
+            },
+            ohttp_pq::AcceptError::Refused(error) => error.into(),
+            // `AcceptError` is non-exhaustive only for the lint: it has no other case.
+            #[allow(unreachable_patterns)]
+            _ => Failure {
+                kind: KIND_OTHER,
+                message: error.to_string(),
+            },
         }
     }
 }
@@ -274,10 +295,11 @@ fn verify_key_config(
     // but not registered (its floor may be that of the settings before), and a sealing to it
     // is then held to the floor of an unregistered key (`ohttp_pq::floor_for`).
     let epoch = ohttp_pq::config_epoch();
-    let verified = match ohttp_pq::envelope_v2(network) {
-        Some(verifier) => {
+    let verified = match ohttp_pq::envelope_v2_with_state(network) {
+        Some((verifier, state)) => {
             let key = ohttp_pq::accept_envelope_v2(
                 &verifier,
+                &state,
                 body,
                 now_secs,
                 &profile.key_selection,
@@ -307,11 +329,12 @@ fn take_relay_weights(
     now_secs: u64,
 ) -> Result<ohttp_pq::WeightsObject, Failure> {
     let network = network_of(profile, networks, host)?;
-    let Some(verifier) = ohttp_pq::envelope_v2(network) else {
+    let Some((verifier, state)) = ohttp_pq::envelope_v2_with_state(network) else {
         return Ok(ohttp_pq::WeightsObject::NotSupplied);
     };
     let accepted = ohttp_pq::accept_envelope_v2(
         &verifier,
+        &state,
         body,
         now_secs,
         &profile.key_selection,

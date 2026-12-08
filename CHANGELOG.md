@@ -29,6 +29,9 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   post-quantum client. The keys and the floor are typed (`OhttpEnvelopeV2Ed25519Key`, `OhttpEnvelopeV2SlhDsaKey`,
   `OhttpRelayWeightsMlDsaKey`, `OhttpPqFloor`; the form of a key is checked by the native library when the
   configuration is installed), and the suite of a key or a sealing is an `OhttpSuite`.
+  A failure of the version 2 envelope's anti-rollback state (it cannot be read or written) ends a key fetch at
+  its first source with an `OhttpEnvelopeStateException`: no other relay and no DNS resolver is asked, since only
+  the app can repair the state.
   Sender-context pool policy: up to 16 contexts per network, filled after Ohttp.warmSenderPool() (the app's
   foreground; a sync start calls it) and refilled only when a request asks it for one, at most 2 fill
   threads on devices of up to 4 cores (else 4), contexts older than 5 minutes (monotonic or wall clock) never
