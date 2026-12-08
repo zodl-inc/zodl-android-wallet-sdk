@@ -296,7 +296,7 @@ class OhttpConfigurationTest {
         assertFalse(key.toString().contains(hex))
         // Keys of different kinds are never equal, whatever their text.
         assertFalse(key.equals(OhttpEnvelopeV2SlhDsaKey.of("ed25519:2:$hex")))
-        assertFalse(OhttpRelayWeightsMlDsaKey.of("x").toString().contains("x)"))
+        assertFalse(OhttpRelayWeightsMlDsaKey.of("not-a-key-7f3a").toString().contains("not-a-key-7f3a"))
         // The floor has two values; any other name is refused.
         assertEquals(OhttpPqFloor.NONE, OhttpPqFloor.of(""))
         assertEquals(OhttpPqFloor.NONE, OhttpPqFloor.of("none"))
