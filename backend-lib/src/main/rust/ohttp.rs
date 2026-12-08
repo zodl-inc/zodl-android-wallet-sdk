@@ -261,7 +261,7 @@ fn verify_key_config_with(
 /// The gateway key in the key-configuration envelope `body` fetched for the gateway `host`: the
 /// version 2 envelope for a network that requires it (`ohttp_pq::configure_envelope_v2`; a
 /// version 1 envelope is then refused), else the signed version 1 envelope. The key is recorded
-/// as the network's (`ohttp_pq::register_key`).
+/// as the network's (`ohttp_pq::register_key_at`).
 fn verify_key_config(
     profile: &ClientProfile,
     networks: &OhttpNetworks,
@@ -270,6 +270,10 @@ fn verify_key_config(
     now_secs: u64,
 ) -> Result<VerifiedKey, Failure> {
     let network = network_of(profile, networks, host)?;
+    // The epoch is read first: a key verified under settings replaced meanwhile is returned
+    // but not registered (its floor may be that of the settings before), and a sealing to it
+    // is then held to the floor of an unregistered key (`ohttp_pq::floor_for`).
+    let epoch = ohttp_pq::config_epoch();
     let verified = match ohttp_pq::envelope_v2(network) {
         Some(verifier) => {
             let key = ohttp_pq::accept_envelope_v2(
@@ -286,7 +290,7 @@ fn verify_key_config(
         }
         None => verify_key_config_with(profile, networks, host, body, now_secs, None)?,
     };
-    ohttp_pq::register_key(network, &verified.config, verified.floor);
+    ohttp_pq::register_key_at(epoch, network, &verified.config, verified.floor);
     Ok(verified)
 }
 
@@ -339,6 +343,7 @@ fn weights_only_sources_of(networks: &OhttpNetworks, host: &str, now_secs: u64) 
 
 /// Why a `String[]` could not be passed over the JNI boundary.
 #[derive(Debug)]
+#[non_exhaustive]
 enum StringArrayError {
     /// A JNI call failed (a Java exception may be pending).
     Jni(jni::errors::Error),
@@ -379,7 +384,8 @@ fn new_string_array(
     let array = env.new_object_array(length, "java/lang/String", JObject::null())?;
     for (i, string) in (0..length).zip(strings) {
         let string = env.new_string(string)?;
-        env.set_object_array_element(&array, i, string)?;
+        env.set_object_array_element(&array, i, &string)?;
+        env.delete_local_ref(string)?;
     }
     Ok(array.into_raw())
 }
@@ -2312,6 +2318,8 @@ mod tests {
 
     #[test]
     fn a_request_is_sealed_afresh_for_every_attempt() {
+        // The floor of a sealing is process state that other tests change.
+        let _installed = crate::ohttp_config::lock_installed();
         let key = verified_key().key;
         let (first, first_handle) = encapsulate(&android(), &key, &request()).unwrap();
         let (second, second_handle) = encapsulate(&android(), &key, &request()).unwrap();
@@ -2324,6 +2332,8 @@ mod tests {
 
     #[test]
     fn a_wrong_sized_key_is_an_argument_error() {
+        // The floor of a sealing is process state that other tests change.
+        let _installed = crate::ohttp_config::lock_installed();
         let failure = encapsulate(&android(), &[1; 32], &request()).err().unwrap();
         assert_eq!(failure.kind, KIND_ARGUMENT);
     }
@@ -2332,6 +2342,8 @@ mod tests {
     /// refused here instead, which `RustOhttpToolTest` relies on.
     #[test]
     fn a_request_over_the_cap_is_too_large_before_it_is_sealed() {
+        // The floor of a sealing is process state that other tests change.
+        let _installed = crate::ohttp_config::lock_installed();
         let key = verified_key().key;
         let too_large = request().body(vec![0; 10 * 1024 * 1024]);
         let failure = encapsulate(&android(), &key, &too_large).err().unwrap();
@@ -2364,6 +2376,8 @@ mod tests {
 
     #[test]
     fn a_sealed_request_opens_at_the_gateway_and_its_answer_completes() {
+        // The floor of a sealing is process state that other tests change.
+        let _installed = crate::ohttp_config::lock_installed();
         let key = verified_key().key;
         let (sealed, handle) = encapsulate(&android(), &key, &request()).unwrap();
         assert_eq!(&sealed[..7], [1, 0, 0x20, 0, 1, 0, 1]);
@@ -2424,6 +2438,8 @@ mod tests {
     /// several chunks with a padded final one. A 404 with a text body is an answer too.
     #[test]
     fn a_plain_http_answer_of_the_gateway_completes_as_the_kotlin_transport_calls_it() {
+        // The floor of a sealing is process state that other tests change.
+        let _installed = crate::ohttp_config::lock_installed();
         /// A backend answer and the gateway's chunk size: status, headers, body, chunk size.
         type Answer<'a> = (u16, &'a [(&'a str, &'a str)], &'a [u8], usize);
         let key = verified_key().key;
@@ -2527,6 +2543,8 @@ mod tests {
 
     #[test]
     fn a_tampered_answer_does_not_open_and_still_spends_the_opener() {
+        // The floor of a sealing is process state that other tests change.
+        let _installed = crate::ohttp_config::lock_installed();
         let key = verified_key().key;
         let (sealed, handle) = encapsulate(&android(), &key, &request()).unwrap();
         let (_, response_ctx) = gateway_opens(&sealed);
@@ -2550,6 +2568,8 @@ mod tests {
 
     #[test]
     fn a_spent_or_null_handle_is_an_argument_error_and_freeing_it_is_a_no_op() {
+        // The floor of a sealing is process state that other tests change.
+        let _installed = crate::ohttp_config::lock_installed();
         let failure = complete(&android(), None, 200, None, &[], 0).err().unwrap();
         assert_eq!(failure.kind, KIND_ARGUMENT);
         assert!(unsafe { take_opener(0) }.is_none());
@@ -3129,7 +3149,12 @@ mod tests {
         let _guard = crate::ohttp_config::lock_installed();
         let key = verified_key();
         let config = SuiteKeyConfig::from_bytes(&key.key).unwrap();
-        ohttp_pq::register_key(Network::Testnet, &config, PqFloor::Pq1);
+        ohttp_pq::register_key_at(
+            ohttp_pq::config_epoch(),
+            Network::Testnet,
+            &config,
+            PqFloor::Pq1,
+        );
         let refused = encapsulate_pinned(
             &android(),
             &key.key,
@@ -3137,7 +3162,12 @@ mod tests {
             ohttp_pq::SuiteCode::UNPINNED,
             None,
         );
-        ohttp_pq::register_key(Network::Testnet, &config, PqFloor::None);
+        ohttp_pq::register_key_at(
+            ohttp_pq::config_epoch(),
+            Network::Testnet,
+            &config,
+            PqFloor::None,
+        );
         assert!(refused.is_err());
     }
 

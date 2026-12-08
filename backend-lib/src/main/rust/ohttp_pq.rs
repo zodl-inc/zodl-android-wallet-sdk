@@ -6,7 +6,7 @@
 //!   it, else the classic suite, chosen exactly as before (a document without a hybrid entry is
 //!   read by the classic rules, the same key). The key crosses the native boundary as
 //!   `SuiteKeyConfig::to_bytes` (33 bytes classic, unchanged; `HYBRID_KEY_BYTES` hybrid). The
-//!   network's post-quantum floor is kept with the key ([`register_key`]) and checked before
+//!   network's post-quantum floor is kept with the key ([`register_key_at`]) and checked before
 //!   every sealing; each request keeps the suite of its first sealing across its attempts
 //!   (`SuitePin`, passed over the boundary as the suite's KEM id, [`SuiteCode`]).
 //! - **Sender-context pool.** Nearly all of a hybrid sealing is the KEM, which does not depend on
@@ -154,10 +154,29 @@ fn raise_signed_floor(network: Network, floor: PqFloor) {
     floors[slot(network)] = floors[slot(network)].max(floor);
 }
 
+#[cfg(test)]
 /// The signed floor of the network in `slot`: 0 or 1, an index of [`KEYS`], which has the same
 /// length.
 fn signed_floor_at(slot: usize) -> PqFloor {
     SIGNED_FLOORS.lock().unwrap_or_else(PoisonError::into_inner)[slot]
+}
+
+/// Moves on each time the post-quantum settings are installed: a key verified under earlier
+/// settings is not registered ([`register_key_at`]).
+static CONFIG_EPOCH: AtomicU64 = AtomicU64::new(0);
+
+/// The configuration epoch now: read it before the settings a key is verified under.
+pub(crate) fn config_epoch() -> u64 {
+    CONFIG_EPOCH.load(Ordering::Acquire)
+}
+
+/// Whether a verified key was recorded as its network's ([`register_key_at`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Registration {
+    /// It is the network's key now.
+    Registered,
+    /// Other settings were installed since the key's fetch began: nothing was recorded.
+    Superseded,
 }
 
 /// The configuration a verified key document offers under `floor`: `SuiteKeyConfig::select_with`.
@@ -169,14 +188,24 @@ pub(crate) fn select_key(
     SuiteKeyConfig::select_with(document, selection, floor)
 }
 
-/// Records `config` as `network`'s verified key under `floor`: the pool drops the contexts of the
-/// network's previous key and, for a hybrid key, prepares new ones in the background.
-pub(crate) fn register_key(network: Network, config: &SuiteKeyConfig, floor: PqFloor) {
+/// Records `config` as `network`'s verified key under `floor`, verified under the settings of
+/// `epoch` ([`config_epoch`]): the pool drops the contexts of the network's previous key and,
+/// for a hybrid key, prepares new ones in the background. Nothing is registered when other
+/// settings were installed since (the key's floor may be that of the earlier ones).
+pub(crate) fn register_key_at(
+    epoch: u64,
+    network: Network,
+    config: &SuiteKeyConfig,
+    floor: PqFloor,
+) -> Registration {
     // The pool's bucket is installed under the keys' lock, so that two registrations for one
     // network leave the key and the bucket of the same one (nothing takes the pool's lock and
     // then the keys').
     let fill = {
         let mut keys = KEYS.lock().unwrap_or_else(PoisonError::into_inner);
+        if config_epoch() != epoch {
+            return Registration::Superseded;
+        }
         keys[slot(network)] = Some(RegisteredKey {
             config: config.clone(),
             floor,
@@ -186,12 +215,18 @@ pub(crate) fn register_key(network: Network, config: &SuiteKeyConfig, floor: PqF
     if fill == PoolBucket::Hybrid && POOL.is_warm() {
         POOL.request_refill();
     }
+    Registration::Registered
 }
 
 /// Forgets `network`'s key (its configuration changed) and the contexts prepared for it.
 fn forget_key(network: Network) {
-    KEYS.lock().unwrap_or_else(PoisonError::into_inner)[slot(network)] = None;
-    SIGNED_FLOORS.lock().unwrap_or_else(PoisonError::into_inner)[slot(network)] = PqFloor::None;
+    {
+        // Both under the keys' lock, so that no sealing reads the key of one configuration with
+        // the signed floor of another (`floor_for`).
+        let mut keys = KEYS.lock().unwrap_or_else(PoisonError::into_inner);
+        keys[slot(network)] = None;
+        SIGNED_FLOORS.lock().unwrap_or_else(PoisonError::into_inner)[slot(network)] = PqFloor::None;
+    }
     POOL.remove(network);
 }
 
@@ -208,17 +243,31 @@ pub(crate) fn floor_for(config: &SuiteKeyConfig, network: Option<Network>) -> Pq
     // (`configure_envelope_v2`) takes the keys' lock while it holds theirs.
     let (registered, of_network) = {
         let keys = KEYS.lock().unwrap_or_else(PoisonError::into_inner);
+        // The signed floors are read under the keys' lock (always in this order, as
+        // `forget_key` resets them), so that a key and its network's signed floor are those of
+        // one configuration.
+        let signed = SIGNED_FLOORS.lock().unwrap_or_else(PoisonError::into_inner);
+        // A registered key is held to the floor it was verified under and to any higher floor
+        // an envelope of its network signed since. `i` is 0 or 1, an index of both arrays.
+        let held = |i: usize| {
+            keys[i]
+                .as_ref()
+                .filter(|k| k.config == *config)
+                .map(|k| k.floor.max(signed[i]))
+        };
+        // The registration of the network the caller names, when the key is that network's;
+        // else the strictest of the networks the key is registered for (one key may be both
+        // networks').
+        let registered = network
+            .and_then(|n| held(slot(n)))
+            .or_else(|| (0..keys.len()).filter_map(held).max());
         (
-            keys.iter()
-                .enumerate()
-                .find_map(|(i, k)| Some((i, k.as_ref().filter(|k| k.config == *config)?.floor))),
+            registered,
             network.and_then(|n| keys[slot(n)].as_ref().map(|k| k.floor)),
         )
     };
-    // A registered key is held to the floor it was verified under and to any higher floor an
-    // envelope of its network signed since.
-    if let Some((slot, floor)) = registered {
-        return floor.max(signed_floor_at(slot));
+    if let Some(floor) = registered {
+        return floor;
     }
     match network {
         Some(network) if envelope_v2(network).is_none() => {
@@ -314,7 +363,8 @@ pub(crate) struct PoolStats {
     pub(crate) expired: u64,
     /// Contexts dropped unused because the key changed, the pool was cleared or was full.
     pub(crate) discarded: u64,
-    /// Preparations that failed (the random source).
+    /// Preparations that failed (the random source), and fill threads that could not be
+    /// started.
     pub(crate) prepare_failures: u64,
     /// Contexts ready now.
     pub(crate) ready: u64,
@@ -932,6 +982,7 @@ impl EnvelopeV2Values {
 /// Why a text is no post-quantum relay weights key (`ml-dsa-87:<generation>:<hex>`). The message
 /// names the rule, never the value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub(crate) enum PqWeightsKeyError {
     /// Not three parts separated by `:`.
     Form,
@@ -939,6 +990,8 @@ pub(crate) enum PqWeightsKeyError {
     Algorithm,
     /// The generation is not a decimal number without leading zeros that fits 64 bits.
     Generation,
+    /// The generation is 0 (generations start at 1).
+    GenerationZero,
     /// The key is not the hex of an ML-DSA-87 public key.
     Key,
 }
@@ -951,6 +1004,7 @@ impl std::fmt::Display for PqWeightsKeyError {
             Self::Form => "must be ml-dsa-87:<generation>:<hex>",
             Self::Algorithm => "must name ml-dsa-87",
             Self::Generation => "must carry a decimal generation",
+            Self::GenerationZero => "must carry a generation from 1",
             Self::Key => "must be the ML-DSA-87 public key in hex",
         })
     }
@@ -994,6 +1048,9 @@ impl PqWeightsKey {
         let generation = generation
             .parse::<u64>()
             .map_err(|_| PqWeightsKeyError::Generation)?;
+        if generation == 0 {
+            return Err(PqWeightsKeyError::GenerationZero);
+        }
         Ok(Self {
             generation,
             hex: hex_key.to_ascii_lowercase(),
@@ -1143,6 +1200,8 @@ pub(crate) fn configure_envelope_v2(
             });
         }
     }
+    // Committed from here on: a key verified under the settings before is not registered.
+    CONFIG_EPOCH.fetch_add(1, Ordering::AcqRel);
     for network in [Network::Mainnet, Network::Testnet] {
         let (was, is) = (&current[slot(network)], &next[slot(network)]);
         let unchanged = match (was, is) {
@@ -1195,6 +1254,7 @@ pub(crate) fn configure_envelope_v2(
 fn raise_signed_floor_under(verifier: &EnvelopeV2Verifier, floor: PqFloor) {
     let network = verifier.network();
     let current = ENVELOPE_V2.read().unwrap_or_else(PoisonError::into_inner);
+    // `slot` is 0 or 1 (one per network), the length of the array.
     if current[slot(network)]
         .as_ref()
         .is_some_and(|s| std::ptr::eq(Arc::as_ptr(&s.verifier), verifier))
@@ -1241,6 +1301,12 @@ pub(crate) fn accept_envelope_v2(
     weights: Option<&OhttpConfig>,
 ) -> Result<EnvelopeV2Key, Error> {
     let accepted = verifier.accept(body, now)?;
+    let floor = accepted.floor();
+    // Known from here on (before the relay weights object is taken, which may wait on its
+    // file), whether or not this envelope's key is the one used; only while `verifier` is still
+    // the network's (its settings may have been replaced during the fetch, and the floor of the
+    // earlier ones must not land on the new ones).
+    raise_signed_floor_under(verifier, floor);
     // Whether this envelope gave a valid relay weights object goes back with its key: a key
     // fetch that got none looks for the object alone elsewhere while one is due
     // (`ohttp_relay_sources`).
@@ -1256,11 +1322,6 @@ pub(crate) fn accept_envelope_v2(
             ),
         }
     }
-    let floor = accepted.floor();
-    // Known from here on, whether or not this envelope's key is the one used; only while
-    // `verifier` is still the network's (its settings may have been replaced during the fetch,
-    // and the floor of the earlier ones must not land on the new ones).
-    raise_signed_floor_under(verifier, floor);
     let config = select_key(accepted.configs(), selection, floor)?;
     Ok(EnvelopeV2Key {
         config,
@@ -1892,7 +1953,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_pool_fills_once_warm_and_refills_only_after_a_context_is_used() {
+    fn the_pool_fills_once_warm_and_refills_after_a_context_is_used() {
         static WARM: SenderPool = SenderPool::new(&SystemPoolHost, 3, Duration::from_secs(60));
         let config = hybrid_config_for_warm_test();
         WARM.install(Network::Testnet, &config);
@@ -2055,6 +2116,10 @@ pub(crate) mod tests {
         assert!(EnvelopeV2Values::from_config(&ed, "", "", "", 0, "", "").is_err());
         assert!(EnvelopeV2Values::from_config("", "", &ed, &pq, 0, "", "").is_err());
         assert!(EnvelopeV2Values::from_config("", "", "", "", 0, "pq2", "").is_err());
+        // Generations start at 1: a relay weights key of generation 0 is left out too.
+        let zero = format!("ml-dsa-87:0:{}", "ef".repeat(2592));
+        let zero = EnvelopeV2Values::from_config("", "", "", "", 0, "", &zero).unwrap();
+        assert_eq!(zero.relay_weights_pq_key, None);
         // A malformed relay weights key is left out, never a configuration error.
         let malformed =
             EnvelopeV2Values::from_config("", "", "", "", 0, "", "ml-dsa-87:1:00").unwrap();
@@ -2176,14 +2241,14 @@ pub(crate) mod tests {
         // A key verified for the network, then a change of its settings: the key is forgotten,
         // and a key no network verified is held to pq1 while version 2 is on.
         let config = hybrid_config(&key_state("5a", "c2"));
-        register_key(Network::Testnet, &config, PqFloor::Pq1);
+        register_key_at(config_epoch(), Network::Testnet, &config, PqFloor::Pq1);
         let classic = select_key(
             &classic_only("6a").public_config_all(),
             &KeySelection::LIBRARY,
             PqFloor::None,
         )
         .unwrap();
-        register_key(Network::Testnet, &classic, PqFloor::None);
+        register_key_at(config_epoch(), Network::Testnet, &classic, PqFloor::None);
         assert_eq!(floor_for(&classic, None), PqFloor::None);
         let changed = EnvelopeV2Values {
             min_signing_generation: 1,
@@ -2207,17 +2272,39 @@ pub(crate) mod tests {
         assert_eq!(floor_for(&classic, Some(Network::Mainnet)), PqFloor::None);
         // A mainnet key verified under pq1 (a version 1 document with the hybrid key, the floor
         // configured): a key it replaced is held to that floor.
-        register_key(Network::Mainnet, &config, PqFloor::Pq1);
+        register_key_at(config_epoch(), Network::Mainnet, &config, PqFloor::Pq1);
         assert_eq!(floor_for(&classic, Some(Network::Mainnet)), PqFloor::Pq1);
         forget_key(Network::Mainnet);
         // A floor that an envelope of the network signed since (accepted for another key, or
         // for its relay weights object alone) reaches the key in use.
-        register_key(Network::Mainnet, &classic, PqFloor::None);
+        register_key_at(config_epoch(), Network::Mainnet, &classic, PqFloor::None);
         assert_eq!(floor_for(&classic, Some(Network::Mainnet)), PqFloor::None);
         raise_signed_floor(Network::Mainnet, PqFloor::Pq1);
         assert_eq!(floor_for(&classic, Some(Network::Mainnet)), PqFloor::Pq1);
         raise_signed_floor(Network::Mainnet, PqFloor::None);
         assert_eq!(floor_for(&classic, None), PqFloor::Pq1);
+        // The same key registered for both networks: a sealing is held to the signed floor of
+        // the network it names, and one that names none to the higher of the two.
+        register_key_at(config_epoch(), Network::Testnet, &classic, PqFloor::None);
+        assert_eq!(floor_for(&classic, Some(Network::Testnet)), PqFloor::None);
+        assert_eq!(floor_for(&classic, Some(Network::Mainnet)), PqFloor::Pq1);
+        assert_eq!(floor_for(&classic, None), PqFloor::Pq1);
+        forget_key(Network::Testnet);
+        // A key verified under settings that were replaced during its fetch is not registered.
+        let before = config_epoch();
+        configure_envelope_v2(
+            &crate::ohttp_state_files::SystemStateFiles,
+            Some(&dir),
+            None,
+            Some(&values(1)),
+        )
+        .unwrap();
+        let late = hybrid_config(&key_state("5a", "c9"));
+        assert_eq!(
+            register_key_at(before, Network::Mainnet, &late, PqFloor::None),
+            Registration::Superseded
+        );
+        assert_eq!(floor_for(&late, None), PqFloor::Pq1);
         forget_key(Network::Mainnet);
         // Off: an unregistered key has no floor again.
         configure_envelope_v2(
@@ -2420,7 +2507,7 @@ pub(crate) mod tests {
             );
             std::thread::sleep(Duration::from_millis(1));
         }
-        // As `register_key` for a new hybrid key: the refill may still run for the old one, so
+        // As `register_key_at` for a new hybrid key: the refill may still run for the old one, so
         // the request finds it running. Its round is refused and the next one fills the new key.
         assert_eq!(ROTATED.install(Network::Testnet, &new), PoolBucket::Hybrid);
         ROTATED.request_refill();
@@ -2485,6 +2572,73 @@ pub(crate) mod tests {
         ) -> std::io::Result<()> {
             SystemPoolHost.spawn_scoped(scope, work)
         }
+    }
+
+    /// A device that cannot start a thread.
+    struct NoThreadsHost;
+
+    impl PoolHost for NoThreadsHost {
+        fn now(&self) -> SystemTime {
+            SystemTime::now()
+        }
+
+        fn cores(&self) -> usize {
+            4
+        }
+
+        fn lower_priority(&self) {}
+
+        fn spawn(
+            &self,
+            _name: &str,
+            _work: Box<dyn FnOnce() + Send + 'static>,
+        ) -> std::io::Result<()> {
+            Err(std::io::Error::other("no thread"))
+        }
+
+        fn spawn_scoped<'scope>(
+            &self,
+            _scope: &'scope std::thread::Scope<'scope, '_>,
+            _work: Box<dyn FnOnce() + Send + 'scope>,
+        ) -> std::io::Result<()> {
+            Err(std::io::Error::other("no thread"))
+        }
+    }
+
+    #[test]
+    fn a_pool_that_cannot_start_a_thread_stays_usable() {
+        static STARVED: SenderPool = SenderPool::new(&NoThreadsHost, 2, Duration::from_secs(60));
+        let config = hybrid_config(&key_state("5a", "c7"));
+        STARVED.install(Network::Testnet, &config);
+        // No fill thread starts: nothing is prepared, and each thread is counted.
+        assert_eq!(STARVED.fill(), 0);
+        assert_eq!(STARVED.stats().prepare_failures, 2);
+        // No refill thread starts: the refill flag is given up, so that a later refill can run.
+        STARVED.warm();
+        assert!(!STARVED.refilling.load(Ordering::SeqCst));
+        // A request is sealed inline all the same.
+        seal_with(&STARVED, &config, PqFloor::Pq1, &mut SuitePin::new(), b"x").unwrap();
+        assert_eq!(STARVED.stats().misses, 1);
+        STARVED.clear();
+    }
+
+    #[test]
+    fn a_miss_on_a_warm_pool_asks_for_a_refill() {
+        static HOST: SuspendedHost = SuspendedHost(AtomicU64::new(0));
+        static MISSED: SenderPool = SenderPool::new(&HOST, 2, Duration::from_secs(60));
+        let config = hybrid_config(&key_state("5a", "c8"));
+        MISSED.install(Network::Testnet, &config);
+        MISSED.warm();
+        wait_ready(&MISSED, 2);
+        // Every context expires (the device was suspended): the next request finds none, is
+        // sealed inline and asks for a refill.
+        HOST.0.store(120, Ordering::SeqCst);
+        assert_eq!(MISSED.stats().ready, 0);
+        let misses = MISSED.stats().misses;
+        seal_with(&MISSED, &config, PqFloor::Pq1, &mut SuitePin::new(), b"x").unwrap();
+        assert_eq!(MISSED.stats().misses, misses + 1);
+        wait_ready(&MISSED, 2);
+        MISSED.clear();
     }
 
     #[test]
