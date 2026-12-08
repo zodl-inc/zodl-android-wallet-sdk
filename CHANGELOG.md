@@ -7,6 +7,8 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [8.3.0] - 2026-12-08
+
 ### Changed
 - `OhttpHttpClient` now also strips an `x-api-key` header from requests to `near.zodl.com` and `cmc.zodl.com`, as it
   does for `swapkit.zodl.com`: the gateway injects those hosts' credentials itself.
