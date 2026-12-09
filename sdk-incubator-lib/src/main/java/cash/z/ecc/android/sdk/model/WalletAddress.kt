@@ -51,6 +51,22 @@ sealed class WalletAddress(
         }
     }
 
+    /**
+     * Post-quantum transparent address (ZIP 248 / PQ transparent protocol), used as the destination of the
+     * one-time migration of funds to a quantum-safe pool. Core does not validate or derive these yet, so for now
+     * this only wraps the encoded string.
+     */
+    class PqTransparent private constructor(
+        address: String
+    ) : WalletAddress(address) {
+        companion object {
+            suspend fun new(address: String): PqTransparent {
+                // Pending core support: validate through the Rust backend once core supports PQ transparent addresses
+                return PqTransparent(address)
+            }
+        }
+    }
+
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (javaClass != other?.javaClass) return false
