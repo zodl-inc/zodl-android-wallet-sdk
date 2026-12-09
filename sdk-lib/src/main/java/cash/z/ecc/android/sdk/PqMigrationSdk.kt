@@ -127,6 +127,9 @@ interface PqMigrationSdk {
     /** Live spendable balances of all source pools. */
     fun observeBalances(): Flow<PqMigrationBalances>
 
+    /** Live spendable balance already held at the PQ transparent address (zero until funds were moved there). */
+    fun observePqBalance(): Flow<Zatoshi>
+
     /** The selection the UI starts from: the whole transparent balance, no shielded funds. */
     suspend fun defaultSelection(): PqMigrationSelection
 

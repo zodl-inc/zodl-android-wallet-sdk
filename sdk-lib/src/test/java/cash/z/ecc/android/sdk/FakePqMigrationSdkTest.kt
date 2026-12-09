@@ -1,6 +1,7 @@
 package cash.z.ecc.android.sdk
 
 import cash.z.ecc.android.sdk.model.Zatoshi
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -9,6 +10,12 @@ import kotlin.test.assertTrue
 
 class FakePqMigrationSdkTest {
     private val sdk = FakePqMigrationSdk(fee = Zatoshi(20_000L))
+
+    @Test
+    fun pqBalanceStartsAtZero() =
+        runBlocking {
+            assertEquals(Zatoshi(0L), sdk.observePqBalance().first())
+        }
 
     @Test
     fun defaultSelectionMovesWholeTransparentOnly() =

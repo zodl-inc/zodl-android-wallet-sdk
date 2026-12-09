@@ -31,6 +31,7 @@ class FakePqMigrationSdk(
     private val clock: () -> Long = System::currentTimeMillis
 ) : PqMigrationSdk {
     private val balances = MutableStateFlow(initialBalances)
+    private val pqBalance = MutableStateFlow(Zatoshi(0L))
     private val status = MutableStateFlow<PqMigrationStatus>(PqMigrationStatus.Idle)
 
     /** When set, the next [submitMigration] fails with this reason (then resets). */
@@ -40,6 +41,8 @@ class FakePqMigrationSdk(
     override suspend fun getPqAddress(): String? = pqAddress
 
     override fun observeBalances(): Flow<PqMigrationBalances> = balances.asStateFlow()
+
+    override fun observePqBalance(): Flow<Zatoshi> = pqBalance.asStateFlow()
 
     override suspend fun defaultSelection() =
         PqMigrationSelection(includeTransparent = true, shieldedAmounts = emptyMap())
@@ -90,6 +93,7 @@ class FakePqMigrationSdk(
                 ironwood = minus(PqSourcePool.IRONWOOD)
             )
         }
+        pqBalance.update { Zatoshi(it.value + proposal.amountReceived.value) }
         status.value = PqMigrationStatus.Completed(txId, proposal, clock())
         return txId
     }
