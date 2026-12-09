@@ -7,6 +7,13 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `PqMigrationSdk` (`sdk-lib`): interface for the one-time migration of funds from the transparent and shielded pools to
+  the wallet's post-quantum transparent address, in a single transaction. It exposes the PQ address, the spendable
+  balance per source pool and at the PQ address, a proposal (with the fee) for a selection of pools and amounts, and
+  the submission. `FakePqMigrationSdk` implements it in memory until core supports PQ transparent funds.
+- `WalletAddress.PqTransparent` wraps an encoded post-quantum transparent address (not validated yet).
+
 ## [8.3.0] - 2026-12-08
 
 ### Changed
