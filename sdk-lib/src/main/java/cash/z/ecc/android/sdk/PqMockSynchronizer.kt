@@ -57,6 +57,8 @@ class PqMockSynchronizer(
     val inner: Synchronizer,
     private val scope: CoroutineScope,
     private val confirmationDelayMillis: Long = DEFAULT_CONFIRMATION_DELAY_MILLIS,
+    /** How long a submit takes, so the app's "Moving" screen is visible. */
+    private val submitDelayMillis: Long = DEFAULT_SUBMIT_DELAY_MILLIS,
     private val pqAddress: String? = MOCK_PQ_ADDRESS,
     private val fee: Zatoshi = MOCK_FEE
 ) : Synchronizer by inner {
@@ -177,7 +179,8 @@ class PqMockSynchronizer(
         return listOf(CreatedTransaction(txId = txId, raw = FirstClassByteArray(MOCK_RAW), expiryHeight = null))
     }
 
-    private fun submitMock(transaction: CreatedTransaction): TransactionSubmitResult {
+    private suspend fun submitMock(transaction: CreatedTransaction): TransactionSubmitResult {
+        delay(submitDelayMillis)
         val pending = requireNotNull(created[transaction.txId]) { "Not a transaction of the PQ mock" }
         if (failNextSubmit) {
             // The proposal and the transaction stay, so a retry works like it does against a real server.
@@ -373,6 +376,7 @@ class PqMockSynchronizer(
         const val MOCK_PQ_ADDRESS = "tu1pqmockaddress0000000000000000000000000000000000000000000000000"
         val MOCK_FEE = Zatoshi(20_000L)
         private const val DEFAULT_CONFIRMATION_DELAY_MILLIS = 5_000L
+        private const val DEFAULT_SUBMIT_DELAY_MILLIS = 2_500L
         private const val TX_ID_SIZE = 32
         private const val MILLIS_PER_SECOND = 1_000L
         private const val ZEC_DECIMALS = 8
