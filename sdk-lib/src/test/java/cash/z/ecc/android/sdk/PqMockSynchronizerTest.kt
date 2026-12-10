@@ -226,4 +226,21 @@ class PqMockSynchronizerTest {
 
             assertEquals(Zatoshi(70_000_000), proposal.amountDrawnFrom(TransactionPool.TRANSPARENT))
         }
+
+    @Test
+    fun a_demo_transparent_balance_replaces_a_smaller_real_one() =
+        runTest {
+            innerBalances.value = mapOf(uuid to balance.copy(unshielded = Zatoshi(0)))
+            val mock = PqMockSynchronizer(inner, backgroundScope, demoTransparent = Zatoshi(10_000_000))
+            runCurrent()
+
+            assertEquals(
+                Zatoshi(10_000_000),
+                mock.walletBalances.value!!
+                    .getValue(uuid)
+                    .unshielded
+            )
+            val proposal = mock.proposePqMigration(account, mapOf(TransactionPool.TRANSPARENT to PqDraw.All))
+            assertEquals(Zatoshi(10_000_000), proposal.amountDrawnFrom(TransactionPool.TRANSPARENT))
+        }
 }

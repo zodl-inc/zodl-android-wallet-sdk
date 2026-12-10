@@ -51,7 +51,7 @@ import java.util.concurrent.atomic.AtomicInteger
  * RUST-PQ(mock): the whole class goes away once `SdkSynchronizer` implements the PQ members on core. Each place that
  * pretends to be core carries its own RUST-PQ marker.
  */
-@Suppress("TooManyFunctions")
+@Suppress("TooManyFunctions", "LongParameterList")
 class PqMockSynchronizer(
     /** The real synchronizer this one decorates; callers that need the concrete type unwrap it from here. */
     val inner: Synchronizer,
@@ -60,7 +60,12 @@ class PqMockSynchronizer(
     /** How long a submit takes, so the app's "Moving" screen is visible. */
     private val submitDelayMillis: Long = DEFAULT_SUBMIT_DELAY_MILLIS,
     private val pqAddress: String? = MOCK_PQ_ADDRESS,
-    private val fee: Zatoshi = MOCK_FEE
+    private val fee: Zatoshi = MOCK_FEE,
+    /**
+     * When set, an account whose real transparent balance is below it shows this much instead, so a tester with only
+     * shielded funds still sees the Transparent row of Select Funds. The extra amount is as fake as the PQ address.
+     */
+    private val demoTransparent: Zatoshi? = null
 ) : Synchronizer by inner {
     private data class Minted(
         val accountUuid: AccountUuid,
@@ -322,7 +327,8 @@ class PqMockSynchronizer(
         balances: Map<AccountUuid, AccountBalance>?,
         current: State
     ): Map<AccountUuid, AccountBalance>? =
-        balances?.mapValues { (uuid, balance) ->
+        balances?.mapValues { (uuid, real) ->
+            val balance = withDemoTransparent(real)
             val effect = current.effects[uuid] ?: return@mapValues balance
 
             fun drawn(pool: TransactionPool) = effect.drawn[pool]?.value ?: 0L
@@ -336,6 +342,13 @@ class PqMockSynchronizer(
                 unshielded = Zatoshi((balance.unshielded.value - drawn(TransactionPool.TRANSPARENT)).coerceAtLeast(0L)),
                 pqTransparent = PqTransparentBalance(effect.spendable, effect.pending)
             )
+        }
+
+    private fun withDemoTransparent(balance: AccountBalance) =
+        if (demoTransparent != null && balance.unshielded.value < demoTransparent.value) {
+            balance.copy(unshielded = demoTransparent)
+        } else {
+            balance
         }
 
     private fun merge(
