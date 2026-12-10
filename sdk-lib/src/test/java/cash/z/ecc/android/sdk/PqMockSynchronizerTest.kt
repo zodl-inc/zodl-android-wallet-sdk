@@ -243,4 +243,47 @@ class PqMockSynchronizerTest {
             val proposal = mock.proposePqMigration(account, mapOf(TransactionPool.TRANSPARENT to PqDraw.All))
             assertEquals(Zatoshi(10_000_000), proposal.amountDrawnFrom(TransactionPool.TRANSPARENT))
         }
+
+    @Test
+    fun reset_forgets_the_faked_move_and_the_proposals() =
+        runTest {
+            val mock = PqMockSynchronizer(inner, backgroundScope, confirmationDelayMillis = 1_000L)
+            runCurrent()
+            val proposal = mock.proposePqMigration(account, mapOf(TransactionPool.TRANSPARENT to PqDraw.All))
+            mock.createProposedTransactions(proposal, usk).first()
+            runCurrent()
+            mock.failNextSubmit = true
+
+            mock.reset()
+            runCurrent()
+
+            val after = mock.walletBalances.value!!.getValue(uuid)
+            assertEquals(Zatoshi(50_000_000), after.unshielded)
+            assertEquals(PqTransparentBalance.ZERO, after.pqTransparent)
+            assertEquals(0, mock.allTransactions.first().size)
+            assertEquals(false, mock.failNextSubmit)
+            val again = mock.proposePqMigration(account, mapOf(TransactionPool.TRANSPARENT to PqDraw.All))
+            assertIs<TransactionSubmitResult.Success>(mock.createProposedTransactions(again, usk).first())
+        }
+
+    @Test
+    fun a_confirmation_scheduled_before_reset_is_dropped() =
+        runTest {
+            val mock = PqMockSynchronizer(inner, backgroundScope, confirmationDelayMillis = 1_000L)
+            runCurrent()
+            val proposal = mock.proposePqMigration(account, mapOf(TransactionPool.TRANSPARENT to PqDraw.All))
+            mock.createProposedTransactions(proposal, usk).first()
+            runCurrent()
+
+            mock.reset()
+            advanceTimeBy(1_500L)
+            runCurrent()
+
+            assertEquals(
+                PqTransparentBalance.ZERO,
+                mock.walletBalances.value!!
+                    .getValue(uuid)
+                    .pqTransparent
+            )
+        }
 }

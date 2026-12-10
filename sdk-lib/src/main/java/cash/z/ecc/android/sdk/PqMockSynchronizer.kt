@@ -99,11 +99,34 @@ class PqMockSynchronizer(
     private val minted = ConcurrentHashMap<Proposal, Minted>()
     private val created = ConcurrentHashMap<FirstClassByteArray, Created>()
     private val txCounter = AtomicInteger()
+
+    /** Bumped by [reset]: a confirmation scheduled before it is dropped, not applied to a clean state. */
+    private val generation = AtomicInteger()
     private val state = MutableStateFlow(State())
 
+    private val failNext = MutableStateFlow(false)
+
     /** When `true`, the next submit of a mocked proposal fails (then resets), to drive the failure UI. */
-    @Volatile
-    var failNextSubmit: Boolean = false
+    var failNextSubmit: Boolean
+        get() = failNext.value
+        set(value) {
+            failNext.value = value
+        }
+
+    /** [failNextSubmit] as a flow, so a debug screen can show whether the failure is still armed. */
+    val failNextSubmitFlow: StateFlow<Boolean> get() = failNext
+
+    /**
+     * Forgets everything the mock faked (moved funds, pending amounts, fake transactions, proposals it handed out and
+     * a pending [failNextSubmit]) so the PQ flow can be run again from the start. The wallet itself is untouched.
+     */
+    fun reset() {
+        minted.clear()
+        created.clear()
+        failNextSubmit = false
+        generation.incrementAndGet()
+        state.value = State()
+    }
 
     override val walletBalances: StateFlow<Map<AccountUuid, AccountBalance>?> =
         combine(inner.walletBalances, state) { balances, current -> overlay(balances, current) }
@@ -200,9 +223,10 @@ class PqMockSynchronizer(
         created.remove(transaction.txId)
         minted.remove(pending.proposal)
         begin(pending.move, transaction.txId)
+        val scheduledIn = generation.get()
         scope.launch {
             delay(confirmationDelayMillis)
-            confirm(pending.move, transaction.txId)
+            if (generation.get() == scheduledIn) confirm(pending.move, transaction.txId)
         }
         return TransactionSubmitResult.Success(transaction.txId)
     }
