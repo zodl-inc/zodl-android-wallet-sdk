@@ -8,11 +8,21 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- `PqMigrationSdk` (`sdk-lib`): interface for the one-time migration of funds from the transparent and shielded pools to
-  the wallet's post-quantum transparent address, in a single transaction. It exposes the PQ address, the spendable
-  balance per source pool and at the PQ address, a proposal (with the fee) for a selection of pools and amounts, and
-  the submission. `FakePqMigrationSdk` implements it in memory until core supports PQ transparent funds.
+- Post-quantum (PQ) transparent migration on `Synchronizer`: `getPqTransparentAddress(account)` (nullable) and
+  `proposePqMigration(account, sources)`, which moves funds of an account to its own PQ transparent address in one
+  transaction. `sources` maps each pool to `PqDraw.All` or `PqDraw.Amount`; submit the returned `Proposal` with
+  `createProposedTransactions` or `createPcztFromProposal`. Both have defaults, so other `Synchronizer`
+  implementations keep compiling. Core cannot build PQ transactions yet: `SdkSynchronizer` returns no address and
+  throws `PqMigrationNotActiveException`; `PqMockSynchronizer` stands in for development.
+- `AccountBalance.pqTransparent` (`PqTransparentBalance`), `TransactionOverview.pqTransparentReceived`,
+  `Proposal.amountDrawnFrom(pool)` and `Proposal.changeAmount()`. The new constructor parameters default, so existing
+  calls keep compiling.
+- `ZcashNetwork.nu8ActivationHeight` (unset until ZIP 280 fixes it) and `ZcashNetwork.NU8_CONSENSUS_BRANCH_ID`.
+- `TransactionEncoderException.PqMigration*Exception` for the typed failures of a PQ migration proposal.
 - `WalletAddress.PqTransparent` wraps an encoded post-quantum transparent address (not validated yet).
+
+### Changed
+- `TransactionPool` has a new `PQ_TRANSPARENT` value, so an exhaustive `when` over it needs a branch.
 
 ## [8.3.0] - 2026-12-08
 

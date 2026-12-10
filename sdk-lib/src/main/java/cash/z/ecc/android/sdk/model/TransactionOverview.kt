@@ -55,7 +55,15 @@ data class TransactionOverview(
      * [Zip318Kind.NOT_CLASSIFIED] means the wallet has not looked, not that the transaction is
      * not a migration, so it warrants no label at all.
      */
-    val zip318Kind: Zip318Kind
+    val zip318Kind: Zip318Kind,
+    /**
+     * The value this transaction paid to the account's own PQ transparent address, or `null` when it paid none (the
+     * Activity row "Moving to PQ Transparent").
+     *
+     * RUST-PQ(activity): needs scan support for PQ outputs, or the SDK recording the txid of its own PQ migration at
+     * submit. Until then only the PQ mock fills it.
+     */
+    val pqTransparentReceived: Zatoshi? = null
 ) {
     override fun toString() = "TransactionOverview"
 

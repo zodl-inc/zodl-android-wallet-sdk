@@ -8,6 +8,7 @@ import cash.z.ecc.android.sdk.internal.model.Checkpoint
 import cash.z.ecc.android.sdk.model.BlockHeight
 import cash.z.ecc.android.sdk.model.FirstClassByteArray
 import cash.z.ecc.android.sdk.model.SizeBoundViolation
+import cash.z.ecc.android.sdk.model.TransactionPool
 import cash.z.ecc.android.sdk.model.ZcashNetwork
 import co.electriccoin.lightwallet.client.model.BlockHeightUnsafe
 
@@ -746,4 +747,43 @@ sealed class TransactionEncoderException(
             "The proposal could not be created because the wallet must sync further first",
             rootCause
         )
+
+    /** A PQ migration was requested with no source pool, or only sources that move nothing. */
+    data object PqMigrationNothingSelectedException : TransactionEncoderException(
+        "The PQ migration has no source selected"
+    ) {
+        private fun readResolve(): Any = PqMigrationNothingSelectedException
+    }
+
+    /** A PQ migration source is not allowed: the PQ pool itself, or a custom amount for the transparent pool. */
+    data class PqMigrationInvalidSourceException(
+        val pool: TransactionPool
+    ) : TransactionEncoderException("$pool cannot be used as a PQ migration source with this amount")
+
+    /** A PQ migration asks for more from [pool] than it holds spendable. */
+    data class PqMigrationAmountExceedsSpendableException(
+        val pool: TransactionPool
+    ) : TransactionEncoderException("The requested amount from $pool is above its spendable balance")
+
+    /** The fee would swallow everything a PQ migration moves. */
+    data object PqMigrationAmountBelowFeeException : TransactionEncoderException(
+        "The PQ migration amount does not cover the fee"
+    ) {
+        private fun readResolve(): Any = PqMigrationAmountBelowFeeException
+    }
+
+    /** PQ migration is not available: NU8 is not active, or this wallet cannot do it yet. */
+    data object PqMigrationNotActiveException : TransactionEncoderException(
+        "The PQ migration is not available yet"
+    ) {
+        private fun readResolve(): Any = PqMigrationNotActiveException
+    }
+
+    /**
+     * Core cannot build the selection as one transaction, for example shielded and transparent inputs together.
+     * RUST-PQ(single-tx): whether such a mix is allowed is open with the core team.
+     */
+    data class PqMigrationMixedInputsUnsupportedException(
+        val detail: String
+    ) : TransactionEncoderException("The selected sources cannot move in one transaction: $detail")
 }

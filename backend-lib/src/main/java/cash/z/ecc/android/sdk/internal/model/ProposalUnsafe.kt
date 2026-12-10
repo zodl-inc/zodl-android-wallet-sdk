@@ -1,8 +1,14 @@
 package cash.z.ecc.android.sdk.internal.model
 
+import cash.z.wallet.sdk.internal.ffi.ProposalOuterClass.ChangeValue
 import cash.z.wallet.sdk.internal.ffi.ProposalOuterClass.FeeRule
 import cash.z.wallet.sdk.internal.ffi.ProposalOuterClass.Proposal
+import cash.z.wallet.sdk.internal.ffi.ProposalOuterClass.ProposalStep
+import cash.z.wallet.sdk.internal.ffi.ProposalOuterClass.ProposedInput
+import cash.z.wallet.sdk.internal.ffi.ProposalOuterClass.ReceivedOutput
+import cash.z.wallet.sdk.internal.ffi.ProposalOuterClass.TransactionBalance
 import cash.z.wallet.sdk.internal.ffi.ProposalOuterClass.ValuePool
+import com.google.protobuf.ByteString
 
 /**
  * A transaction proposal created by the Rust backend in response to a Kotlin request.
@@ -12,6 +18,16 @@ import cash.z.wallet.sdk.internal.ffi.ProposalOuterClass.ValuePool
 class ProposalUnsafe(
     private val inner: Proposal
 ) {
+    /** The value pools a proposal can draw from or send change to. */
+    enum class SourcePool(
+        internal val proto: ValuePool
+    ) {
+        TRANSPARENT(ValuePool.Transparent),
+        SAPLING(ValuePool.Sapling),
+        ORCHARD(ValuePool.Orchard),
+        IRONWOOD(ValuePool.Ironwood)
+    }
+
     init {
         require(inner.feeRule != FeeRule.FeeRuleNotSpecified) {
             "Fee rule must be specified"
@@ -29,6 +45,72 @@ class ProposalUnsafe(
             val inner = Proposal.parseFrom(encoded)
             return ProposalUnsafe(inner)
         }
+
+        /**
+         * Builds a one-step proposal by hand, without the Rust backend.
+         *
+         * RUST-PQ(synthetic-proposal): exists only so the mocked PQ migration can hand out a [ProposalUnsafe] before
+         * core can build PQ proposals. Delete it once `proposePqMigration` is backed by Rust, which returns the real
+         * proposal.
+         *
+         * @param inputs value drawn from each source pool, before the fee
+         * @param transactionRequest the ZIP 321 request the step pays
+         * @param change value coming back to the wallet in [changePool]
+         */
+        @Suppress("LongParameterList")
+        fun synthetic(
+            inputs: Map<SourcePool, Long>,
+            transactionRequest: String,
+            fee: Long,
+            change: Long = 0L,
+            changePool: SourcePool = SourcePool.IRONWOOD
+        ): ProposalUnsafe {
+            val step =
+                ProposalStep
+                    .newBuilder()
+                    .setTransactionRequest(transactionRequest)
+                    .addAllInputs(
+                        inputs.entries.filter { it.value > 0L }.mapIndexed { index, (pool, value) ->
+                            ProposedInput
+                                .newBuilder()
+                                .setReceivedOutput(
+                                    ReceivedOutput
+                                        .newBuilder()
+                                        .setTxid(ByteString.copyFrom(ByteArray(TXID_LENGTH) { (index + 1).toByte() }))
+                                        .setValuePool(pool.proto)
+                                        .setIndex(index)
+                                        .setValue(value)
+                                ).build()
+                        }
+                    ).setBalance(
+                        TransactionBalance
+                            .newBuilder()
+                            .setFeeRequired(fee)
+                            .addAllProposedChange(
+                                if (change > 0L) {
+                                    listOf(
+                                        ChangeValue
+                                            .newBuilder()
+                                            .setValue(change)
+                                            .setValuePool(changePool.proto)
+                                            .build()
+                                    )
+                                } else {
+                                    emptyList()
+                                }
+                            )
+                    ).build()
+            return ProposalUnsafe(
+                Proposal
+                    .newBuilder()
+                    .setProtoVersion(1)
+                    .setFeeRule(FeeRule.Zip317)
+                    .addSteps(step)
+                    .build()
+            )
+        }
+
+        private const val TXID_LENGTH = 32
     }
 
     /**
@@ -84,4 +166,22 @@ class ProposalUnsafe(
                 input.hasReceivedOutput() && input.receivedOutput.valuePool == ValuePool.Orchard
             }
         }
+
+    /**
+     * Returns the value this proposal's steps draw directly from the wallet's own notes in [pool], before the fee.
+     * Inputs that refer to an earlier step's outputs are not counted, as their value was already counted where it left
+     * the wallet's notes.
+     */
+    fun valueDrawnFrom(pool: SourcePool): Long =
+        inner.stepsList
+            .flatMap { it.inputsList }
+            .filter { it.hasReceivedOutput() && it.receivedOutput.valuePool == pool.proto }
+            .sumOf { it.receivedOutput.value }
+
+    /** Returns the value that comes back to the wallet as change, ephemeral outputs excluded. */
+    fun changeValue(): Long =
+        inner.stepsList
+            .flatMap { it.balance.proposedChangeList }
+            .filter { !it.isEphemeral }
+            .sumOf { it.value }
 }

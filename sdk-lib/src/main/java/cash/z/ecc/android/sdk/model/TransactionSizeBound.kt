@@ -51,7 +51,7 @@ data class TransactionSizeBound(
             TransactionPool.SAPLING -> maxSaplingActions
             TransactionPool.ORCHARD -> maxOrchardActions
             TransactionPool.IRONWOOD -> maxIronwoodActions
-            TransactionPool.TRANSPARENT -> null
+            TransactionPool.TRANSPARENT, TransactionPool.PQ_TRANSPARENT -> null
         }
 
     /** The component-wise minimum of this bound and [other]: a transaction within it is within both. */

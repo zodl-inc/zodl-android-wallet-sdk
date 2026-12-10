@@ -6,7 +6,15 @@ data class AccountBalance(
     val sapling: WalletBalance,
     val orchard: WalletBalance,
     val ironwood: WalletBalance,
-    val unshielded: Zatoshi
+    val unshielded: Zatoshi,
+    /**
+     * Funds held at the account's own PQ transparent address. Kept apart from [unshielded] so they never trigger a
+     * shielding prompt; zero before NU8.
+     *
+     * RUST-PQ(balance): fed by the wallet DB once core tracks PQ P2SH outputs and the lightwallet protocol carries them
+     * (lightwallet-protocol#39). Until then only the PQ mock fills it.
+     */
+    val pqTransparent: PqTransparentBalance = PqTransparentBalance.ZERO
 ) {
     companion object {
         fun new(jni: JniAccountBalance): AccountBalance =

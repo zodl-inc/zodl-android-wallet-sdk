@@ -73,5 +73,23 @@ class Proposal(
      */
     fun usesOrchardInputs(): Boolean = inner.usesOrchardInputs()
 
+    /**
+     * Returns the value this proposal draws from [pool], before the fee. Zero for [TransactionPool.PQ_TRANSPARENT],
+     * which is never a source.
+     */
+    fun amountDrawnFrom(pool: TransactionPool): Zatoshi =
+        Zatoshi(
+            when (pool) {
+                TransactionPool.TRANSPARENT -> inner.valueDrawnFrom(ProposalUnsafe.SourcePool.TRANSPARENT)
+                TransactionPool.SAPLING -> inner.valueDrawnFrom(ProposalUnsafe.SourcePool.SAPLING)
+                TransactionPool.ORCHARD -> inner.valueDrawnFrom(ProposalUnsafe.SourcePool.ORCHARD)
+                TransactionPool.IRONWOOD -> inner.valueDrawnFrom(ProposalUnsafe.SourcePool.IRONWOOD)
+                TransactionPool.PQ_TRANSPARENT -> 0L
+            }
+        )
+
+    /** Returns the value that comes back to the wallet as change, such as the rest of a partial shielded move. */
+    fun changeAmount(): Zatoshi = Zatoshi(inner.changeValue())
+
     fun toPrettyString(): String = "Transaction count: ${transactionCount()}, Total fee required: ${totalFeeRequired()}"
 }

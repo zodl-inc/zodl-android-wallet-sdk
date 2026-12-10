@@ -9,7 +9,14 @@ data class ZcashNetwork(
     val id: Int,
     val networkName: String,
     val saplingActivationHeight: BlockHeight,
-    val orchardActivationHeight: BlockHeight
+    val orchardActivationHeight: BlockHeight,
+    /**
+     * The NU8 activation height, or `null` while it is not scheduled. Entry points of the post-quantum migration are
+     * shown only once the chain tip reaches it.
+     *
+     * RUST-PQ(nu8-height): ZIP 280 has not fixed the height yet; set it here (mainnet and testnet) when it is.
+     */
+    val nu8ActivationHeight: BlockHeight? = null
 ) {
     fun isMainnet() = id == ID_MAINNET
 
@@ -19,6 +26,9 @@ data class ZcashNetwork(
     companion object {
         const val ID_TESTNET = 0
         const val ID_MAINNET = 1
+
+        /** The NU8 consensus branch ID. */
+        const val NU8_CONSENSUS_BRANCH_ID = 0x42E1_3092
 
         // You may notice there are extra checkpoints bundled in the SDK that match the
         // sapling/orchard activation heights.
