@@ -4,6 +4,7 @@ import cash.z.ecc.android.sdk.exception.TransactionEncoderException
 import cash.z.ecc.android.sdk.model.Account
 import cash.z.ecc.android.sdk.model.AccountBalance
 import cash.z.ecc.android.sdk.model.AccountUuid
+import cash.z.ecc.android.sdk.model.CreatedTransaction
 import cash.z.ecc.android.sdk.model.PqDraw
 import cash.z.ecc.android.sdk.model.PqTransparentBalance
 import cash.z.ecc.android.sdk.model.TransactionPool
@@ -12,6 +13,7 @@ import cash.z.ecc.android.sdk.model.TransactionSubmitResult
 import cash.z.ecc.android.sdk.model.UnifiedSpendingKey
 import cash.z.ecc.android.sdk.model.WalletBalance
 import cash.z.ecc.android.sdk.model.Zatoshi
+import co.electriccoin.lightwallet.client.model.LightWalletEndpoint
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -25,6 +27,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -151,5 +154,65 @@ class PqMockSynchronizerTest {
             assertFailsWith<TransactionEncoderException.PqMigrationAmountBelowFeeException> {
                 mock.proposePqMigration(account, mapOf(TransactionPool.TRANSPARENT to PqDraw.All))
             }
+        }
+
+    @Test
+    fun the_broadcaster_path_creates_and_submits_a_mocked_proposal() =
+        runTest {
+            val mock = PqMockSynchronizer(inner, backgroundScope, confirmationDelayMillis = 1_000L)
+            runCurrent()
+            val proposal = mock.proposePqMigration(account, mapOf(TransactionPool.TRANSPARENT to PqDraw.All))
+
+            val created = mock.broadcaster.createProposedTransactions(proposal, usk)
+            val result = mock.broadcaster.submit(created.single(), mock(LightWalletEndpoint::class.java))
+
+            assertIs<TransactionSubmitResult.Success>(result)
+            assertEquals(created.single().txId, result.txId)
+            runCurrent()
+            assertEquals(
+                Zatoshi(0),
+                mock.walletBalances.value!!
+                    .getValue(uuid)
+                    .unshielded
+            )
+        }
+
+    @Test
+    fun a_failed_submit_can_be_retried_with_the_same_proposal() =
+        runTest {
+            val mock = PqMockSynchronizer(inner, backgroundScope)
+            val proposal = mock.proposePqMigration(account, mapOf(TransactionPool.TRANSPARENT to PqDraw.All))
+            mock.failNextSubmit = true
+
+            assertIs<TransactionSubmitResult.Failure>(mock.createProposedTransactions(proposal, usk).first())
+            assertIs<TransactionSubmitResult.Success>(mock.createProposedTransactions(proposal, usk).first())
+        }
+
+    @Test
+    fun two_migrations_get_different_transaction_ids() =
+        runTest {
+            val mock = PqMockSynchronizer(inner, backgroundScope)
+            val first = mock.proposePqMigration(account, mapOf(TransactionPool.TRANSPARENT to PqDraw.All))
+            val second = mock.proposePqMigration(account, mapOf(TransactionPool.ORCHARD to PqDraw.All))
+
+            val firstId = mock.createProposedTransactions(first, usk).first().txId
+            val secondId = mock.createProposedTransactions(second, usk).first().txId
+
+            assertNotEquals(firstId, secondId)
+            assertEquals(2, mock.allTransactions.first().size)
+        }
+
+    @Test
+    fun transactions_of_an_account_include_the_mocked_migration() =
+        runTest {
+            `when`(inner.getTransactions(uuid)).thenReturn(flowOf(emptyList()))
+            val mock = PqMockSynchronizer(inner, backgroundScope)
+            val proposal = mock.proposePqMigration(account, mapOf(TransactionPool.TRANSPARENT to PqDraw.All))
+            mock.createProposedTransactions(proposal, usk).first()
+
+            assertEquals(1, mock.getTransactions(uuid).first().size)
+            val other = AccountUuid.new(ByteArray(16) { 9 })
+            `when`(inner.getTransactions(other)).thenReturn(flowOf(emptyList()))
+            assertEquals(0, mock.getTransactions(other).first().size)
         }
 }

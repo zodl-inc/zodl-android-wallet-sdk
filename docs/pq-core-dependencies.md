@@ -11,12 +11,12 @@ git grep -n "RUST-PQ("
 
 | Marker | Where | Core needs | Expected result |
 |---|---|---|---|
-| `address` | `SdkSynchronizer.getPqTransparentAddress` | `UnifiedAddressRequest::PQ_P2SH_ONLY` works for the account's keys (ZIP 273); keys exist for the account (see below) | A `tu...` unified address with only the typecode `0x04` receiver. Always the same. `null` before NU8 |
-| `proposal` | `SdkSynchronizer.proposePqMigration` | PQ output in the builder, now `Error::ProposalNotSupported` for `TransparentReceiver::PqP2sh` (librustzcash#3435) | One-step `Proposal`: inputs from the chosen pools, one payment to the PQ address, ZIP 317 fee (a PQ input costs about 53 fee actions), change back to Ironwood for a partial shielded move |
+| `address` | `SdkSynchronizer.getPqTransparentAddress` | `UnifiedAddressRequest::PQ_P2SH_ONLY` works for the account's keys (ZIP 273); keys exist for the account (see below) | A unified address (`tu...` on mainnet, `tutest...` on testnet) with only the typecode `0x04` receiver. Always the same. `null` before NU8 |
+| `proposal` | `SdkSynchronizer.proposePqMigration` | PQ output in the builder, now `Error::ProposalNotSupported` for `TransparentReceiver::PqP2sh` (librustzcash#3435) | One-step `Proposal`: inputs from the chosen pools, one payment to the PQ address, ZIP 317 fee (PQ inputs are sized by bytes, `zcash_primitives/src/transaction/fees/transparent.rs`; an iOS note quotes about 53 fee actions per input, unverified), change back to Ironwood for a partial shielded move |
 | `sign` | `SdkSynchronizer.createProposedTransactions` | Signing of PQ inputs, Bonsai (librustzcash#3433) | One `Success` for the single migration transaction |
 | `balance` | `AccountBalance.pqTransparent` | The wallet tracks PQ P2SH outputs, gap limit (#3446), and the lightwallet protocol carries them (lightwallet-protocol#39, zips#1530) | `spendable` and `pending` of the PQ address; zero before NU8 |
 | `activity` | `TransactionOverview.pqTransparentReceived` | Scan support for PQ outputs, or the SDK recording the txid of its own migration at submit | Amount the transaction paid to our PQ address, `null` otherwise |
-| `pool` | `TransactionPool.PQ_TRANSPARENT` | Core has no PQ pool type; a PQ output is stored as transparent plus a receiver flag | Mapping needs a script/flag join |
+| `pool` | `TransactionPool.PQ_TRANSPARENT` | Core has no PQ pool type and does not track PQ outputs yet (`ReceiverFlags::PQ_P2SH` describes addresses only) | A way to tell a PQ output from a transparent one |
 | `nu8-height` | `ZcashNetwork.nu8ActivationHeight` | ZIP 280 fixes the NU8 height | Mainnet and testnet heights; entry points show once the tip reaches it |
 | `single-tx` | `PqMigrationMixedInputsUnsupportedException` | Whether shielded and transparent inputs can share one transaction (open with the core team) | If not, the app must offer two steps |
 | `synthetic-proposal`, `mock` | `ProposalUnsafe.synthetic`, `PqMockSynchronizer` | nothing: delete both once the markers above are real | |

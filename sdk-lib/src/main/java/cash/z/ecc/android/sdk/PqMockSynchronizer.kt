@@ -6,6 +6,7 @@ import cash.z.ecc.android.sdk.internal.validatePqSources
 import cash.z.ecc.android.sdk.model.Account
 import cash.z.ecc.android.sdk.model.AccountBalance
 import cash.z.ecc.android.sdk.model.AccountUuid
+import cash.z.ecc.android.sdk.model.CreatedTransaction
 import cash.z.ecc.android.sdk.model.FirstClassByteArray
 import cash.z.ecc.android.sdk.model.OvkPolicy
 import cash.z.ecc.android.sdk.model.Pczt
@@ -22,6 +23,7 @@ import cash.z.ecc.android.sdk.model.UnifiedSpendingKey
 import cash.z.ecc.android.sdk.model.WalletBalance
 import cash.z.ecc.android.sdk.model.Zatoshi
 import cash.z.ecc.android.sdk.model.Zip318Kind
+import co.electriccoin.lightwallet.client.model.LightWalletEndpoint
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -33,7 +35,9 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.math.BigDecimal
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * A [Synchronizer] that fakes the post-quantum transparent migration on top of a real one, until core can do it.
@@ -49,7 +53,8 @@ import java.util.concurrent.ConcurrentHashMap
  */
 @Suppress("TooManyFunctions")
 class PqMockSynchronizer(
-    private val inner: Synchronizer,
+    /** The real synchronizer this one decorates; callers that need the concrete type unwrap it from here. */
+    val inner: Synchronizer,
     private val scope: CoroutineScope,
     private val confirmationDelayMillis: Long = DEFAULT_CONFIRMATION_DELAY_MILLIS,
     private val pqAddress: String? = MOCK_PQ_ADDRESS,
@@ -68,12 +73,25 @@ class PqMockSynchronizer(
         val spendable: Zatoshi = Zatoshi(0)
     )
 
+    private data class MockTransaction(
+        val accountUuid: AccountUuid,
+        val overview: TransactionOverview
+    )
+
     private data class State(
         val effects: Map<AccountUuid, Effect> = emptyMap(),
-        val transactions: List<TransactionOverview> = emptyList()
+        val transactions: List<MockTransaction> = emptyList()
+    )
+
+    /** A proposal this mock minted, built into a transaction that waits to be submitted. */
+    private data class Created(
+        val proposal: Proposal,
+        val move: Minted
     )
 
     private val minted = ConcurrentHashMap<Proposal, Minted>()
+    private val created = ConcurrentHashMap<FirstClassByteArray, Created>()
+    private val txCounter = AtomicInteger()
     private val state = MutableStateFlow(State())
 
     /** When `true`, the next submit of a mocked proposal fails (then resets), to drive the failure UI. */
@@ -85,7 +103,20 @@ class PqMockSynchronizer(
             .stateIn(scope, SharingStarted.Eagerly, overlay(inner.walletBalances.value, state.value))
 
     override val allTransactions: Flow<List<TransactionOverview>> =
-        combine(inner.allTransactions, state) { transactions, current -> current.transactions + transactions }
+        combine(inner.allTransactions, state) { transactions, current ->
+            current.transactions.map { it.overview } + transactions
+        }
+
+    override suspend fun getTransactions(accountUuid: AccountUuid): Flow<List<TransactionOverview>> =
+        combine(inner.getTransactions(accountUuid), state) { transactions, current ->
+            current.transactions.filter { it.accountUuid == accountUuid }.map { it.overview } + transactions
+        }
+
+    /**
+     * RUST-PQ(sign): the app creates and submits through the broadcaster, so the mock has to answer there. A real
+     * `SdkSynchronizer` needs nothing here: core signs the PQ inputs and the usual broadcaster path stays as it is.
+     */
+    override val broadcaster: Broadcaster = MockBroadcaster()
 
     /**
      * RUST-PQ(address): core returns the account's real PQ address here (see `SdkSynchronizer`).
@@ -96,7 +127,8 @@ class PqMockSynchronizer(
     /**
      * RUST-PQ(proposal): core builds the real proposal here (see `SdkSynchronizer`). Expected: the same shape the
      * synthetic one has, but with real note-level inputs, a ZIP 317 fee that grows with the number of inputs
-     * (a PQ input is expensive, about 53 fee actions) and, for a partial shielded move, change back to Ironwood.
+     * (a PQ input is expensive, see the `proposal` row of docs/pq-core-dependencies.md) and, for a partial shielded
+     * move, change back to Ironwood.
      */
     override suspend fun proposePqMigration(
         account: Account,
@@ -116,7 +148,7 @@ class PqMockSynchronizer(
             Proposal.fromUnsafe(
                 ProposalUnsafe.synthetic(
                     inputs = drawn.mapNotNull { (pool, value) -> sourceOf(pool)?.let { it to value.value } }.toMap(),
-                    transactionRequest = "zcash:$address?amount=${received.value}",
+                    transactionRequest = "zcash:$address?amount=${received.toZecString()}",
                     fee = fee.value
                 )
             )
@@ -130,31 +162,69 @@ class PqMockSynchronizer(
         ovkPolicy: OvkPolicy,
         sizeBound: TransactionSizeBound
     ): Flow<TransactionSubmitResult> {
-        val move =
-            minted.remove(proposal)
-                ?: return inner.createProposedTransactions(proposal, usk, ovkPolicy, sizeBound)
-        return flow {
-            val txId = FirstClassByteArray(ByteArray(TX_ID_SIZE) { (it + 1).toByte() })
-            if (failNextSubmit) {
-                failNextSubmit = false
-                emit(
-                    TransactionSubmitResult.Failure(
-                        txId = txId,
-                        grpcError = false,
-                        code = MOCK_FAILURE_CODE,
-                        description = "Mocked PQ migration failure"
-                    )
-                )
-            } else {
-                begin(move, txId)
-                // Before the emit: a collector that stops at the first result cancels everything after it.
-                scope.launch {
-                    delay(confirmationDelayMillis)
-                    confirm(move, txId)
-                }
-                emit(TransactionSubmitResult.Success(txId))
-            }
+        if (!minted.containsKey(proposal)) {
+            return inner.createProposedTransactions(proposal, usk, ovkPolicy, sizeBound)
         }
+        return flow { emit(submitMock(createMock(proposal).single())) }
+    }
+
+    private fun createMock(proposal: Proposal): List<CreatedTransaction> {
+        val move = requireNotNull(minted[proposal]) { "Not a proposal of the PQ mock" }
+        val counter = txCounter.incrementAndGet()
+        val txId = FirstClassByteArray(ByteArray(TX_ID_SIZE) { index -> mockTxIdByte(counter, index) })
+        created[txId] = Created(proposal, move)
+        return listOf(CreatedTransaction(txId = txId, raw = FirstClassByteArray(MOCK_RAW), expiryHeight = null))
+    }
+
+    private fun submitMock(transaction: CreatedTransaction): TransactionSubmitResult {
+        val pending = requireNotNull(created[transaction.txId]) { "Not a transaction of the PQ mock" }
+        if (failNextSubmit) {
+            // The proposal and the transaction stay, so a retry works like it does against a real server.
+            failNextSubmit = false
+            return TransactionSubmitResult.Failure(
+                txId = transaction.txId,
+                grpcError = false,
+                code = MOCK_FAILURE_CODE,
+                description = "Mocked PQ migration failure"
+            )
+        }
+        created.remove(transaction.txId)
+        minted.remove(pending.proposal)
+        begin(pending.move, transaction.txId)
+        scope.launch {
+            delay(confirmationDelayMillis)
+            confirm(pending.move, transaction.txId)
+        }
+        return TransactionSubmitResult.Success(transaction.txId)
+    }
+
+    private inner class MockBroadcaster : Broadcaster {
+        override suspend fun createProposedTransactions(
+            proposal: Proposal,
+            usk: UnifiedSpendingKey,
+            ovkPolicy: OvkPolicy,
+            sizeBound: TransactionSizeBound
+        ): List<CreatedTransaction> =
+            if (minted.containsKey(proposal)) {
+                createMock(proposal)
+            } else {
+                inner.broadcaster.createProposedTransactions(proposal, usk, ovkPolicy, sizeBound)
+            }
+
+        override suspend fun createTransactionFromPczt(
+            pcztWithProofs: Pczt,
+            pcztWithSignatures: Pczt
+        ): List<CreatedTransaction> = inner.broadcaster.createTransactionFromPczt(pcztWithProofs, pcztWithSignatures)
+
+        override suspend fun submit(
+            transaction: CreatedTransaction,
+            endpoint: LightWalletEndpoint
+        ): TransactionSubmitResult =
+            if (created.containsKey(transaction.txId)) {
+                submitMock(transaction)
+            } else {
+                inner.broadcaster.submit(transaction, endpoint)
+            }
     }
 
     override suspend fun createPcztFromProposal(
@@ -183,7 +253,9 @@ class PqMockSynchronizer(
                                 pending = Zatoshi(effect.pending.value + move.received.value)
                             )
                     ),
-            transactions = listOf(overview(move, txId, TransactionState.Pending)) + current.transactions
+            transactions =
+                listOf(MockTransaction(move.accountUuid, overview(move, txId, TransactionState.Pending))) +
+                    current.transactions
         )
     }
 
@@ -204,7 +276,11 @@ class PqMockSynchronizer(
                     ),
             transactions =
                 current.transactions.map {
-                    if (it.txId.value == txId) it.copy(transactionState = TransactionState.Confirmed) else it
+                    if (it.overview.txId.value == txId) {
+                        it.copy(overview = it.overview.copy(transactionState = TransactionState.Confirmed))
+                    } else {
+                        it
+                    }
                 }
         )
     }
@@ -265,6 +341,13 @@ class PqMockSynchronizer(
         Zatoshi((first[it]?.value ?: 0L) + (second[it]?.value ?: 0L))
     }
 
+    private fun mockTxIdByte(
+        counter: Int,
+        index: Int
+    ): Byte = if (index < Int.SIZE_BYTES) (counter shr (index * BITS_PER_BYTE)).toByte() else MOCK_TX_FILL
+
+    private fun Zatoshi.toZecString() = BigDecimal(value).movePointLeft(ZEC_DECIMALS).toPlainString()
+
     private fun spendableOf(
         balance: AccountBalance,
         pool: TransactionPool
@@ -291,6 +374,10 @@ class PqMockSynchronizer(
         private const val DEFAULT_CONFIRMATION_DELAY_MILLIS = 5_000L
         private const val TX_ID_SIZE = 32
         private const val MILLIS_PER_SECOND = 1_000L
+        private const val ZEC_DECIMALS = 8
+        private const val BITS_PER_BYTE = 8
+        private const val MOCK_TX_FILL: Byte = 0x7f
+        private val MOCK_RAW = "pq-mock".toByteArray()
         private const val MOCK_FAILURE_CODE = -1
     }
 }

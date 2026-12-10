@@ -476,7 +476,8 @@ interface Synchronizer {
      * a pool's spendable balance in [AccountBalance] is valid and the app does no fee math: read the fee from
      * [Proposal.totalFeeRequired] and the per-pool draw from [Proposal.amountDrawnFrom].
      *
-     * Submit with [createProposedTransactions], or [createPcztFromProposal] for a hardware wallet.
+     * Submit with [createProposedTransactions]. Hardware wallets (Keystone, Ledger) and view-only accounts have no PQ
+     * migration.
      *
      * @throws TransactionEncoderException.PqMigrationNothingSelectedException if [sources] moves nothing
      * @throws TransactionEncoderException.PqMigrationInvalidSourceException if a source is not allowed

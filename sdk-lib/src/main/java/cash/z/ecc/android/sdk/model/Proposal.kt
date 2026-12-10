@@ -76,6 +76,9 @@ class Proposal(
     /**
      * Returns the value this proposal draws from [pool], before the fee. Zero for [TransactionPool.PQ_TRANSPARENT],
      * which is never a source.
+     *
+     * It counts whole notes spent, so for a partial move it includes the value that comes back as [changeAmount];
+     * the net moved is [totalPaymentAmount].
      */
     fun amountDrawnFrom(pool: TransactionPool): Zatoshi =
         Zatoshi(
