@@ -135,8 +135,9 @@ class PqMockSynchronizer(
         sources: Map<TransactionPool, PqDraw>
     ): Proposal {
         val address = pqAddress ?: throw TransactionEncoderException.PqMigrationNotActiveException
+        // Fresh from the wallet, not from the cached `walletBalances` value, which can lag right after a start or sync.
         val balance =
-            walletBalances.value?.get(account.accountUuid)
+            overlay(inner.walletBalances.value, state.value)?.get(account.accountUuid)
                 ?: throw TransactionEncoderException.ProposalSyncRequiredException(
                     IllegalStateException("Balances are not known yet")
                 )

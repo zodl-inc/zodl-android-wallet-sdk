@@ -215,4 +215,15 @@ class PqMockSynchronizerTest {
             `when`(inner.getTransactions(other)).thenReturn(flowOf(emptyList()))
             assertEquals(0, mock.getTransactions(other).first().size)
         }
+
+    @Test
+    fun a_proposal_uses_the_balances_of_the_wallet_at_the_time_of_the_call() =
+        runTest {
+            val mock = PqMockSynchronizer(inner, backgroundScope)
+            innerBalances.value = mapOf(uuid to balance.copy(unshielded = Zatoshi(70_000_000)))
+
+            val proposal = mock.proposePqMigration(account, mapOf(TransactionPool.TRANSPARENT to PqDraw.All))
+
+            assertEquals(Zatoshi(70_000_000), proposal.amountDrawnFrom(TransactionPool.TRANSPARENT))
+        }
 }
