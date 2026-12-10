@@ -13,7 +13,7 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   transaction. `sources` maps each pool to `PqDraw.All` or `PqDraw.Amount`; submit the returned `Proposal` with
   `createProposedTransactions` or `createPcztFromProposal`. Both have defaults, so other `Synchronizer`
   implementations keep compiling. Core cannot build PQ transactions yet: `SdkSynchronizer` returns no address and
-  throws `PqMigrationNotActiveException`; `PqMockSynchronizer` stands in for development.
+  throws `PqMigrationNotActiveException`; `PqMockSynchronizer` stands in for development. `docs/pq-core-dependencies.md` lists what core must deliver.
 - `AccountBalance.pqTransparent` (`PqTransparentBalance`), `TransactionOverview.pqTransparentReceived`,
   `Proposal.amountDrawnFrom(pool)` and `Proposal.changeAmount()`. The new constructor parameters default, so existing
   calls keep compiling.

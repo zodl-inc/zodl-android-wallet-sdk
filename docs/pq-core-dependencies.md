@@ -1,0 +1,36 @@
+# Post-quantum migration: what we wait for from core
+
+The app and the SDK API for moving funds to the PQ transparent address (`Synchronizer.getPqTransparentAddress`,
+`proposePqMigration`, `AccountBalance.pqTransparent`, `TransactionOverview.pqTransparentReceived`) are built. The
+numbers come from `PqMockSynchronizer` until `SdkSynchronizer` is backed by librustzcash. Every place where Rust plugs
+in carries a `RUST-PQ(<name>)` comment with the core function, the open issue and the value we expect back:
+
+```
+git grep -n "RUST-PQ("
+```
+
+| Marker | Where | Core needs | Expected result |
+|---|---|---|---|
+| `address` | `SdkSynchronizer.getPqTransparentAddress` | `UnifiedAddressRequest::PQ_P2SH_ONLY` works for the account's keys (ZIP 273); keys exist for the account (see below) | A `tu...` unified address with only the typecode `0x04` receiver. Always the same. `null` before NU8 |
+| `proposal` | `SdkSynchronizer.proposePqMigration` | PQ output in the builder, now `Error::ProposalNotSupported` for `TransparentReceiver::PqP2sh` (librustzcash#3435) | One-step `Proposal`: inputs from the chosen pools, one payment to the PQ address, ZIP 317 fee (a PQ input costs about 53 fee actions), change back to Ironwood for a partial shielded move |
+| `sign` | `SdkSynchronizer.createProposedTransactions` | Signing of PQ inputs, Bonsai (librustzcash#3433) | One `Success` for the single migration transaction |
+| `balance` | `AccountBalance.pqTransparent` | The wallet tracks PQ P2SH outputs, gap limit (#3446), and the lightwallet protocol carries them (lightwallet-protocol#39, zips#1530) | `spendable` and `pending` of the PQ address; zero before NU8 |
+| `activity` | `TransactionOverview.pqTransparentReceived` | Scan support for PQ outputs, or the SDK recording the txid of its own migration at submit | Amount the transaction paid to our PQ address, `null` otherwise |
+| `pool` | `TransactionPool.PQ_TRANSPARENT` | Core has no PQ pool type; a PQ output is stored as transparent plus a receiver flag | Mapping needs a script/flag join |
+| `nu8-height` | `ZcashNetwork.nu8ActivationHeight` | ZIP 280 fixes the NU8 height | Mainnet and testnet heights; entry points show once the tip reaches it |
+| `single-tx` | `PqMigrationMixedInputsUnsupportedException` | Whether shielded and transparent inputs can share one transaction (open with the core team) | If not, the app must offer two steps |
+| `synthetic-proposal`, `mock` | `ProposalUnsafe.synthetic`, `PqMockSynchronizer` | nothing: delete both once the markers above are real | |
+
+## Open question: PQ keys of existing wallets
+
+PQ keys come from the seed. The SDK does not keep the seed, so for an account created before NU8 either core derives
+the PQ viewing key from what the wallet already stores, or the app has to hand the seed over once after the update. It
+is not decided; if it is the latter, a `derivePqKeys(account, seed)` is added next to `getPqTransparentAddress`.
+
+## Switching from the mock to Rust
+
+1. Implement the `address`, `proposal` and `sign` markers in `SdkSynchronizer`.
+2. Stop wrapping the synchronizer in `PqMockSynchronizer` in the app (`SynchronizerProvider`).
+3. Delete `PqMockSynchronizer`, `ProposalUnsafe.synthetic` and this table's last row.
+
+The app does not change: it only calls `Synchronizer`.
