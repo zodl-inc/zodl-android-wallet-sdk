@@ -111,6 +111,7 @@ import cash.z.ecc.android.sdk.type.ConsensusMatchType
 import cash.z.ecc.android.sdk.type.ServerValidation
 import cash.z.ecc.android.sdk.util.WalletClientFactory
 import co.electriccoin.lightwallet.client.CombinedWalletClient
+import co.electriccoin.lightwallet.client.ExperimentalPostQuantumOhttp
 import co.electriccoin.lightwallet.client.OhttpSender
 import co.electriccoin.lightwallet.client.ServiceMode
 import co.electriccoin.lightwallet.client.model.BlockHeightUnsafe
@@ -558,7 +559,10 @@ class SdkSynchronizer private constructor(
     override suspend fun confirmServerSwitch(endpoint: LightWalletEndpoint) =
         fetchFastestServers.confirmServerSwitch(endpoint)
 
+    @OptIn(ExperimentalPostQuantumOhttp::class)
     internal fun start() {
+        // The hybrid suite's sender contexts are prepared ahead of the sync's requests (nothing for classic keys).
+        Ohttp.warmSenderPool()
         coroutineScope.onReady()
     }
 

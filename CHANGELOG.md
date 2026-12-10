@@ -7,6 +7,57 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Post-quantum OHTTP (experimental; `zodl-ohttp-client` 2.7.0). A key configuration
+  that offers the hybrid suite MLKEM1024-P384 is sealed under it; one without it is read and sealed exactly as
+  before (the same 33-byte key, the same bytes on the wire). `OhttpVerifiedKey.key` is longer for a hybrid key and
+  `OhttpVerifiedKey.suite`, `OhttpSealedRequest.suite` name the suite; `OhttpCodec.encapsulate` takes the suite of
+  the call's first attempt (`pinnedSuite`, default unpinned), so that the retry after a freshness refusal is never
+  sealed under another suite. Hybrid requests take a context from a per-process pool of up to 16 sender contexts
+  per network, prepared ahead on low-priority background threads (dropped on a key change, never used after 5
+  minutes by the monotonic or the wall clock, never persisted; inline sealing when the pool is empty): `Ohttp.warmSenderPool()`, `Ohttp.clearSenderPool()` and
+  `Ohttp.senderPoolStats()` (counts only). Optional post-quantum values of `OhttpNetworkConfiguration`:
+  `signingPublicKeyV2Ed25519`, `signingPublicKeyPq` (and the successor pair `signingPublicKeyV2Ed25519Next`,
+  `signingPublicKeyPqNext`), `minSigningGeneration`, `pqFloor` (`none` or `pq1`) and `relayWeightsPublicKeyPq`. The version 2 key-configuration envelope (Ed25519 and SLH-DSA-SHA2-256s, with an
+  anti-rollback state) is off by default: `OhttpConfiguration.envelopeV2StateDirectory` (an app-private directory)
+  and a network's version 2 keys turn it on for that network, which then fetches and accepts only the version 2
+  envelope (never the version 1 one, from the relay or DNS) and seals under the higher of its `pqFloor` and the
+  floor the envelope signs (`pq1`: only the hybrid suite). This covers the SDK's own OHTTP transport (the light
+  client calls through the gateway and their key fetches). It does not yet cover the routes the released sync
+  engine makes on its own (the Slipstream sync, OHTTP over Tor, voting, the third-party host list refresh): those
+  still read the version 1 envelope and may seal classic whatever `pqFloor` says, until the engine release with the
+  post-quantum client. The keys and the floor are typed (`OhttpEnvelopeV2Ed25519Key`, `OhttpEnvelopeV2SlhDsaKey`,
+  `OhttpRelayWeightsMlDsaKey`, `OhttpPqFloor`; the form of a key is checked by the native library when the
+  configuration is installed), and the suite of a key or a sealing is an `OhttpSuite`.
+  A failure of the version 2 envelope's anti-rollback state (it cannot be read or written) ends a key fetch at
+  its first source with an `OhttpEnvelopeStateException`: no other relay and no DNS resolver is asked, since only
+  the app can repair the state.
+  Sender-context pool policy: up to 16 contexts per network, filled after Ohttp.warmSenderPool() (the app's
+  foreground; a sync start calls it) and refilled only when a request asks it for one, at most 2 fill
+  threads on devices of up to 4 cores (else 4), contexts older than 5 minutes (monotonic or wall clock) never
+  used and dropped at the next take, refill, stats or clear, and dropped at once on a key change;
+  Ohttp.clearSenderPool() (the app's background) empties it and stops refilling, also a refill that is running. The version 2
+  envelope is also read from DNS (its manifest and parts, through the same verifier, budget and
+  anti-rollback state); the version 1 DNS record is never read for such a network. The key
+  configuration read cap is 96 KiB (the version 2 envelope's limit). Ohttp.configure refuses, naming the field:
+  `pqFloor` `pq1` on a network without the version 2 envelope on; version 2 keys without
+  `envelopeV2StateDirectory`; an empty or relative `envelopeV2StateDirectory`; a negative `minSigningGeneration`,
+  one above 0 without version 2 keys, or one above the highest configured signing generation. `pqFloor` and the
+  keys are compared trimmed and ignoring case. When the base configuration is refused after the post-quantum
+  settings were accepted, the post-quantum settings are reset, so that neither stays installed alone. The new API
+  is `@ExperimentalPostQuantumOhttp` (opt-in, also on the constructors that take the post-quantum values; the
+  constructors without them need none); the sealing benchmark entry point exists in debug and test builds only.
+- Relay weights version 2 (experimental, with the version 2 envelope): with a network's
+  `relayWeightsPublicKeyPq` (and its `relayWeightsPublicKey`, the Ed25519 half), the relays' shares and per-relay
+  exclusions come from the version 2 relay weights object the version 2 envelope carries (policy version 2), signed
+  with Ed25519 and ML-DSA-87 and checked on its own; a version 1 block is then never taken. An excluded relay gets
+  no post and no key fetch (`OhttpCodec.relayPermitted`, checked immediately before each). The newest object and
+  the rollback floor are kept in `<envelopeV2StateDirectory>/ohttp-relay-weights-v2-<network>.bin` (mode 0600, one
+  writer per process) across restarts, so an older object is refused after a restart too. A key that is empty,
+  malformed or unusable (no `relayWeightsPublicKey`) leaves the network on version 1 relay weights, logged by name,
+  never a configuration error; a state file that cannot be opened, read or written is logged and the state is kept
+  in memory (no lockout).
+
 ## [8.3.0] - 2026-12-08
 
 ### Changed

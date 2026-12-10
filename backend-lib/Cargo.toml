@@ -141,9 +141,19 @@ zcash_encoding = "0.5"
 # choice (2.4.0). 2.5.0 adds relay weights (2.6.0 names `relay_weights_pubkey` when the other
 # network's key is given as one): with a network's relay weights key
 # (`OhttpNetworkConfiguration.relayWeightsPublicKey`), the signed block of the key configuration
-# sets the relays' shares. From crates.io; the engine's `^2.1.0` resolves to the same 2.6.0, so the
+# sets the relays' shares. From crates.io; the engine's `^2.1.0` resolves to the same release, so the
 # graph keeps one copy of the crate.
-zodl-ohttp-client = { version = "2.6.0", default-features = false }
+# The post-quantum client (`src/main/rust/ohttp_pq.rs`): the hybrid suite MLKEM1024-P384, prepared
+# sender contexts, and behind `unstable-anti-rollback` the version 2 key-configuration envelope
+# with its anti-rollback state: 2.7.0, from crates.io; the engine's `^2.1.0` resolves to the same
+# copy. Behind `unstable-relay-weights-v2` the version 2 relay weights object a version 2 envelope
+# of policy version 2 carries (Ed25519 and ML-DSA-87, per-relay exclusion), with its state kept in
+# the state directory (`src/main/rust/ohttp_config.rs`). Both features are unstable (not covered by
+# semantic versioning).
+# Exactly 2.7.0: the two features below are outside semantic versioning ("unstable-*"), so a
+# 2.7.x or 2.x release may change their API or their on-disk and wire formats. A later release
+# is taken only by a bump here, together with the engine (one copy of the crate in the graph).
+zodl-ohttp-client = { version = "=2.7.0", default-features = false, features = ["unstable-anti-rollback", "unstable-relay-weights-v2"] }
 tonic = "0.14"
 
 # Logging
@@ -316,10 +326,18 @@ base64 = "0.22"
 ed25519-dalek = "2"
 sha2 = "0.10"
 # The gateway of zodl-ohttp-client 1.0.1: the wire protocol these tests exercise is the same under
-# 2.6.0, the client this crate uses, and the gateway reads none of the outer headers. The repository is public, so no token is
+# 2.7.0, the client this crate uses, and the gateway reads none of the outer headers. The repository is public, so no token is
 # needed.
 ohttp-gateway = { git = "https://github.com/zodl-inc/zodl-ohttp.git", rev = "98d3f87febdc005d0f5e2d5de399a1b0eabf9f85" }
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros"] }
+# The gateway at the commit of the client's 2.7.0 release (tag zodl-ohttp-client-v2.7.0): the
+# hybrid suite's decapsulation and the version 2 envelope's signer (policy versions 1 and 2), for
+# the tests of `ohttp_pq.rs`; and the SLH-DSA key derivation those tests configure the client with.
+zodl-ohttp-gateway = { git = "https://github.com/zodl-inc/zodl-ohttp.git", rev = "635efe2e18957fa130c54c2b519a54f4b7e96dc4" }
+slh-dsa = "=0.2.0"
+# Signs the version 2 relay weights objects of the tests (`ohttp_config.rs`): the ML-DSA-87 release
+# `zodl-ohttp-client` verifies with, one copy in the graph.
+ml-dsa = { version = "=0.1.2", default-features = false }
 # Driving the gateway's streaming response encoder (`chunked_stream::encode_response_stream`,
 # whose upstream items are `anyhow::Result<UpFrame>` over `Bytes`) in the `ohttp.rs` tests,
 # so the JNI `complete` path is checked against what the gateway really sends.
@@ -380,6 +398,21 @@ zip321 = { git = "https://github.com/zcash/librustzcash", rev = "9a3ffd33a8cd05b
 # transaction a device signed. Key generation synthesizes the Orchard circuit, which takes minutes
 # in unoptimized halo2 and curve arithmetic and seconds optimized, so the test profile optimizes
 # those crates; nothing else, and no other profile, changes.
+# The version 2 envelope tests sign and verify SLH-DSA-SHA2-256s, which takes minutes unoptimized.
+[profile.test.package.slh-dsa]
+opt-level = 3
+[profile.test.package.ml-dsa]
+opt-level = 3
+[profile.test.package.fips205]
+opt-level = 3
+[profile.test.package.sha2]
+opt-level = 3
+[profile.test.package.hmac]
+opt-level = 3
+[profile.test.package.digest]
+opt-level = 3
+[profile.test.package.block-buffer]
+opt-level = 3
 [profile.test.package.halo2_proofs]
 opt-level = 3
 [profile.test.package.halo2_gadgets]

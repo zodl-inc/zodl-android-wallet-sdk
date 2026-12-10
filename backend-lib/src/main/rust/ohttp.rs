@@ -25,9 +25,12 @@
 //! An outer `400`/`422` (`OUTCOME_REFETCH_KEY_CONFIG`) means: drop the kept key so that the next
 //! request fetches it afresh, and fail this one. It is never sent again.
 //!
-//! A network's relay may be a list. `nativeRelayUrlFor` is the stable first relay (gateway
-//! checks, health identity, key fetch), `nativeRelaysFor` all of them in configuration order
-//! (the key fetch's other sources), `nativeChooseRelayFor` the relay for one post, and
+//! A network's relay may be a list. `nativeRelayUrlFor` is the stable first relay: an identity
+//! (gateway checks, the health route's key, the transport's own name), never a permission to
+//! send. Whatever goes to a relay, that one included, is checked with `nativeRelayPermitted`
+//! right before it is sent (a version 2 relay weights object may exclude any relay).
+//! `nativeRelaysFor` gives all of them in configuration order, `nativeKeySourcesFor` the order a
+//! key fetch tries them in, `nativeChooseRelayFor` the relay for one post, and
 //! `nativeRelayNoteFailure` / `nativeRelayNoteSuccess` / `nativeRelayNoteAnswered` report how
 //! that post went to the process-wide `RelaySelector`. `nativeChooseRelayForWhere` passes over the
 //! relays the caller cannot send to now (its own pause of a relay).
@@ -46,13 +49,14 @@ use jni::{
 };
 use zodl_ohttp_client::{
     BhttpRequest, ChunkedResponseDecoder, ChunkedResponseOpener, ClientProfile, Error, Field,
-    KEY_BYTES, KeyConfig, Network, OhttpNetworks, OuterOutcome, OuterResponse, RelayProbe,
-    RelaySelector, ResponseEvent, SizeGuard, check_size, classify_outer_response,
-    encapsulate_chunked_request, pack_fields, signed_config_url, unpack_fields,
-    verify_signed_config, verify_signed_config_with,
+    KeyConfig, Network, OhttpNetworks, OuterOutcome, OuterResponse, PqFloor, RelayProbe,
+    RelaySelector, ResponseEvent, SizeGuard, SuiteKeyConfig, check_size, classify_outer_response,
+    encapsulate_chunked_request, encode_bhttp_request_for_suite, envelope_v2_url, pack_fields,
+    signed_config_url, unpack_fields, verify_signed_config, verify_signed_config_with,
 };
 
 use crate::ohttp_config::installed_networks;
+use crate::ohttp_pq;
 
 use crate::utils::{
     self, catch_unwind, exception::unwrap_exc_or, java_bytes_to_rust, java_nullable_string_to_rust,
@@ -80,6 +84,9 @@ const KIND_TOO_LARGE: jint = 6;
 const KIND_REFUSED: jint = 7;
 const KIND_MEDIA_TYPE: jint = 8;
 const KIND_ARGUMENT: jint = 9;
+/// The anti-rollback state of the version 2 envelope failed: no source can give a key until the
+/// app repairs it.
+const KIND_ENVELOPE_STATE: jint = 10;
 
 // What `complete` found, as the `kind` of `JniOhttpOutcome`. Mirrored by `RustOhttpTool.kt`.
 const OUTCOME_RESPONSE: jint = 0;
@@ -119,6 +126,24 @@ impl From<Error> for Failure {
         Failure {
             kind,
             message: error.to_string(),
+        }
+    }
+}
+
+impl From<ohttp_pq::AcceptError> for Failure {
+    fn from(error: ohttp_pq::AcceptError) -> Self {
+        match error {
+            ohttp_pq::AcceptError::State(_) => Failure {
+                kind: KIND_ENVELOPE_STATE,
+                message: error.to_string(),
+            },
+            ohttp_pq::AcceptError::Refused(error) => error.into(),
+            // `AcceptError` is non-exhaustive only for the lint: it has no other case.
+            #[allow(unreachable_patterns)]
+            _ => Failure {
+                kind: KIND_OTHER,
+                message: error.to_string(),
+            },
         }
     }
 }
@@ -195,11 +220,32 @@ fn no_dns_name(network: Network) -> Failure {
     }
 }
 
-/// A checked gateway key.
+/// A checked gateway key: `SuiteKeyConfig::to_bytes` of the configuration (33 bytes classic,
+/// as before; `HYBRID_KEY_BYTES` hybrid), the floor it was checked under and its suite's KEM id.
 struct VerifiedKey {
-    key: [u8; KEY_BYTES],
+    key: Vec<u8>,
+    config: SuiteKeyConfig,
+    floor: PqFloor,
+    suite: ohttp_pq::SuiteCode,
     not_after: u64,
     network: &'static str,
+    /// Whether the envelope gave a version 2 relay weights object that was taken (or is the one
+    /// held): a key fetch whose envelope gave none looks for the object alone elsewhere.
+    weights_supplied: ohttp_pq::WeightsObject,
+}
+
+impl VerifiedKey {
+    fn new(config: SuiteKeyConfig, floor: PqFloor, not_after: u64, network: Network) -> Self {
+        VerifiedKey {
+            key: config.to_bytes(),
+            suite: ohttp_pq::SuiteCode::of(config.suite()),
+            config,
+            floor,
+            not_after,
+            network: network.as_str(),
+            weights_supplied: ohttp_pq::WeightsObject::NotSupplied,
+        }
+    }
 }
 
 /// The gateway key in the signed envelope `json` fetched from the relay, for the gateway
@@ -224,12 +270,217 @@ fn verify_key_config_with(
             &profile.signed_config,
         )?,
     };
-    let key = KeyConfig::select_with(&signed.document, &profile.key_selection)?;
-    Ok(VerifiedKey {
-        key: key.to_bytes(),
-        not_after: signed.not_after,
-        network: network.as_str(),
-    })
+    // A document without a hybrid entry is read exactly as `KeyConfig::select_with` reads it.
+    let floor = networks
+        .get(network)
+        .map_or(PqFloor::None, |c| c.pq_floor())
+        .max(ohttp_pq::pq_floor(network));
+    let key = ohttp_pq::select_key(&signed.document, &profile.key_selection, floor)?;
+    Ok(VerifiedKey::new(key, floor, signed.not_after, network))
+}
+
+/// The gateway key in the key-configuration envelope `body` fetched for the gateway `host`: the
+/// version 2 envelope for a network that requires it (`ohttp_pq::configure_envelope_v2`; a
+/// version 1 envelope is then refused), else the signed version 1 envelope. The key is recorded
+/// as the network's (`ohttp_pq::register_key_at`).
+fn verify_key_config(
+    profile: &ClientProfile,
+    networks: &OhttpNetworks,
+    host: &str,
+    body: &[u8],
+    now_secs: u64,
+) -> Result<VerifiedKey, Failure> {
+    let network = network_of(profile, networks, host)?;
+    // The epoch is read first: a key verified under settings replaced meanwhile is returned
+    // but not registered (its floor may be that of the settings before), and a sealing to it
+    // is then held to the floor of an unregistered key (`ohttp_pq::floor_for`).
+    let epoch = ohttp_pq::config_epoch();
+    let verified = match ohttp_pq::envelope_v2_with_state(network) {
+        Some((verifier, state)) => {
+            let key = ohttp_pq::accept_envelope_v2(
+                &verifier,
+                &state,
+                body,
+                now_secs,
+                &profile.key_selection,
+                networks.get(network),
+            )?;
+            VerifiedKey {
+                weights_supplied: key.weights_supplied,
+                ..VerifiedKey::new(key.config, key.floor, key.not_after, network)
+            }
+        }
+        None => verify_key_config_with(profile, networks, host, body, now_secs, None)?,
+    };
+    ohttp_pq::register_key_at(epoch, network, &verified.config, verified.floor);
+    Ok(verified)
+}
+
+/// The key-configuration envelope `body` of another source, taken for its version 2 relay
+/// weights object alone (`ohttp_relay_sources`): verified and accepted like any other envelope
+/// of the gateway `host`'s network (both signatures, the anti-rollback state), its object handed
+/// to the configuration, its key neither returned nor recorded. Whether it gave a valid object.
+/// False for a network without the version 2 envelope.
+fn take_relay_weights(
+    profile: &ClientProfile,
+    networks: &OhttpNetworks,
+    host: &str,
+    body: &[u8],
+    now_secs: u64,
+) -> Result<ohttp_pq::WeightsObject, Failure> {
+    let network = network_of(profile, networks, host)?;
+    let Some((verifier, state)) = ohttp_pq::envelope_v2_with_state(network) else {
+        return Ok(ohttp_pq::WeightsObject::NotSupplied);
+    };
+    let accepted = ohttp_pq::accept_envelope_v2(
+        &verifier,
+        &state,
+        body,
+        now_secs,
+        &profile.key_selection,
+        networks.get(network),
+    )?;
+    Ok(accepted.weights_supplied)
+}
+
+/// The relays to fetch the signed key configuration of the gateway `host` through, in the order
+/// to try them (`ohttp_relay_sources::key_sources`). Empty for a host that is no configured
+/// gateway.
+fn key_sources_of(profile: &ClientProfile, networks: &OhttpNetworks, host: &str) -> Vec<String> {
+    networks
+        .network_of_host(host)
+        .and_then(|network| networks.get(network))
+        .map(|config| crate::ohttp_relay_sources::key_sources(config, profile.signed_config_url))
+        .unwrap_or_default()
+}
+
+/// The relays to ask for the relay weights object alone after a key fetch for the gateway
+/// `host` (`ohttp_relay_sources::weights_only_sources`): empty unless one is due.
+fn weights_only_sources_of(networks: &OhttpNetworks, host: &str, now_secs: u64) -> Vec<String> {
+    networks
+        .network_of_host(host)
+        .and_then(|network| networks.get(network))
+        .map(|config| crate::ohttp_relay_sources::weights_only_sources(config, now_secs))
+        .unwrap_or_default()
+}
+
+/// Why a `String[]` could not be passed over the JNI boundary.
+#[derive(Debug)]
+#[non_exhaustive]
+enum StringArrayError {
+    /// A JNI call failed (a Java exception may be pending).
+    Jni(jni::errors::Error),
+    /// The array has more elements than the other side of the boundary can index.
+    Length,
+}
+
+impl std::fmt::Display for StringArrayError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Jni(error) => write!(f, "a JNI call on a String[] failed: {error}"),
+            Self::Length => f.write_str("a String[] is too long to cross the JNI boundary"),
+        }
+    }
+}
+
+impl std::error::Error for StringArrayError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Jni(error) => Some(error),
+            Self::Length => None,
+        }
+    }
+}
+
+impl From<jni::errors::Error> for StringArrayError {
+    fn from(error: jni::errors::Error) -> Self {
+        Self::Jni(error)
+    }
+}
+
+/// `strings` as a Java `String[]`.
+fn new_string_array(
+    env: &mut JNIEnv<'_>,
+    strings: &[String],
+) -> Result<jobjectArray, StringArrayError> {
+    let length = jint::try_from(strings.len()).map_err(|_| StringArrayError::Length)?;
+    let array = env.new_object_array(length, "java/lang/String", JObject::null())?;
+    for (i, string) in (0..length).zip(strings) {
+        let string = env.new_string(string)?;
+        env.set_object_array_element(&array, i, &string)?;
+        env.delete_local_ref(string)?;
+    }
+    Ok(array.into_raw())
+}
+
+/// [`key_sources_of`] for the JVM, as a `String[]`.
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustOhttpTool_nativeKeySourcesFor<
+    'local,
+>(
+    mut env: JNIEnv<'local>,
+    _: JClass<'local>,
+    profile: jint,
+    gateway_host: JString<'local>,
+) -> jobjectArray {
+    let res = catch_unwind(&mut env, |env| {
+        let profile = profile_by_id(profile).map_err(|f| raise(env, f))?;
+        let gateway_host = java_string_to_rust(env, &gateway_host)?;
+        let sources = key_sources_of(&profile, &installed_networks(), &gateway_host);
+        Ok(new_string_array(env, &sources)?)
+    });
+    unwrap_exc_or(&mut env, res, ptr::null_mut())
+}
+
+/// [`weights_only_sources_of`] for the JVM, as a `String[]`.
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustOhttpTool_nativeRelayWeightsSources<
+    'local,
+>(
+    mut env: JNIEnv<'local>,
+    _: JClass<'local>,
+    gateway_host: JString<'local>,
+    now_secs: jlong,
+) -> jobjectArray {
+    let res = catch_unwind(&mut env, |env| {
+        let gateway_host = java_string_to_rust(env, &gateway_host)?;
+        let now_secs = u64::try_from(now_secs)
+            .map_err(|_| raise(env, Failure::argument("a negative time")))?;
+        let sources = weights_only_sources_of(&installed_networks(), &gateway_host, now_secs);
+        Ok(new_string_array(env, &sources)?)
+    });
+    unwrap_exc_or(&mut env, res, ptr::null_mut())
+}
+
+/// [`take_relay_weights`] for the JVM. An envelope that is refused throws as a key
+/// configuration that fails verification does.
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustOhttpTool_nativeTakeRelayWeights<
+    'local,
+>(
+    mut env: JNIEnv<'local>,
+    _: JClass<'local>,
+    profile: jint,
+    gateway_host: JString<'local>,
+    envelope: JByteArray<'local>,
+    now_secs: jlong,
+) -> jboolean {
+    let res = catch_unwind(&mut env, |env| {
+        let profile = profile_by_id(profile).map_err(|f| raise(env, f))?;
+        let host = java_string_to_rust(env, &gateway_host)?;
+        let envelope = java_bytes_to_rust(env, &envelope)?;
+        let now_secs = u64::try_from(now_secs)
+            .map_err(|_| raise(env, Failure::argument("a negative time")))?;
+        let supplied =
+            take_relay_weights(&profile, &installed_networks(), &host, &envelope, now_secs)
+                .map_err(|f| raise(env, f))?;
+        Ok(if supplied == ohttp_pq::WeightsObject::Supplied {
+            JNI_TRUE
+        } else {
+            JNI_FALSE
+        })
+    });
+    unwrap_exc_or(&mut env, res, JNI_FALSE)
 }
 
 /// The request the Kotlin side describes, with its headers unpacked.
@@ -251,21 +502,62 @@ fn request_from_parts(
     })
 }
 
-/// `request` sealed to `key` (33 bytes), and the handle of what opens its answer.
+/// `request` sealed to `key` (a `VerifiedKey::key`), and the handle of what opens its answer:
+/// [`encapsulate_pinned`] of a request not sealed before.
+#[cfg(test)]
 fn encapsulate(
     profile: &ClientProfile,
     key: &[u8],
     request: &BhttpRequest,
 ) -> Result<(Vec<u8>, jlong), Failure> {
-    let key = KeyConfig::from_bytes(key)
-        .ok_or_else(|| Failure::argument("a gateway key is 33 bytes long"))?;
-    let bhttp = zodl_ohttp_client::encode_bhttp_request(request, &profile.encode)?;
-    // The gateway and the relay answer 413 above the cap: refuse here, before the HPKE work
-    // on the plaintext (the sealed body is longer still) and exactly on the sealed body.
-    check_size(bhttp.len(), profile.limits.max_sealed_request_bytes)?;
-    let (sealed, opener) = encapsulate_chunked_request(&key, &bhttp)?;
-    check_size(sealed.len(), profile.limits.max_sealed_request_bytes)?;
-    Ok((sealed, opener_handle(opener)))
+    encapsulate_pinned(profile, key, request, ohttp_pq::SuiteCode::UNPINNED, None)
+        .map(|(sealed, handle, _)| (sealed, handle))
+}
+
+/// `request` sealed to `key` (a `VerifiedKey::key`: 33 bytes classic, `HYBRID_KEY_BYTES`
+/// hybrid), the handle of what opens its answer and the KEM id of the suite it was sealed under.
+/// `pinned` is the KEM id an earlier attempt of the same request returned
+/// (`ohttp_pq::SuiteCode::UNPINNED` for the first): an attempt under another suite is refused, and so
+/// is a suite below the floor of the key's network. `network` is the network of the gateway the
+/// request goes to, when the caller names it: a key that is not a network's registered one is
+/// then held to that network's floor (`ohttp_pq::floor_for`), not to the strictest one.
+///
+/// A classic key is sealed exactly as before (the same encoding, padding and HPKE calls). A
+/// hybrid key is sealed with a prepared context of the pool when one is ready, else inline.
+fn encapsulate_pinned(
+    profile: &ClientProfile,
+    key: &[u8],
+    request: &BhttpRequest,
+    pinned: ohttp_pq::SuiteCode,
+    network: Option<Network>,
+) -> Result<(Vec<u8>, jlong, ohttp_pq::SuiteCode), Failure> {
+    let config = SuiteKeyConfig::from_bytes(key).ok_or_else(|| {
+        Failure::argument("a gateway key is the 33 bytes of a classic key or a hybrid key")
+    })?;
+    let mut pin = pinned.pin()?;
+    let floor = ohttp_pq::floor_for(&config, network);
+    let suite = ohttp_pq::SuiteCode::of(config.suite());
+    let max = profile.limits.max_sealed_request_bytes;
+    let (sealed, opener) = match &config {
+        SuiteKeyConfig::X25519(_) => {
+            ohttp_pq::admit_classic(floor, &mut pin)?;
+            let key = KeyConfig::from_bytes(key)
+                .ok_or_else(|| Failure::argument("a gateway key is 33 bytes long"))?;
+            let bhttp = zodl_ohttp_client::encode_bhttp_request(request, &profile.encode)?;
+            // The gateway and the relay answer 413 above the cap: refuse here, before the HPKE
+            // work on the plaintext (the sealed body is longer still) and exactly on the sealed
+            // body.
+            check_size(bhttp.len(), max)?;
+            encapsulate_chunked_request(&key, &bhttp)?
+        }
+        _ => {
+            let bhttp = encode_bhttp_request_for_suite(request, &profile.encode, config.suite())?;
+            check_size(bhttp.len(), max)?;
+            ohttp_pq::seal(&config, floor, &mut pin, &bhttp)?
+        }
+    };
+    check_size(sealed.len(), max)?;
+    Ok((sealed, opener_handle(opener), suite))
 }
 
 /// What `complete` found.
@@ -494,7 +786,14 @@ fn profile_info(profile: &ClientProfile) -> Result<ProfileInfo, Failure> {
         post_headers: fields(profile.headers.relay_post(None))?,
         key_fetch_headers: fields(profile.headers.key_fetch_signed(None))?,
         max_sealed_response: limit(profile.limits.max_sealed_response_bytes),
-        max_key_config: limit(profile.limits.max_key_config_bytes),
+        // The version 2 envelope may be up to `MAX_ENVELOPE_V2_BYTES`; a version 1 envelope is
+        // still held to the profile's limit when it is verified.
+        max_key_config: limit(
+            profile
+                .limits
+                .max_key_config_bytes
+                .map(|n| n.max(zodl_ohttp_client::MAX_ENVELOPE_V2_BYTES)),
+        ),
         cache_refresh_margin_secs: jlong::try_from(profile.cache.refresh_margin_secs)
             .unwrap_or(jlong::MAX),
         drop_before_refetch: profile.cache.drop_before_refetch,
@@ -510,8 +809,10 @@ fn jboolean_of(value: bool) -> JValue<'static, 'static> {
     JValue::Bool(if value { JNI_TRUE } else { JNI_FALSE })
 }
 
-/// Checks the signed key configuration envelope fetched from the relay and returns the gateway
-/// key: `JniOhttpKey(key: ByteArray /* 33 */, notAfter: Long, network: String)`.
+/// Checks the key configuration envelope fetched from the relay (or DNS) and returns the gateway
+/// key: `JniOhttpKey(key: ByteArray /* 33 classic, HYBRID_KEY_BYTES hybrid */, notAfter: Long,
+/// network: String, suite: Int /* the KEM id */)`. A network that requires the version 2
+/// envelope accepts only that one.
 #[unsafe(no_mangle)]
 pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustOhttpTool_verifyKeyConfig<'local>(
     mut env: JNIEnv<'local>,
@@ -528,7 +829,7 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustOhttpTool_verifyK
         let now_secs = u64::try_from(now_secs)
             .map_err(|_| raise(env, Failure::argument("a negative time")))?;
         let networks = installed_networks();
-        let verified = verify_key_config_with(&profile, &networks, &host, &json, now_secs, None)
+        let verified = verify_key_config(&profile, &networks, &host, &json, now_secs)
             .map_err(|f| raise(env, f))?;
 
         let key = env.byte_array_from_slice(&verified.key)?;
@@ -536,11 +837,16 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustOhttpTool_verifyK
         Ok(env
             .new_object(
                 JNI_OHTTP_KEY,
-                "([BJLjava/lang/String;)V",
+                "([BJLjava/lang/String;IZ)V",
                 &[
                     (&key).into(),
                     JValue::Long(jlong::try_from(verified.not_after).unwrap_or(jlong::MAX)),
                     (&network).into(),
+                    JValue::Int(jint::from(verified.suite.kem_id())),
+                    // A plain flag across the JNI boundary.
+                    JValue::Bool(u8::from(
+                        verified.weights_supplied == ohttp_pq::WeightsObject::Supplied,
+                    )),
                 ],
             )?
             .into_raw())
@@ -548,8 +854,10 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustOhttpTool_verifyK
     unwrap_exc_or(&mut env, res, ptr::null_mut())
 }
 
-/// Seals a request to the gateway key: `JniOhttpSealed(body: ByteArray, opener: Long)`. Every
-/// attempt calls this again; `opener` is spent by `complete` or freed by `openerFree`.
+/// Seals a request to the gateway key: `JniOhttpSealed(body: ByteArray, opener: Long, suite:
+/// Int)`. Every attempt calls this again, with `pinnedSuite` the `suite` the request's first
+/// attempt returned (0 for the first): a later attempt is never sealed under another suite.
+/// `opener` is spent by `complete` or freed by `openerFree`.
 #[allow(clippy::too_many_arguments)]
 #[unsafe(no_mangle)]
 pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustOhttpTool_encapsulate<'local>(
@@ -563,9 +871,22 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustOhttpTool_encapsu
     path: JByteArray<'local>,
     headers: JByteArray<'local>,
     body: JByteArray<'local>,
+    pinned_suite: jint,
+    gateway_host: JString<'local>,
 ) -> jobject {
     let res = catch_unwind(&mut env, |env| {
         let profile = profile_by_id(profile).map_err(|f| raise(env, f))?;
+        let pinned = u16::try_from(pinned_suite)
+            .map(ohttp_pq::SuiteCode::from_kem_id)
+            .map_err(|_| raise(env, Failure::argument("not a suite")))?;
+        // The network of the gateway the request goes to, when the caller names it (null: not
+        // named): a host that is no configured gateway names none.
+        let network = if gateway_host.is_null() {
+            None
+        } else {
+            let host = java_string_to_rust(env, &gateway_host)?;
+            installed_networks().network_of_host(&host.to_ascii_lowercase())
+        };
         let key = java_bytes_to_rust(env, &key)?;
         let request = request_from_parts(
             java_bytes_to_rust(env, &method)?,
@@ -576,7 +897,8 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustOhttpTool_encapsu
             java_bytes_to_rust(env, &body)?,
         )
         .map_err(|f| raise(env, f))?;
-        let (sealed, handle) = encapsulate(&profile, &key, &request).map_err(|f| raise(env, f))?;
+        let (sealed, handle, suite) = encapsulate_pinned(&profile, &key, &request, pinned, network)
+            .map_err(|f| raise(env, f))?;
 
         // From here on the handle is owned by this function: free it if the result cannot be
         // built, or it would leak.
@@ -586,8 +908,12 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustOhttpTool_encapsu
             .and_then(|sealed| {
                 env.new_object(
                     JNI_OHTTP_SEALED,
-                    "([BJ)V",
-                    &[(&sealed).into(), JValue::Long(handle)],
+                    "([BJI)V",
+                    &[
+                        (&sealed).into(),
+                        JValue::Long(handle),
+                        JValue::Int(jint::from(suite.kem_id())),
+                    ],
                 )
                 .map_err(anyhow::Error::from)
             });
@@ -953,6 +1279,40 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustOhttpTool_nativeC
     unwrap_exc_or(&mut env, res, ptr::null_mut())
 }
 
+/// Whether a request or a key fetch may go through `relay_url` to the gateway `gateway_host` now:
+/// one of the relays of its network and not excluded by a version 2 relay weights object
+/// (`OhttpConfig::relay_permitted`). False for a host that is no configured gateway.
+fn relay_permitted(networks: &OhttpNetworks, gateway_host: &str, relay_url: &str) -> bool {
+    networks
+        .network_of_host(gateway_host)
+        .and_then(|network| networks.get(network))
+        .is_some_and(|config| config.relay_permitted(relay_url))
+}
+
+/// [`relay_permitted`] for the JVM: checked immediately before a post or a key fetch goes out.
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustOhttpTool_nativeRelayPermitted<
+    'local,
+>(
+    mut env: JNIEnv<'local>,
+    _: JClass<'local>,
+    gateway_host: JString<'local>,
+    relay_url: JString<'local>,
+) -> jboolean {
+    let res = catch_unwind(&mut env, |env| {
+        let gateway_host = java_string_to_rust(env, &gateway_host)?;
+        let relay_url = java_string_to_rust(env, &relay_url)?;
+        Ok(
+            if relay_permitted(&installed_networks(), &gateway_host, &relay_url) {
+                JNI_TRUE
+            } else {
+                JNI_FALSE
+            },
+        )
+    });
+    unwrap_exc_or(&mut env, res, JNI_FALSE)
+}
+
 /// Reports that the request posted through `relay_url` `sent_nanos_ago` nanoseconds ago, with the
 /// raw `RelayProbe` bits `probe` of its choice, failed at the relay
 /// (`RelaySelector::note_failure_of_probe`): no connection, a broken exchange, a
@@ -1300,6 +1660,345 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustOhttpTool_nativeD
     unwrap_exc_or(&mut env, res, ptr::null_mut())
 }
 
+/// The failure of a version 2 DNS call for a gateway whose network does not use the version 2
+/// envelope.
+fn not_v2() -> Failure {
+    Failure {
+        kind: KIND_KEY_CONFIG,
+        message: "OHTTP: the gateway's network does not use the version 2 envelope".to_string(),
+    }
+}
+
+/// The keys DNS name of `host`'s network when that network requires the version 2 envelope.
+fn dns_v2_keys_name(networks: &OhttpNetworks, host: &str) -> Option<String> {
+    let network = known_network_of(networks, host).ok()?;
+    ohttp_pq::envelope_v2(network)?;
+    networks
+        .get(network)
+        .map(|config| config.keys_dns_name().to_owned())
+}
+
+/// The DoH query URL at `resolver` of the version 2 manifest of `gatewayHost`'s network, or null
+/// when that network uses the version 1 envelope (then its DNS source is the version 1 record).
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustOhttpTool_nativeDohV2ManifestUrl<
+    'local,
+>(
+    mut env: JNIEnv<'local>,
+    _: JClass<'local>,
+    resolver: JString<'local>,
+    gateway_host: JString<'local>,
+) -> jstring {
+    let res = catch_unwind(&mut env, |env| {
+        let resolver = java_string_to_rust(env, &resolver)?;
+        let host = java_string_to_rust(env, &gateway_host)?;
+        match dns_v2_keys_name(&installed_networks(), &host) {
+            Some(name) => Ok(env
+                .new_string(ohttp_pq::dns_v2_manifest_url(&name, &resolver))?
+                .into_raw()),
+            None => Ok(ptr::null_mut()),
+        }
+    });
+    unwrap_exc_or(&mut env, res, ptr::null_mut())
+}
+
+/// The DoH query URLs at `resolver` of the parts the version 2 manifest in the DoH answer
+/// `manifestBody` names, in index order. Throws a key-configuration `JniOhttpException` for a
+/// manifest that does not check out.
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustOhttpTool_nativeDohV2PartUrls<
+    'local,
+>(
+    mut env: JNIEnv<'local>,
+    _: JClass<'local>,
+    resolver: JString<'local>,
+    gateway_host: JString<'local>,
+    manifest_body: JByteArray<'local>,
+) -> jobjectArray {
+    let res = catch_unwind(&mut env, |env| {
+        let resolver = java_string_to_rust(env, &resolver)?;
+        let host = java_string_to_rust(env, &gateway_host)?;
+        let manifest = java_bytes_to_rust(env, &manifest_body)?;
+        let name =
+            dns_v2_keys_name(&installed_networks(), &host).ok_or_else(|| raise(env, not_v2()))?;
+        let urls = ohttp_pq::dns_v2_part_urls(&name, &resolver, &manifest)
+            .map_err(|e| raise(env, Failure::from(e)))?;
+        Ok(new_string_array(env, &urls)?)
+    });
+    unwrap_exc_or(&mut env, res, ptr::null_mut())
+}
+
+/// The version 2 envelope assembled from the DoH answers to the manifest (`manifestBody`) and to
+/// its parts (`partBodies`, in index order); verify it with `verifyKeyConfig` like one fetched
+/// through the relay (the same verifier, budget and anti-rollback state). Throws a
+/// key-configuration `JniOhttpException` when the parts do not assemble.
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustOhttpTool_nativeDohV2Assemble<
+    'local,
+>(
+    mut env: JNIEnv<'local>,
+    _: JClass<'local>,
+    gateway_host: JString<'local>,
+    manifest_body: JByteArray<'local>,
+    part_bodies: jni::objects::JObjectArray<'local>,
+) -> jobject {
+    let res = catch_unwind(&mut env, |env| {
+        let host = java_string_to_rust(env, &gateway_host)?;
+        let manifest = java_bytes_to_rust(env, &manifest_body)?;
+        let count = env.get_array_length(&part_bodies)?;
+        let mut parts = Vec::with_capacity(usize::try_from(count)?);
+        for i in 0..count {
+            let part = JByteArray::from(env.get_object_array_element(&part_bodies, i)?);
+            parts.push(java_bytes_to_rust(env, &part)?);
+            env.delete_local_ref(part)?;
+        }
+        let name =
+            dns_v2_keys_name(&installed_networks(), &host).ok_or_else(|| raise(env, not_v2()))?;
+        let refs: Vec<&[u8]> = parts.iter().map(Vec::as_slice).collect();
+        let envelope = ohttp_pq::dns_v2_assemble(&name, &manifest, &refs)
+            .map_err(|e| raise(env, Failure::from(e)))?;
+        Ok(env.byte_array_from_slice(&envelope)?.into_raw())
+    });
+    unwrap_exc_or(&mut env, res, ptr::null_mut())
+}
+
+/// The URL of the key configuration of the gateway `gateway_host` behind the relay `relay_url`:
+/// [`signed_config_url`], with the version 2 segment added (`/ohttp-configs/signed/v2`) when
+/// the gateway's network requires the version 2 envelope.
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustOhttpTool_nativeKeyConfigUrl<
+    'local,
+>(
+    mut env: JNIEnv<'local>,
+    _: JClass<'local>,
+    profile: jint,
+    gateway_host: JString<'local>,
+    relay_url: JString<'local>,
+) -> jstring {
+    let res = catch_unwind(&mut env, |env| {
+        let profile = profile_by_id(profile).map_err(|f| raise(env, f))?;
+        let gateway_host = java_string_to_rust(env, &gateway_host)?;
+        let relay_url = java_string_to_rust(env, &relay_url)?;
+        let networks = installed_networks();
+        let mut url = signed_config_url(&relay_url, profile.signed_config_url)
+            .map_err(|e| raise(env, e.into()))?;
+        // A host that is no configured gateway keeps the version 1 URL: its envelope is refused
+        // when it is verified, as before.
+        let v2 = network_of(&profile, &networks, &gateway_host)
+            .ok()
+            .and_then(ohttp_pq::envelope_v2)
+            .is_some();
+        if v2 {
+            url = envelope_v2_url(&url).map_err(|e| raise(env, e.into()))?;
+        }
+        Ok(env.new_string(url)?.into_raw())
+    });
+    unwrap_exc_or(&mut env, res, ptr::null_mut())
+}
+
+/// The `Accept` value of the key configuration fetch of the gateway `gateway_host` when it
+/// differs from the profile's (`ENVELOPE_V2_MEDIA_TYPE` for a network that requires the version
+/// 2 envelope), else null.
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustOhttpTool_nativeKeyFetchAccept<
+    'local,
+>(
+    mut env: JNIEnv<'local>,
+    _: JClass<'local>,
+    gateway_host: JString<'local>,
+) -> jstring {
+    let res = catch_unwind(&mut env, |env| {
+        let gateway_host = java_string_to_rust(env, &gateway_host)?;
+        let networks = installed_networks();
+        let v2 = known_network_of(&networks, &gateway_host)
+            .ok()
+            .and_then(ohttp_pq::envelope_v2)
+            .is_some();
+        if v2 {
+            Ok(env
+                .new_string(zodl_ohttp_client::ENVELOPE_V2_MEDIA_TYPE)?
+                .into_raw())
+        } else {
+            Ok(ptr::null_mut())
+        }
+    });
+    unwrap_exc_or(&mut env, res, ptr::null_mut())
+}
+
+/// The `minSigningGeneration` the JVM passes (a `long`): refused when negative, never read as 0.
+fn min_signing_generation(value: jlong) -> Result<u64, Error> {
+    u64::try_from(value).map_err(|_| Error::Setup {
+        what: "min_signing_generation",
+        rule: "must not be negative",
+    })
+}
+
+/// The strings of a Java `String[]`, or `None` for null.
+fn string_array(
+    env: &mut JNIEnv,
+    array: &jni::objects::JObjectArray,
+) -> Result<Option<Vec<String>>, StringArrayError> {
+    if array.is_null() {
+        return Ok(None);
+    }
+    let count = env.get_array_length(array)?;
+    let mut values =
+        Vec::with_capacity(usize::try_from(count).map_err(|_| StringArrayError::Length)?);
+    for i in 0..count {
+        let value = JString::from(env.get_object_array_element(array, i)?);
+        values.push(String::from(env.get_string(&value)?));
+        env.delete_local_ref(value)?;
+    }
+    Ok(Some(values))
+}
+
+/// Installs the networks' post-quantum settings: for each network null (the defaults: version 1,
+/// no floor) or its six values `[signingPublicKeyV2Ed25519, signingPublicKeyPq,
+/// signingPublicKeyV2Ed25519Next, signingPublicKeyPqNext, pqFloor, relayWeightsPublicKeyPq]`
+/// (empty: not set) with its `minSigningGeneration`. A network with version 2 keys requires the
+/// version 2 envelope, its anti-rollback state in the app-private directory `stateDir`; with
+/// `stateDir` null (the default) version 2 is off. Throws `IllegalArgumentException` naming the
+/// field and the rule broken (never a value); nothing changes then.
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustOhttpTool_nativeConfigureEnvelopeV2<
+    'local,
+>(
+    mut env: JNIEnv<'local>,
+    _: JClass<'local>,
+    state_dir: JString<'local>,
+    mainnet: jni::objects::JObjectArray<'local>,
+    mainnet_min_signing_generation: jlong,
+    testnet: jni::objects::JObjectArray<'local>,
+    testnet_min_signing_generation: jlong,
+) {
+    let res = catch_unwind(&mut env, |env| {
+        let state_dir = java_nullable_string_to_rust(env, &state_dir)?;
+        let values = |strings: Option<Vec<String>>,
+                      min: jlong|
+         -> Result<Option<ohttp_pq::EnvelopeV2Values>, Error> {
+            let Some(v) = strings else { return Ok(None) };
+            let [ed, pq, ed_next, pq_next, floor, relay_pq] = v.as_slice() else {
+                return Err(Error::Setup {
+                    what: "post-quantum settings",
+                    rule: "must be six values",
+                });
+            };
+            ohttp_pq::EnvelopeV2Values::from_config(
+                ed,
+                pq,
+                ed_next,
+                pq_next,
+                min_signing_generation(min)?,
+                floor,
+                relay_pq,
+            )
+            .map(Some)
+        };
+        let mainnet = string_array(env, &mainnet)?;
+        let testnet = string_array(env, &testnet)?;
+        let configured = values(mainnet, mainnet_min_signing_generation).and_then(|mainnet| {
+            let testnet = values(testnet, testnet_min_signing_generation)?;
+            ohttp_pq::configure_envelope_v2(
+                &crate::ohttp_state_files::SystemStateFiles,
+                state_dir.as_deref().map(std::path::Path::new),
+                mainnet.as_ref(),
+                testnet.as_ref(),
+            )
+        });
+        if let Err(e) = configured {
+            // A pending exception wins over the generic one `unwrap_exc_or` would throw.
+            let _ = env.throw_new("java/lang/IllegalArgumentException", e.to_string());
+            return Err(e.into());
+        }
+        Ok(())
+    });
+    unwrap_exc_or(&mut env, res, ())
+}
+
+/// The sender-context pool's counters: `[hits, misses, prepared, expired, discarded,
+/// prepareFailures, ready]`. Counts only, nothing about a request.
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustOhttpTool_nativePoolStats<'local>(
+    mut env: JNIEnv<'local>,
+    _: JClass<'local>,
+) -> jni::sys::jlongArray {
+    let res = catch_unwind(&mut env, |env| {
+        let s = ohttp_pq::POOL.stats();
+        let values: Vec<jlong> = [
+            s.hits,
+            s.misses,
+            s.prepared,
+            s.expired,
+            s.discarded,
+            s.prepare_failures,
+            s.ready,
+        ]
+        .iter()
+        .map(|&n| jlong::try_from(n).unwrap_or(jlong::MAX))
+        .collect();
+        let array = env.new_long_array(jint::try_from(values.len())?)?;
+        env.set_long_array_region(&array, 0, &values)?;
+        Ok(array.into_raw())
+    });
+    unwrap_exc_or(&mut env, res, ptr::null_mut())
+}
+
+/// Lets the sender-context pool fill, and fills it for the networks' hybrid keys on background
+/// threads of low priority (the app comes to the foreground, a sync starts); from then on it
+/// refills only when a request asks it for one. Returns at once; nothing is prepared for classic keys.
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustOhttpTool_nativePoolWarm<'local>(
+    mut env: JNIEnv<'local>,
+    _: JClass<'local>,
+) {
+    let res = catch_unwind(&mut env, |_| {
+        ohttp_pq::POOL.warm();
+        Ok(())
+    });
+    unwrap_exc_or(&mut env, res, ())
+}
+
+/// Drops every prepared sender context (the keys stay) and stops refilling until the next warm:
+/// when the app goes to the background.
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustOhttpTool_nativePoolClear<'local>(
+    mut env: JNIEnv<'local>,
+    _: JClass<'local>,
+) {
+    let res = catch_unwind(&mut env, |_| {
+        ohttp_pq::POOL.clear();
+        Ok(())
+    });
+    unwrap_exc_or(&mut env, res, ())
+}
+
+/// The sealing benchmark (`ohttp_pq::seal_benchmark`), in nanoseconds: `[classic inline p50,
+/// p95, hybrid inline p50, p95, hybrid pooled p50, p95, hybrid prepare p50, p95]`. Blocks for
+/// `iterations` sealings of each kind; for a benchmark build or a test, never the request path.
+/// Only in debug builds and those with test fixtures.
+#[cfg(any(debug_assertions, feature = "android-test-fixtures"))]
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustOhttpTool_nativeSealBenchmark<
+    'local,
+>(
+    mut env: JNIEnv<'local>,
+    _: JClass<'local>,
+    iterations: jint,
+) -> jni::sys::jlongArray {
+    let res = catch_unwind(&mut env, |env| {
+        let iterations = usize::try_from(iterations).unwrap_or(1);
+        let result = ohttp_pq::seal_benchmark(iterations).map_err(|e| raise(env, e.into()))?;
+        let values: Vec<jlong> = result
+            .iter()
+            .map(|&n| jlong::try_from(n).unwrap_or(jlong::MAX))
+            .collect();
+        let array = env.new_long_array(jint::try_from(values.len())?)?;
+        env.set_long_array_region(&array, 0, &values)?;
+        Ok(array.into_raw())
+    });
+    unwrap_exc_or(&mut env, res, ptr::null_mut())
+}
+
 #[cfg(test)]
 mod tests {
     use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -1575,7 +2274,7 @@ mod tests {
             ]
         );
         assert_eq!(info.max_sealed_response, 268_435_456 + 1024 * 1024);
-        assert_eq!(info.max_key_config, 65_536);
+        assert_eq!(info.max_key_config, 98_304);
         assert_eq!(info.cache_refresh_margin_secs, 0);
         assert!(info.drop_before_refetch);
         assert!(!info.trace_on_key_fetch);
@@ -1642,6 +2341,8 @@ mod tests {
 
     #[test]
     fn a_request_is_sealed_afresh_for_every_attempt() {
+        // The floor of a sealing is process state that other tests change.
+        let _installed = crate::ohttp_config::lock_installed();
         let key = verified_key().key;
         let (first, first_handle) = encapsulate(&android(), &key, &request()).unwrap();
         let (second, second_handle) = encapsulate(&android(), &key, &request()).unwrap();
@@ -1654,6 +2355,8 @@ mod tests {
 
     #[test]
     fn a_wrong_sized_key_is_an_argument_error() {
+        // The floor of a sealing is process state that other tests change.
+        let _installed = crate::ohttp_config::lock_installed();
         let failure = encapsulate(&android(), &[1; 32], &request()).err().unwrap();
         assert_eq!(failure.kind, KIND_ARGUMENT);
     }
@@ -1662,6 +2365,8 @@ mod tests {
     /// refused here instead, which `RustOhttpToolTest` relies on.
     #[test]
     fn a_request_over_the_cap_is_too_large_before_it_is_sealed() {
+        // The floor of a sealing is process state that other tests change.
+        let _installed = crate::ohttp_config::lock_installed();
         let key = verified_key().key;
         let too_large = request().body(vec![0; 10 * 1024 * 1024]);
         let failure = encapsulate(&android(), &key, &too_large).err().unwrap();
@@ -1694,6 +2399,8 @@ mod tests {
 
     #[test]
     fn a_sealed_request_opens_at_the_gateway_and_its_answer_completes() {
+        // The floor of a sealing is process state that other tests change.
+        let _installed = crate::ohttp_config::lock_installed();
         let key = verified_key().key;
         let (sealed, handle) = encapsulate(&android(), &key, &request()).unwrap();
         assert_eq!(&sealed[..7], [1, 0, 0x20, 0, 1, 0, 1]);
@@ -1754,6 +2461,8 @@ mod tests {
     /// several chunks with a padded final one. A 404 with a text body is an answer too.
     #[test]
     fn a_plain_http_answer_of_the_gateway_completes_as_the_kotlin_transport_calls_it() {
+        // The floor of a sealing is process state that other tests change.
+        let _installed = crate::ohttp_config::lock_installed();
         /// A backend answer and the gateway's chunk size: status, headers, body, chunk size.
         type Answer<'a> = (u16, &'a [(&'a str, &'a str)], &'a [u8], usize);
         let key = verified_key().key;
@@ -1857,6 +2566,8 @@ mod tests {
 
     #[test]
     fn a_tampered_answer_does_not_open_and_still_spends_the_opener() {
+        // The floor of a sealing is process state that other tests change.
+        let _installed = crate::ohttp_config::lock_installed();
         let key = verified_key().key;
         let (sealed, handle) = encapsulate(&android(), &key, &request()).unwrap();
         let (_, response_ctx) = gateway_opens(&sealed);
@@ -1880,6 +2591,8 @@ mod tests {
 
     #[test]
     fn a_spent_or_null_handle_is_an_argument_error_and_freeing_it_is_a_no_op() {
+        // The floor of a sealing is process state that other tests change.
+        let _installed = crate::ohttp_config::lock_installed();
         let failure = complete(&android(), None, 200, None, &[], 0).err().unwrap();
         assert_eq!(failure.kind, KIND_ARGUMENT);
         assert!(unsafe { take_opener(0) }.is_none());
@@ -2380,13 +3093,23 @@ mod tests {
         // No relay weights key: the envelope opens and its block is not read.
         {
             let _guard = crate::ohttp_config::lock_installed();
-            crate::ohttp_config::install(None, values("")).unwrap();
+            crate::ohttp_config::install(
+                &crate::ohttp_state_files::SystemStateFiles,
+                None,
+                values(""),
+            )
+            .unwrap();
             assert!(verify(&with_relay_weights(&envelope, &block)).is_ok());
             assert_eq!(weights_at_seq(), RelayWeightsStatus::AppDefaults);
         }
 
         let _guard = crate::ohttp_config::lock_installed();
-        crate::ohttp_config::install(None, values(&field("public_key_hex"))).unwrap();
+        crate::ohttp_config::install(
+            &crate::ohttp_state_files::SystemStateFiles,
+            None,
+            values(&field("public_key_hex")),
+        )
+        .unwrap();
 
         // A tampered block (other weights under the same signature): ignored, and the
         // envelope still opens.
@@ -2405,5 +3128,94 @@ mod tests {
         // The vector's block expired long before the wall clock now: the diagnostic, which reads
         // the clock, shows the app's own shares.
         assert_eq!(crate::ohttp_config::relay_weights_block_id(true), "");
+    }
+
+    #[test]
+    fn a_negative_minimum_signing_generation_is_refused() {
+        assert_eq!(min_signing_generation(0).unwrap(), 0);
+        assert_eq!(min_signing_generation(7).unwrap(), 7);
+        assert!(matches!(
+            min_signing_generation(-1),
+            Err(Error::Setup {
+                what: "min_signing_generation",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn a_version_2_network_refuses_a_version_1_envelope() {
+        let _guard = crate::ohttp_config::lock_installed();
+        let dir = crate::ohttp_pq::tests::temp_dir("v1-refused");
+        ohttp_pq::configure_envelope_v2(
+            &crate::ohttp_state_files::SystemStateFiles,
+            Some(&dir),
+            None,
+            Some(&crate::ohttp_pq::tests::values(1)),
+        )
+        .unwrap();
+        let networks = crate::ohttp_config::example::networks();
+        let v1 = envelope(&signer(), "testnet", NOW - 3600, NOW + 3600);
+        let refused = verify_key_config(&android(), &networks, TESTNET_HOST, &v1, NOW);
+        ohttp_pq::configure_envelope_v2(
+            &crate::ohttp_state_files::SystemStateFiles,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(refused.is_err());
+    }
+
+    #[test]
+    fn a_classic_key_held_to_pq1_is_never_sealed() {
+        let _guard = crate::ohttp_config::lock_installed();
+        let key = verified_key();
+        let config = SuiteKeyConfig::from_bytes(&key.key).unwrap();
+        ohttp_pq::register_key_at(
+            ohttp_pq::config_epoch(),
+            Network::Testnet,
+            &config,
+            PqFloor::Pq1,
+        );
+        let refused = encapsulate_pinned(
+            &android(),
+            &key.key,
+            &request(),
+            ohttp_pq::SuiteCode::UNPINNED,
+            None,
+        );
+        ohttp_pq::register_key_at(
+            ohttp_pq::config_epoch(),
+            Network::Testnet,
+            &config,
+            PqFloor::None,
+        );
+        assert!(refused.is_err());
+    }
+
+    #[test]
+    fn an_excluded_relay_is_not_permitted() {
+        use crate::ohttp_config::weights_v2_fixtures as w;
+        let tag = "permitted";
+        let config = w::config(tag, Some(0x81))
+            .with_relay_weights_pq_key(1, &w::ml_pub_hex(0x82))
+            .unwrap();
+        let networks = OhttpNetworks::new(None, Some(config.clone())).unwrap();
+        let [a, b, _] = w::relays(tag);
+        let gateway = w::gateway(tag);
+        assert!(relay_permitted(&networks, &gateway, &a));
+        assert!(!relay_permitted(&networks, "not-a-gateway.example", &a));
+        assert!(!relay_permitted(
+            &networks,
+            &gateway,
+            "https://elsewhere.example/relay"
+        ));
+        let object = w::object(&config, w::now() - 60, &[0, 100, 0], &[1, 0, 0], 0x81, 0x82);
+        config
+            .take_relay_weights_v2(Network::Testnet, &object)
+            .unwrap();
+        assert!(!relay_permitted(&networks, &gateway, &a));
+        assert!(relay_permitted(&networks, &gateway, &b));
     }
 }

@@ -16,8 +16,24 @@
 //! one later is accepted and changes nothing, a different one is refused. Until it is installed,
 //! and for a network passed as null, OHTTP is off: no host is that network's gateway, so its
 //! servers are plain servers.
+//!
+//! **Relay weights version 2.** A network with the version 2 envelope on and a well-formed
+//! `relay_weights_pubkey_pq` (`ohttp_pq::configure_envelope_v2` passes it here,
+//! [`set_relay_weights_v2`]) gets the key on its installed `OhttpConfig`
+//! (`with_relay_weights_pq_key`, which also needs the network's Ed25519 relay weights key): its
+//! relays' shares and exclusions then come from version 2 objects only, taken from the version 2
+//! envelopes it accepts (`ohttp_pq::accept_envelope_v2`), never from a version 1 block. Its state
+//! (the newest object and the rollback floor) is kept in
+//! `<state directory>/ohttp-relay-weights-v2-<network>.bin` (`FileRelayWeightsStorage`: one writer
+//! per process, mode 0600), loaded once per process. Nothing here fails a request: a key the crate
+//! refuses leaves the network on version 1 relay weights (logged by name); a state file that cannot
+//! be opened, read or written is logged and the state is kept in memory (the app's own shares
+//! until an object is taken, the floor in memory still refusing older objects). The installed
+//! networks, with the key, are what every reader (the Kotlin transport and the engine) gets, so
+//! there is one relay weights state per network and process.
 
-use std::sync::{Arc, LazyLock, PoisonError, RwLock};
+use std::path::PathBuf;
+use std::sync::{Arc, LazyLock, Mutex, PoisonError, RwLock};
 
 use anyhow::anyhow;
 use jni::{
@@ -27,6 +43,7 @@ use jni::{
 };
 use zodl_ohttp_client::{
     Network, OhttpConfig, OhttpConfigParams, OhttpNetworks, RelayWeightsStatus,
+    RelayWeightsV2Event, RelayWeightsV2Loaded, set_relay_weights_v2_observer,
 };
 
 use crate::ohttp_hosts::HostLists;
@@ -35,6 +52,9 @@ use crate::utils::{catch_unwind, exception::unwrap_exc_or, java_nullable_string_
 /// The installed configuration together with the gateway host lists that belong to it.
 #[derive(Clone)]
 struct Installed {
+    /// The configuration as the app installed it (what a later install is compared with).
+    base: Arc<OhttpNetworks>,
+    /// `base` with the version 2 relay weights keys of [`set_relay_weights_v2`]: what is read.
     networks: Arc<OhttpNetworks>,
     hosts: Arc<HostLists>,
 }
@@ -42,9 +62,18 @@ struct Installed {
 impl Installed {
     /// The pair for `networks`, whose host lists start from the compiled bootstrap list.
     fn new(networks: OhttpNetworks) -> Self {
-        let networks = Arc::new(networks);
+        let base = Arc::new(networks);
+        Self::with(Arc::clone(&base), base)
+    }
+
+    /// The configuration installed as `base`, read as `networks`.
+    fn with(base: Arc<OhttpNetworks>, networks: Arc<OhttpNetworks>) -> Self {
         let hosts = Arc::new(HostLists::bootstrapped(Arc::clone(&networks)));
-        Self { networks, hosts }
+        Self {
+            base,
+            networks,
+            hosts,
+        }
     }
 }
 
@@ -109,17 +138,232 @@ pub(crate) type NetworkValues = Option<[String; 5]>;
 /// every value is checked by `zodl-ohttp-client`'s rule for it, and the two networks share no value (ignoring ASCII case). Values are taken as
 /// given (the relay URL is kept in its canonical form, which `OhttpConfig::relay_url` returns);
 /// the Kotlin API trims them and lower-cases the host names before they get here.
-/// Installing a configuration equal to the installed one succeeds and changes nothing.
-pub(crate) fn install(mainnet: NetworkValues, testnet: NetworkValues) -> Result<(), InstallError> {
+/// Installing a configuration equal to the installed one succeeds and changes nothing. The
+/// relay weights state of the networks that read version 2 objects is opened through `files`.
+pub(crate) fn install(
+    files: &dyn crate::ohttp_state_files::StateFiles,
+    mainnet: NetworkValues,
+    testnet: NetworkValues,
+) -> Result<(), InstallError> {
     let networks = networks_from(mainnet, testnet).map_err(InstallError::Invalid)?;
     let mut installed = INSTALLED.write().unwrap_or_else(PoisonError::into_inner);
     match installed.as_ref() {
         None => {
-            *installed = Some(Installed::new(networks));
-            Ok(())
+            // Published with the version 2 relay weights keys and with their state loaded, so
+            // that no reader gets the configuration before the stored exclusions apply.
+            *installed = Some(effective_installed(files, Arc::new(networks)));
         }
-        Some(current) if *current.networks == networks => Ok(()),
-        Some(_) => Err(InstallError::AlreadyInstalled),
+        Some(current) if *current.base == networks => return Ok(()),
+        Some(_) => return Err(InstallError::AlreadyInstalled),
+    }
+    Ok(())
+}
+
+// --- Relay weights version 2 --------------------------------------------------------------------
+
+/// A network's version 2 relay weights settings: the key (`relay_weights_pubkey_pq`, its
+/// generation and hex) and the directory its state file is kept in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RelayWeightsV2 {
+    pub(crate) dir: PathBuf,
+    pub(crate) generation: u64,
+    pub(crate) hex: String,
+}
+
+/// The settings of [`set_relay_weights_v2`], per network (mainnet, testnet).
+static RELAY_WEIGHTS_V2: RwLock<[Option<RelayWeightsV2>; 2]> = RwLock::new([None, None]);
+
+/// The state files loaded in this process: network, file, key and relay list. A file is opened
+/// once (its writer lock is held for the life of the process).
+static LOADED: Mutex<Vec<LoadedState>> = Mutex::new(Vec::new());
+
+/// One loaded state: what it was loaded for.
+#[derive(PartialEq, Eq)]
+struct LoadedState {
+    network: Network,
+    /// The state file.
+    path: PathBuf,
+    /// The relay weights key, `<generation>:<hex>`.
+    key: String,
+    /// The URLs of the network's relays, in the order of the configuration.
+    relays: Vec<String>,
+}
+
+fn weights_slot(network: Network) -> usize {
+    match network {
+        Network::Mainnet => 0,
+        Network::Testnet => 1,
+    }
+}
+
+/// The file of `network`'s version 2 relay weights state in `dir`.
+pub(crate) fn relay_weights_state_path(dir: &std::path::Path, network: Network) -> PathBuf {
+    dir.join(format!("ohttp-relay-weights-v2-{}.bin", network.as_str()))
+}
+
+/// Sets the networks' version 2 relay weights settings (`None`: version 1 relay weights) and
+/// applies them to the installed configuration (now, or when it is installed). Their state
+/// files are opened through `files`.
+pub(crate) fn set_relay_weights_v2(
+    files: &dyn crate::ohttp_state_files::StateFiles,
+    mainnet: Option<RelayWeightsV2>,
+    testnet: Option<RelayWeightsV2>,
+) {
+    *RELAY_WEIGHTS_V2
+        .write()
+        .unwrap_or_else(PoisonError::into_inner) = [mainnet, testnet];
+    refresh_relay_weights_v2(files);
+}
+
+/// `base` with the version 2 relay weights key of each network that has settings. A key the
+/// crate refuses (no Ed25519 relay weights key on the network, say) leaves the network as it is,
+/// logged by name.
+fn with_relay_weights_v2(
+    base: &OhttpNetworks,
+    weights: &[Option<RelayWeightsV2>; 2],
+) -> OhttpNetworks {
+    let config = |network: Network| {
+        let config = base.get(network)?.clone();
+        let Some(w) = &weights[weights_slot(network)] else {
+            return Some(config);
+        };
+        match config
+            .clone()
+            .with_relay_weights_pq_key(w.generation, &w.hex)
+        {
+            Ok(with_key) => Some(with_key),
+            Err(error) => {
+                tracing::warn!(
+                    network = network.as_str(),
+                    field = "relay_weights_pubkey_pq",
+                    reason = %error,
+                    "OHTTP relay weights version 2 off"
+                );
+                Some(config)
+            }
+        }
+    };
+    OhttpNetworks::new(config(Network::Mainnet), config(Network::Testnet)).unwrap_or_else(|error| {
+        // For one: both networks carry the same post-quantum relay weights key.
+        tracing::warn!(
+            field = "relay_weights_pubkey_pq",
+            reason = %error,
+            "OHTTP relay weights version 2 off for both networks"
+        );
+        base.clone()
+    })
+}
+
+/// Logs a relay weights state event by name (never a value).
+fn log_relay_weights_v2_event(event: RelayWeightsV2Event) {
+    tracing::warn!(event = ?event, "OHTTP relay weights version 2 state");
+}
+
+/// `base` as it is installed: read with the version 2 relay weights keys of
+/// [`set_relay_weights_v2`], the state of each network that reads version 2 relay weights
+/// loaded (once per process) before this returns. The caller holds the lock of the installed
+/// configuration and publishes the result, so the state is in place before any reader has the
+/// configuration (the crate keeps it by the keys and the relay list, not by the instance).
+fn effective_installed(
+    files: &dyn crate::ohttp_state_files::StateFiles,
+    base: Arc<OhttpNetworks>,
+) -> Installed {
+    static OBSERVER: std::sync::Once = std::sync::Once::new();
+    OBSERVER.call_once(|| {
+        set_relay_weights_v2_observer(log_relay_weights_v2_event);
+    });
+    let weights = RELAY_WEIGHTS_V2
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    let networks = with_relay_weights_v2(&base, &weights);
+    for network in [Network::Mainnet, Network::Testnet] {
+        let (Some(w), Some(config)) = (
+            &weights[weights_slot(network)],
+            networks
+                .get(network)
+                .filter(|c| c.relay_weights_pq_key().is_some()),
+        ) else {
+            continue;
+        };
+        load_relay_weights_v2(files, network, config, w);
+    }
+    if networks == *base {
+        Installed::with(Arc::clone(&base), base)
+    } else {
+        Installed::with(base, Arc::new(networks))
+    }
+}
+
+/// Applies the settings of [`set_relay_weights_v2`] to the installed configuration (after they
+/// changed), its relay weights states loaded first. The installed configuration and its host
+/// lists stay as they are when the result is the same.
+fn refresh_relay_weights_v2(files: &dyn crate::ohttp_state_files::StateFiles) {
+    let mut installed = INSTALLED.write().unwrap_or_else(PoisonError::into_inner);
+    let Some(current) = installed.as_ref() else {
+        return;
+    };
+    let next = effective_installed(files, Arc::clone(&current.base));
+    if *next.networks != *current.networks {
+        *installed = Some(next);
+    }
+}
+
+/// Loads `network`'s state from its file in `w.dir` into the crate's relay weights state of
+/// `config`, unless this process loaded it already. A file that cannot be opened (another writer
+/// holds it, the directory is gone) is logged: the state is then kept in memory only. The file
+/// is opened through `files`.
+fn load_relay_weights_v2(
+    files: &dyn crate::ohttp_state_files::StateFiles,
+    network: Network,
+    config: &OhttpConfig,
+    w: &RelayWeightsV2,
+) {
+    let path = relay_weights_state_path(&w.dir, network);
+    let id = LoadedState {
+        network,
+        path: path.clone(),
+        key: format!("{}:{}", w.generation, w.hex),
+        relays: config.relays().iter().map(|r| r.url().to_owned()).collect(),
+    };
+    let mut loaded = LOADED.lock().unwrap_or_else(PoisonError::into_inner);
+    if loaded.contains(&id) {
+        return;
+    }
+    let storage = match files.open_relay_weights(&path) {
+        Ok(storage) => storage,
+        Err(error) => {
+            tracing::warn!(
+                network = network.as_str(),
+                reason = %error,
+                "OHTTP relay weights version 2 state file unavailable; the state is kept in memory"
+            );
+            return;
+        }
+    };
+    match config.load_relay_weights_v2(network, Arc::new(storage)) {
+        Ok(found) => {
+            let found = match found {
+                RelayWeightsV2Loaded::Empty => "nothing stored",
+                RelayWeightsV2Loaded::Held(_) => "a valid object",
+                RelayWeightsV2Loaded::Expired => "an expired object (the floor only)",
+                RelayWeightsV2Loaded::OtherRelease => "a record of another release (ignored)",
+                RelayWeightsV2Loaded::Unusable => "an unusable record (ignored)",
+                RelayWeightsV2Loaded::ReadFailed => "a read failure (nothing held)",
+                _ => "another outcome",
+            };
+            tracing::info!(
+                network = network.as_str(),
+                found,
+                "OHTTP relay weights version 2 state loaded"
+            );
+            loaded.push(id);
+        }
+        Err(refused) => tracing::warn!(
+            network = network.as_str(),
+            reason = %refused,
+            "OHTTP relay weights version 2 state not loaded"
+        ),
     }
 }
 
@@ -228,7 +472,12 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustOhttpTool_nativeC
                 &testnet_relay_weights_pubkey,
             ],
         )?;
-        install(mainnet, testnet).map_err(|error| {
+        install(
+            &crate::ohttp_state_files::SystemStateFiles,
+            mainnet,
+            testnet,
+        )
+        .map_err(|error| {
             let class = match error {
                 InstallError::Invalid(_) => "java/lang/IllegalArgumentException",
                 InstallError::AlreadyInstalled => "java/lang/IllegalStateException",
@@ -395,7 +644,12 @@ mod tests {
     #[test]
     fn a_valid_configuration_is_installed_and_read_back() {
         let _guard = lock_installed();
-        install(values(MAINNET), None).unwrap();
+        install(
+            &crate::ohttp_state_files::SystemStateFiles,
+            values(MAINNET),
+            None,
+        )
+        .unwrap();
         let networks = installed_networks();
         assert_eq!(
             networks.relay_for(MAINNET.gateway_host),
@@ -407,12 +661,26 @@ mod tests {
     #[test]
     fn the_configuration_is_set_once() {
         let _guard = lock_installed();
-        install(values(MAINNET), values(TESTNET)).unwrap();
+        install(
+            &crate::ohttp_state_files::SystemStateFiles,
+            values(MAINNET),
+            values(TESTNET),
+        )
+        .unwrap();
         // The same configuration again: accepted, nothing changes.
-        install(values(MAINNET), values(TESTNET)).unwrap();
+        install(
+            &crate::ohttp_state_files::SystemStateFiles,
+            values(MAINNET),
+            values(TESTNET),
+        )
+        .unwrap();
         // A different one: refused, the first stays.
         assert!(matches!(
-            install(values(MAINNET), None),
+            install(
+                &crate::ohttp_state_files::SystemStateFiles,
+                values(MAINNET),
+                None
+            ),
             Err(InstallError::AlreadyInstalled)
         ));
         assert_eq!(
@@ -424,9 +692,13 @@ mod tests {
     #[test]
     fn both_networks_off_is_a_configuration_too() {
         let _guard = lock_installed();
-        install(None, None).unwrap();
+        install(&crate::ohttp_state_files::SystemStateFiles, None, None).unwrap();
         assert!(matches!(
-            install(values(MAINNET), None),
+            install(
+                &crate::ohttp_state_files::SystemStateFiles,
+                values(MAINNET),
+                None
+            ),
             Err(InstallError::AlreadyInstalled)
         ));
         assert_eq!(installed_networks().relay_for(MAINNET.gateway_host), None);
@@ -442,7 +714,9 @@ mod tests {
             MAINNET.signing_pubkey.to_string(),
             String::new(),
         ]);
-        let Err(InstallError::Invalid(message)) = install(upper, None) else {
+        let Err(InstallError::Invalid(message)) =
+            install(&crate::ohttp_state_files::SystemStateFiles, upper, None)
+        else {
             panic!("an upper-case gateway host must be refused");
         };
         assert!(message.starts_with("mainnet: "), "{message}");
@@ -455,7 +729,7 @@ mod tests {
             String::new(),
         ]);
         assert!(matches!(
-            install(padded, None),
+            install(&crate::ohttp_state_files::SystemStateFiles, padded, None),
             Err(InstallError::Invalid(_))
         ));
         let missing = Some([
@@ -466,11 +740,16 @@ mod tests {
             String::new(),
         ]);
         assert!(matches!(
-            install(missing, None),
+            install(&crate::ohttp_state_files::SystemStateFiles, missing, None),
             Err(InstallError::Invalid(_))
         ));
         // Nothing was installed: a valid configuration still is.
-        install(values(MAINNET), None).unwrap();
+        install(
+            &crate::ohttp_state_files::SystemStateFiles,
+            values(MAINNET),
+            None,
+        )
+        .unwrap();
     }
 
     #[test]
@@ -484,7 +763,11 @@ mod tests {
             String::new(),
         ]);
         assert!(matches!(
-            install(values(MAINNET), shared),
+            install(
+                &crate::ohttp_state_files::SystemStateFiles,
+                values(MAINNET),
+                shared
+            ),
             Err(InstallError::Invalid(_))
         ));
         assert!(installed_networks().get(Network::Mainnet).is_none());
@@ -493,7 +776,12 @@ mod tests {
     #[test]
     fn no_relay_weights_key_is_off() {
         let _guard = lock_installed();
-        install(values(MAINNET), values(TESTNET)).unwrap();
+        install(
+            &crate::ohttp_state_files::SystemStateFiles,
+            values(MAINNET),
+            values(TESTNET),
+        )
+        .unwrap();
         let networks = installed_networks();
         let mainnet = networks.get(Network::Mainnet).unwrap();
         assert!(mainnet.relay_weights_key().is_none());
@@ -510,6 +798,7 @@ mod tests {
     fn a_valid_relay_weights_key_is_set() {
         let _guard = lock_installed();
         install(
+            &crate::ohttp_state_files::SystemStateFiles,
             values_with_weights_key(MAINNET, MAINNET_WEIGHTS_KEY),
             values_with_weights_key(TESTNET, TESTNET_WEIGHTS_KEY),
         )
@@ -536,9 +825,11 @@ mod tests {
     fn an_invalid_relay_weights_key_is_refused_by_name_without_the_value() {
         let _guard = lock_installed();
         let bad = "zz".repeat(32);
-        let Err(InstallError::Invalid(message)) =
-            install(None, values_with_weights_key(TESTNET, &bad))
-        else {
+        let Err(InstallError::Invalid(message)) = install(
+            &crate::ohttp_state_files::SystemStateFiles,
+            None,
+            values_with_weights_key(TESTNET, &bad),
+        ) else {
             panic!("a malformed relay weights key must be refused");
         };
         assert!(message.starts_with("testnet: "), "{message}");
@@ -552,6 +843,7 @@ mod tests {
         let _guard = lock_installed();
         // The network's own signing key.
         let Err(InstallError::Invalid(message)) = install(
+            &crate::ohttp_state_files::SystemStateFiles,
             values_with_weights_key(MAINNET, MAINNET.signing_pubkey),
             None,
         ) else {
@@ -563,6 +855,7 @@ mod tests {
         // The other network's signing key: refused for the network whose relay weights key it
         // is, naming that key's field.
         let Err(InstallError::Invalid(message)) = install(
+            &crate::ohttp_state_files::SystemStateFiles,
             values_with_weights_key(MAINNET, TESTNET.signing_pubkey),
             values(TESTNET),
         ) else {
@@ -572,5 +865,477 @@ mod tests {
         assert!(message.contains("relay_weights_pubkey"), "{message}");
         assert!(!message.contains(TESTNET.signing_pubkey), "{message}");
         assert!(installed_networks().get(Network::Mainnet).is_none());
+    }
+}
+
+/// Signed version 2 relay weights objects and configurations that read them, for the tests.
+#[cfg(test)]
+pub(crate) mod weights_v2_fixtures {
+    use ed25519_dalek::{Signer as _, SigningKey};
+    use ml_dsa::{ExpandedSigningKey, MlDsa87, Seed};
+    use sha2::{Digest as _, Sha256};
+    use zodl_ohttp_client::{
+        Network, OhttpConfig, OhttpConfigParams, RELAY_WEIGHTS_V2_ALG_ED25519,
+        RELAY_WEIGHTS_V2_ALG_ML_DSA_87, RELAY_WEIGHTS_V2_CONTEXT, RELAY_WEIGHTS_V2_MAGIC,
+        relay_set_v2,
+    };
+
+    /// The Ed25519 seed of the gateway's signing key in these configurations.
+    const SIGNING_SEED: u8 = 0x51;
+
+    pub(crate) fn now() -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+    }
+
+    fn ed_hex(seed: u8) -> String {
+        hex::encode(
+            SigningKey::from_bytes(&[seed; 32])
+                .verifying_key()
+                .to_bytes(),
+        )
+    }
+
+    fn ml_key(seed: u8) -> ExpandedSigningKey<MlDsa87> {
+        ExpandedSigningKey::<MlDsa87>::from_seed(&Seed::from([seed; 32]))
+    }
+
+    /// The raw ML-DSA-87 public key of the seed `[seed; 32]`, as hex.
+    pub(crate) fn ml_pub_hex(seed: u8) -> String {
+        hex::encode(ml_key(seed).verifying_key().encode())
+    }
+
+    /// The app configuration form of [`ml_pub_hex`], generation `generation`.
+    pub(crate) fn ml_pub_config(seed: u8, generation: u64) -> String {
+        format!("ml-dsa-87:{generation}:{}", ml_pub_hex(seed))
+    }
+
+    /// The gateway host of the configurations of `tag`.
+    pub(crate) fn gateway(tag: &str) -> String {
+        format!("ohttp-gateway-{tag}.example")
+    }
+
+    /// The three relays of the configurations of `tag` (each test its own list: the crate keeps
+    /// one state per key pair and relay list in the process).
+    pub(crate) fn relays(tag: &str) -> [String; 3] {
+        ["a", "b", "c"].map(|r| format!("https://relay-{r}-{tag}.example/relay"))
+    }
+
+    /// A testnet configuration of `tag` with the Ed25519 relay weights key of seed `ed` (none
+    /// for `None`), without the post-quantum key.
+    pub(crate) fn config(tag: &str, ed: Option<u8>) -> OhttpConfig {
+        let config = OhttpConfig::new(OhttpConfigParams {
+            gateway_host: &gateway(tag),
+            relay_url: &relays(tag).join(","),
+            keys_dns_name: &format!("testnet-{tag}.ohttp-keys.example"),
+            signing_pubkey: &ed_hex(SIGNING_SEED),
+        })
+        .unwrap();
+        match ed {
+            Some(ed) => config.with_relay_weights_key(&ed_hex(ed)).unwrap(),
+            None => config,
+        }
+    }
+
+    /// A version 2 object for `config` (testnet, key generation 1) with `weights` and `exclude`,
+    /// signed at `seq` with the seeds `ed` and `ml`, valid a week from `seq - 300`.
+    pub(crate) fn object(
+        config: &OhttpConfig,
+        seq: u64,
+        weights: &[u8],
+        exclude: &[u8],
+        ed: u8,
+        ml: u8,
+    ) -> Vec<u8> {
+        let urls: Vec<&str> = config.relays().iter().map(|r| r.url()).collect();
+        let network = Network::Testnet.as_str().as_bytes();
+        let mut t = RELAY_WEIGHTS_V2_MAGIC.to_vec();
+        t.push(2);
+        t.push(u8::try_from(network.len()).unwrap());
+        t.extend_from_slice(network);
+        for x in [1, seq, seq - 300, seq - 300 + 7 * 86_400] {
+            t.extend_from_slice(&u64::to_be_bytes(x));
+        }
+        t.extend_from_slice(&relay_set_v2(urls).unwrap());
+        t.push(u8::try_from(weights.len()).unwrap());
+        t.extend_from_slice(weights);
+        t.extend_from_slice(exclude);
+        let mut message = RELAY_WEIGHTS_V2_CONTEXT.to_vec();
+        message.push(0);
+        message.extend_from_slice(&t);
+        let ed_key = SigningKey::from_bytes(&[ed; 32]);
+        let ed_sig = ed_key.sign(&message).to_bytes();
+        let ml = ml_key(ml);
+        let ml_sig = ml
+            .sign_deterministic(&t, RELAY_WEIGHTS_V2_CONTEXT)
+            .unwrap()
+            .encode();
+        let mut out = t;
+        out.push(RELAY_WEIGHTS_V2_ALG_ED25519);
+        out.extend_from_slice(&Sha256::digest(ed_key.verifying_key().as_bytes()));
+        out.extend_from_slice(&ed_sig);
+        out.push(RELAY_WEIGHTS_V2_ALG_ML_DSA_87);
+        out.extend_from_slice(&Sha256::digest(ml.verifying_key().encode()));
+        out.extend_from_slice(&ml_sig);
+        out
+    }
+
+    /// A fresh directory for one test.
+    pub(crate) fn temp_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "ohttp-weights-v2-{}-{name}-{}",
+            std::process::id(),
+            now()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+}
+
+#[cfg(test)]
+mod relay_weights_v2_tests {
+    use std::collections::HashSet;
+    use std::sync::Arc;
+
+    use zodl_ohttp_client::{
+        FileRelayWeightsStorage, Network, OhttpNetworks, RelayWeightsV2Refused,
+    };
+
+    use super::weights_v2_fixtures::*;
+    use super::*;
+
+    const ED: u8 = 0x61;
+    const ML: u8 = 0x62;
+
+    /// When the relay weights object alone is looked for (`ohttp_relay_sources::weights_only_sources`):
+    /// by the newest object held. One in force, or coming into force within 15 minutes, is the
+    /// newest: nothing is asked until its last quarter. With none (or one further ahead than that,
+    /// which the client would not hold) every permitted relay above weight 0 may be asked.
+    #[test]
+    fn the_object_alone_is_due_by_the_newest_object_held() {
+        use crate::ohttp_relay_sources::weights_only_sources;
+        const WEEK: u64 = 7 * 86_400;
+        let config = config("due", Some(ED))
+            .with_relay_weights_pq_key(1, &ml_pub_hex(ML))
+            .unwrap();
+        let relays: Vec<String> = config.relays().iter().map(|r| r.url().to_owned()).collect();
+        // No object held: every relay.
+        let seq = now();
+        assert_eq!(weights_only_sources(&config, seq), relays);
+
+        // An object valid from `seq - 300` for a week; the first relay has all the weight.
+        config
+            .take_relay_weights_v2_for(
+                Network::Testnet,
+                &object(&config, seq, &[100, 0, 0], &[0, 0, 0], ED, ML),
+                seq,
+            )
+            .unwrap();
+        let (not_before, not_after) = (seq - 300, seq - 300 + WEEK);
+        // In force and young: not due.
+        assert!(weights_only_sources(&config, seq).is_empty());
+        assert!(weights_only_sources(&config, not_after - WEEK / 4 - 1).is_empty());
+        // Its last quarter: due, and only the relay above weight 0 is asked.
+        assert_eq!(
+            weights_only_sources(&config, not_after - WEEK / 4),
+            relays[..1]
+        );
+        assert_eq!(weights_only_sources(&config, not_after - 100), relays[..1]);
+        // Not in force yet (the clock allowance is 300 s) but within 15 minutes: it counts.
+        assert!(weights_only_sources(&config, not_before - 300 - 600).is_empty());
+        assert!(weights_only_sources(&config, not_before - 300 - 900).is_empty());
+        // Further ahead than that: as with no object, every relay (no shares are in force).
+        assert_eq!(
+            weights_only_sources(&config, not_before - 300 - 901),
+            relays
+        );
+        // Past its end: due again, every relay.
+        assert_eq!(weights_only_sources(&config, not_after + 301), relays);
+    }
+
+    fn settings(dir: &std::path::Path, ml: u8) -> RelayWeightsV2 {
+        RelayWeightsV2 {
+            dir: dir.to_path_buf(),
+            generation: 1,
+            hex: ml_pub_hex(ml),
+        }
+    }
+
+    /// `base`'s testnet configuration with the key of `w` applied, as the installed networks get it.
+    fn with_key(base: &OhttpConfig, w: &RelayWeightsV2) -> OhttpNetworks {
+        let base = OhttpNetworks::new(None, Some(base.clone())).unwrap();
+        with_relay_weights_v2(&base, &[None, Some(w.clone())])
+    }
+
+    /// The relays chosen in `n` choices for `tag`'s gateway.
+    fn chosen(networks: &OhttpNetworks, tag: &str, n: usize) -> HashSet<String> {
+        (0..n)
+            .map(|_| {
+                networks
+                    .choose_relay_for(&gateway(tag))
+                    .expect("a relay")
+                    .to_owned()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_version_2_object_sets_the_shares_and_excludes_a_relay() {
+        let tag = "shares";
+        let dir = temp_dir(tag);
+        let w = settings(&dir, ML);
+        let networks = with_key(&config(tag, Some(ED)), &w);
+        let config = networks.get(Network::Testnet).unwrap();
+        assert!(config.relay_weights_pq_key().is_some());
+        load_relay_weights_v2(
+            &crate::ohttp_state_files::SystemStateFiles,
+            Network::Testnet,
+            config,
+            &w,
+        );
+        let [a, b, c] = relays(tag);
+
+        // Every relay drawn by the app's own shares until an object is taken.
+        assert_eq!(config.excluded_relays(), vec![false, false, false]);
+        let seq = now() - 60;
+        let first = object(config, seq, &[100, 0, 0], &[0, 0, 0], ED, ML);
+        config
+            .take_relay_weights_v2(Network::Testnet, &first)
+            .unwrap();
+        assert_eq!(chosen(&networks, tag, 40), HashSet::from([a.clone()]));
+
+        // A newer object excludes the first relay: it is never chosen, nor permitted.
+        let second = object(config, seq + 10, &[0, 100, 0], &[1, 0, 0], ED, ML);
+        config
+            .take_relay_weights_v2(Network::Testnet, &second)
+            .unwrap();
+        assert_eq!(config.excluded_relays(), vec![true, false, false]);
+        assert_eq!(chosen(&networks, tag, 40), HashSet::from([b.clone()]));
+        assert!(!config.relay_permitted(&a));
+        assert!(config.relay_permitted(&b) && config.relay_permitted(&c));
+        // The older object is refused now (the floor), and the state was written.
+        assert_eq!(
+            config.take_relay_weights_v2(Network::Testnet, &first),
+            Err(RelayWeightsV2Refused::Rollback)
+        );
+        assert!(relay_weights_state_path(&dir, Network::Testnet).exists());
+        // An object signed by another ML-DSA key is refused and changes nothing.
+        let forged = object(config, seq + 20, &[100, 0, 0], &[0, 0, 0], ED, ML + 1);
+        assert!(
+            config
+                .take_relay_weights_v2(Network::Testnet, &forged)
+                .is_err()
+        );
+        assert_eq!(config.excluded_relays(), vec![true, false, false]);
+        // Loading again in this process opens nothing more (the file has one writer).
+        load_relay_weights_v2(
+            &crate::ohttp_state_files::SystemStateFiles,
+            Network::Testnet,
+            config,
+            &w,
+        );
+    }
+
+    #[test]
+    fn without_the_post_quantum_key_the_configuration_is_as_before() {
+        let tag = "nokey";
+        let base = OhttpNetworks::new(None, Some(config(tag, Some(ED)))).unwrap();
+        let same = with_relay_weights_v2(&base, &[None, None]);
+        assert_eq!(same, base);
+        let config = same.get(Network::Testnet).unwrap();
+        assert!(config.relay_weights_pq_key().is_none());
+        // A version 2 object is not read: version 1 relay weights as before.
+        let object = object(config, now() - 60, &[100, 0, 0], &[0, 0, 1], ED, ML);
+        assert_eq!(
+            config.take_relay_weights_v2(Network::Testnet, &object),
+            Err(RelayWeightsV2Refused::NoKey)
+        );
+        assert_eq!(config.excluded_relays(), vec![false, false, false]);
+    }
+
+    #[test]
+    fn a_key_the_crate_refuses_leaves_the_network_on_version_1() {
+        let tag = "refused";
+        // No Ed25519 relay weights key on the network: the post-quantum key cannot be set.
+        let base = OhttpNetworks::new(None, Some(config(tag, None))).unwrap();
+        let w = settings(&temp_dir(tag), ML);
+        let same = with_relay_weights_v2(&base, &[None, Some(w.clone())]);
+        assert_eq!(same, base);
+        // A key of the wrong length: the same.
+        let short = RelayWeightsV2 {
+            hex: "ab".repeat(10),
+            ..w
+        };
+        let base = OhttpNetworks::new(None, Some(config(tag, Some(ED)))).unwrap();
+        assert_eq!(with_relay_weights_v2(&base, &[None, Some(short)]), base);
+    }
+
+    #[test]
+    fn a_state_file_held_by_another_writer_is_no_lockout() {
+        let tag = "held";
+        let dir = temp_dir(tag);
+        let w = settings(&dir, ML);
+        // Another writer holds the file: the load is skipped (logged).
+        let _other =
+            FileRelayWeightsStorage::open(relay_weights_state_path(&dir, Network::Testnet))
+                .unwrap();
+        let networks = with_key(&config(tag, Some(ED)), &w);
+        let config = networks.get(Network::Testnet).unwrap();
+        load_relay_weights_v2(
+            &crate::ohttp_state_files::SystemStateFiles,
+            Network::Testnet,
+            config,
+            &w,
+        );
+        // Relays are still chosen, and an object applies from memory.
+        assert!(!chosen(&networks, tag, 10).is_empty());
+        let object = object(config, now() - 60, &[0, 100, 0], &[1, 0, 0], ED, ML);
+        config
+            .take_relay_weights_v2(Network::Testnet, &object)
+            .unwrap();
+        assert_eq!(config.excluded_relays(), vec![true, false, false]);
+        let [_, b, _] = relays(tag);
+        assert_eq!(chosen(&networks, tag, 20), HashSet::from([b]));
+    }
+
+    #[test]
+    fn a_missing_state_directory_is_no_lockout() {
+        let tag = "nodir";
+        let dir = temp_dir(tag).join("gone");
+        let w = settings(&dir, ML);
+        let networks = with_key(&config(tag, Some(ED)), &w);
+        let config = networks.get(Network::Testnet).unwrap();
+        load_relay_weights_v2(
+            &crate::ohttp_state_files::SystemStateFiles,
+            Network::Testnet,
+            config,
+            &w,
+        );
+        let object = object(config, now() - 60, &[0, 0, 100], &[0, 1, 0], ED, ML);
+        config
+            .take_relay_weights_v2(Network::Testnet, &object)
+            .unwrap();
+        assert_eq!(config.excluded_relays(), vec![false, true, false]);
+        let [_, _, c] = relays(tag);
+        assert_eq!(chosen(&networks, tag, 20), HashSet::from([c]));
+    }
+
+    /// The directory and the time of [`an_older_object_is_refused_after_a_restart`]'s children.
+    const RESTART_DIR: &str = "OHTTP_WEIGHTS_V2_RESTART_DIR";
+    const RESTART_SEQ: &str = "OHTTP_WEIGHTS_V2_RESTART_SEQ";
+    const RESTART_STEP: &str = "OHTTP_WEIGHTS_V2_RESTART_STEP";
+
+    /// Runs [`restart_child`] in a new process of this test binary: a restart of the app.
+    fn run_child(dir: &std::path::Path, seq: u64, step: &str) {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--ignored",
+                "--exact",
+                "ohttp_config::relay_weights_v2_tests::restart_child",
+                "--test-threads=1",
+            ])
+            .env(RESTART_DIR, dir)
+            .env(RESTART_SEQ, seq.to_string())
+            .env(RESTART_STEP, step)
+            .status()
+            .unwrap();
+        assert!(status.success(), "the {step} step failed");
+    }
+
+    #[test]
+    fn an_older_object_is_refused_after_a_restart() {
+        let dir = temp_dir("restart");
+        let seq = now() - 120;
+        // One process takes the newer object and keeps it; the next one, started afresh, loads
+        // the file and refuses the older object.
+        run_child(&dir, seq, "take");
+        assert!(relay_weights_state_path(&dir, Network::Testnet).exists());
+        run_child(&dir, seq, "check");
+    }
+
+    /// One process of [`an_older_object_is_refused_after_a_restart`] (does nothing when run
+    /// alone).
+    #[test]
+    #[ignore]
+    fn restart_child() {
+        let (Ok(dir), Ok(seq), Ok(step)) = (
+            std::env::var(RESTART_DIR),
+            std::env::var(RESTART_SEQ),
+            std::env::var(RESTART_STEP),
+        ) else {
+            return;
+        };
+        let seq: u64 = seq.parse().unwrap();
+        let dir = std::path::PathBuf::from(dir);
+        let tag = "restart";
+        let w = settings(&dir, ML);
+        let networks = with_key(&config(tag, Some(ED)), &w);
+        let config = networks.get(Network::Testnet).unwrap();
+        load_relay_weights_v2(
+            &crate::ohttp_state_files::SystemStateFiles,
+            Network::Testnet,
+            config,
+            &w,
+        );
+        let older = object(config, seq, &[100, 0, 0], &[0, 0, 0], ED, ML);
+        let newer = object(config, seq + 10, &[0, 100, 0], &[1, 0, 0], ED, ML);
+        match step.as_str() {
+            "take" => {
+                config
+                    .take_relay_weights_v2(Network::Testnet, &newer)
+                    .unwrap();
+            }
+            _ => {
+                // The stored object applies after the restart, and the older one is refused.
+                assert_eq!(config.excluded_relays(), vec![true, false, false]);
+                assert_eq!(
+                    config.take_relay_weights_v2(Network::Testnet, &older),
+                    Err(RelayWeightsV2Refused::Rollback)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_installed_networks_get_the_key_and_keep_the_base() {
+        let _guard = lock_installed();
+        let tag = "installed";
+        let dir = temp_dir(tag);
+        let base = config(tag, Some(ED));
+        let base_networks = OhttpNetworks::new(None, Some(base.clone())).unwrap();
+        *INSTALLED.write().unwrap_or_else(PoisonError::into_inner) =
+            Some(Installed::new(base_networks.clone()));
+        set_relay_weights_v2(
+            &crate::ohttp_state_files::SystemStateFiles,
+            None,
+            Some(settings(&dir, ML)),
+        );
+        let installed = installed_networks();
+        let config = installed.get(Network::Testnet).unwrap();
+        assert!(config.relay_weights_pq_key().is_some());
+        // The host lists belong to the networks read.
+        assert!(Arc::ptr_eq(
+            installed_third_party_hosts().networks(),
+            &installed
+        ));
+        // The base stays what the app installed (what a later install is compared with).
+        let current = INSTALLED
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+            .unwrap();
+        assert_eq!(*current.base, base_networks);
+        // Off again: the base is read.
+        set_relay_weights_v2(&crate::ohttp_state_files::SystemStateFiles, None, None);
+        assert!(
+            installed_networks()
+                .get(Network::Testnet)
+                .unwrap()
+                .relay_weights_pq_key()
+                .is_none()
+        );
     }
 }
