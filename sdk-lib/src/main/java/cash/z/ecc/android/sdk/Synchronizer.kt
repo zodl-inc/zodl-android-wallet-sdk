@@ -225,6 +225,16 @@ interface Synchronizer {
     val latestBirthdayHeight: BlockHeight?
 
     /**
+     * Whether proposals for payments may spend the account's PQ transparent funds, when the shielded funds do not
+     * cover them. While it is `false`, spendable values and proposals leave PQ transparent funds out.
+     *
+     * RUST-PQ(spend): turn this on (in `SdkSynchronizer`) once core can select PQ transparent inputs under a spend
+     * policy (shielded first, PQ only if needed) and `Proposal.usesPqTransparentInputs` reports them.
+     */
+    val supportsPqSpending: Boolean
+        get() = false
+
+    /**
      * Creates transactions without submitting them and submits created transactions
      * to caller-selected lightwalletd endpoints.
      *

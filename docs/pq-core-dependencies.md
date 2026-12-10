@@ -19,6 +19,8 @@ git grep -n "RUST-PQ("
 | `pool` | `TransactionPool.PQ_TRANSPARENT` | Core has no PQ pool type and does not track PQ outputs yet (`ReceiverFlags::PQ_P2SH` describes addresses only) | A way to tell a PQ output from a transparent one |
 | `nu8-height` | `ZcashNetwork.nu8ActivationHeight` | ZIP 280 fixes the NU8 height | Mainnet and testnet heights; entry points show once the tip reaches it |
 | `single-tx` | `PqMigrationMixedInputsUnsupportedException` | Whether shielded and transparent inputs can share one transaction (open with the core team) | If not, the app must offer two steps |
+| `spend-input` | `ProposalUnsafe.valueDrawnFromPqTransparent` (behind `Proposal.usesPqTransparentInputs`) | `ValuePool::PqTransparent` in `proposal.proto`, set on the PQ inputs of a payment proposal | `Proposal.amountDrawnFrom(PQ_TRANSPARENT)` is the sum of those inputs; the app then warns before a Send, Pay or Swap that uses them (MOB-2986) |
+| `spend` | `Synchronizer.supportsPqSpending` | Spend policy that selects PQ transparent inputs: shielded first, PQ only if shielded is not enough | `true`; Spendable on Send, Pay and Swap then includes `AccountBalance.pqTransparent.spendable` |
 | `synthetic-proposal`, `mock` | `ProposalUnsafe.synthetic`, `PqMockSynchronizer` | nothing: delete both once the markers above are real | |
 
 ## Open question: PQ keys of existing wallets

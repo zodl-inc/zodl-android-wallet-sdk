@@ -44,4 +44,10 @@ class ProposalPoolAmountsTest {
         assertEquals(Zatoshi(120_000_000), withChange.totalPaymentAmount())
         assertEquals(Zatoshi(5_000), withChange.totalFeeRequired())
     }
+
+    @Test
+    fun a_proposal_does_not_use_pq_transparent_inputs_until_core_marks_them() {
+        assertEquals(false, proposal.usesPqTransparentInputs())
+        assertEquals(Zatoshi(0), proposal.amountDrawnFrom(TransactionPool.PQ_TRANSPARENT))
+    }
 }

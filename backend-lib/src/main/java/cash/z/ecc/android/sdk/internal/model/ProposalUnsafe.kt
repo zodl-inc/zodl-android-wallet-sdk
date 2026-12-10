@@ -178,6 +178,17 @@ class ProposalUnsafe(
             .filter { it.hasReceivedOutput() && it.receivedOutput.valuePool == pool.proto }
             .sumOf { it.receivedOutput.value }
 
+    /**
+     * Returns the value this proposal draws from the wallet's PQ transparent funds, before the fee.
+     *
+     * RUST-PQ(spend-input): always 0 today, because `proposal.proto` has no PQ value pool. Core must add
+     * `ValuePool::PqTransparent` and mark the PQ inputs of a proposal with it; then this sums the `receivedOutput`
+     * values of those inputs, like [valueDrawnFrom] does for the other pools. This is the one place that decides
+     * whether a Send, Pay or Swap warns that it uses PQ transparent funds.
+     */
+    @Suppress("FunctionOnlyReturningConstant")
+    fun valueDrawnFromPqTransparent(): Long = 0L
+
     /** Returns the value that comes back to the wallet as change, ephemeral outputs excluded. */
     fun changeValue(): Long =
         inner.stepsList
