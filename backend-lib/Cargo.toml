@@ -271,10 +271,10 @@ ur-registry = { git = "https://github.com/KeystoneHQ/keystone-sdk-rust", package
 # Kotlin layer moves its bytes over BLE; nothing here touches a device.
 #
 # Published on crates.io from the public zodl-inc/pczt-ledger repository. The published 0.1.0-pre.0
-# is built against the NU7 pre-release crates and predates the Zcash app v3.11.2 firmware pin; the
+# is built against the NU7 pre-release crates and predates the Zcash app v3.12.0 firmware pin; the
 # `[patch.crates-io]` block at the end takes the same version from a pczt-ledger revision that has
-# both: the NU8 librustzcash generation of the rest of this graph, and the user-address and
-# destination-account output extensions.
+# both: the NU8 librustzcash generation of the rest of this graph, and the v3.12.0 pin with the
+# user-address and destination-account output extensions.
 #
 # Default features only (`std`, which adds nothing this crate uses beyond the error `source`s):
 # neither `transport-hid` nor `transport-speculos`, since Android has no USB path to the device and
@@ -392,8 +392,10 @@ zip321 = { git = "https://github.com/zcash/librustzcash", rev = "5cb957bc6fef32b
 # lockfile pins it whatever features are on, so every build of backend-lib needs a GitHub SSH key
 # with access to that repository. CI gets access through the App token rewrite in .github/actions/setup/action.yml.
 zodl-slipstream = { git = "ssh://git@github.com/zodl-inc/slipstream-internal.git", rev = "b4b85426801747efb10f7b92dad557cacef311d5" }
-# The merge of the app v3.11.2 output extensions into the NU8 librustzcash build.
-pczt_ledger = { git = "https://github.com/zodl-inc/pczt-ledger", rev = "11f770002d5c68b4d4e27a5a03caabea5ba342bd" }
+# Branch feature/firmware-3.12.0 (pczt-ledger #34): the firmware pin at Zcash app v3.12.0, which
+# accepts the NU8 consensus branch id, on the NU8 librustzcash build with the v3.11.2 output
+# extensions.
+pczt_ledger = { git = "https://github.com/zodl-inc/pczt-ledger", rev = "057f5f7a934789e25878d90aae02cc9c305ec5b5" }
 # Branch feature/librustzcash-nu8-pre. Its `lrz` backend needs the voting-circuits,
 # voting-crypto-deps and zakura-wallet-lib releases moved to orchard 0.17.0-pre.0 as well.
 zcash_voting = { git = "https://github.com/zodl-inc/zcash_voting", rev = "8bc941e43d65bb2bdc9e3f836200d1e36a4f9ca1" }
