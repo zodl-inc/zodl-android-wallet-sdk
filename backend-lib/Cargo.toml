@@ -362,9 +362,8 @@ crate-type = ["staticlib", "cdylib"]
 # The librustzcash NU8 pre-release generation (zcash_protocol 0.12.0-pre.0, zcash_keys
 # 0.18.0-pre.0, orchard 0.17.0-pre.0, sapling-crypto 0.10.0-pre.0, post-quantum P2SH receivers),
 # none of which is released yet. Every librustzcash crate in the graph is pinned to the same
-# revision of librustzcash `main`, because they depend on each other by path. The revision also
-# carries the Arti 0.44 Tor fix the previous pin existed for. This branch builds on unreleased
-# crates and must not be released; remove this block once the generation ships.
+# revision of librustzcash `main`, because they depend on each other by path. This branch builds
+# on unreleased crates and must not be released; remove this block once the generation ships.
 equihash = { git = "https://github.com/zcash/librustzcash", rev = "15e2d9cbcd865dfd14b7b76c5256d70e565afbcc" }
 f4jumble = { git = "https://github.com/zcash/librustzcash", rev = "15e2d9cbcd865dfd14b7b76c5256d70e565afbcc" }
 pczt = { git = "https://github.com/zcash/librustzcash", rev = "15e2d9cbcd865dfd14b7b76c5256d70e565afbcc" }

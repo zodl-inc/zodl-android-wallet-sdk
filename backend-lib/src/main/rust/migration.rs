@@ -49,14 +49,10 @@ use std::ptr;
 
 use zcash_client_backend::data_api::wallet::input_selection::{LockFilter, LockedInputPolicy};
 use zcash_client_backend::data_api::{InputSource, OutputLockStore, WalletRead};
-#[cfg(test)]
 use zcash_client_backend::keys::UnifiedSpendingKey;
 use zcash_client_backend::wallet::{LockOwner, OutputRef};
 use zcash_client_sqlite::AccountUuid;
 use zcash_client_sqlite::util::SystemClock;
-// The fixed ZIP 317 fee is kept until the move to height-based fees (ZIP 2009) is decided.
-#[allow(deprecated)]
-use zcash_primitives::transaction::fees::zip317::MARGINAL_FEE;
 use zcash_protocol::consensus::{
     BlockHeight, Network, NetworkConstants, Parameters, target_time_between,
 };
@@ -81,6 +77,7 @@ use zcash_pool_migration::{
 
 use crate::migration_engine::{Backend, EngineError};
 use crate::utils::{catch_unwind, exception::unwrap_exc_or};
+use crate::zip317_fee::marginal_fee_zatoshis;
 
 const JNI_MIGRATION_PROGRESS: &str =
     "cash/z/ecc/android/sdk/internal/model/migration/JniMigrationProgress";
@@ -120,13 +117,17 @@ const JNI_KEYSTONE_BATCH_SIGNED_PCZTS: &str =
 /// rather than being a bare literal, so it moves automatically if ZIP-317's marginal fee ever
 /// changes. Not derived from wallet or account state, so it needs no database access to read.
 ///
-/// A plain fn, not a `const`, only because [`Zatoshis::into_u64`] (which `u64::from(MARGINAL_FEE)`
+/// A plain fn, not a `const`, only because [`Zatoshis::into_u64`] (which `marginal_fee_zatoshis`
 /// goes through) isn't a `const fn` — this is still fixed/deterministic, just recomputed (cheaply)
 /// on every read instead of baked in at compile time.
-// The fixed ZIP 317 fee is kept until the move to height-based fees (ZIP 2009) is decided.
-#[allow(deprecated)]
 fn migration_dust_threshold_zatoshi() -> u64 {
-    u64::from(MARGINAL_FEE) * 2
+    marginal_fee_zatoshis() * 2
+}
+
+/// The Orchard spending key of `usk`, or an error for a key that carries none.
+fn orchard_sk(usk: &UnifiedSpendingKey) -> anyhow::Result<&orchard::keys::SpendingKey> {
+    usk.orchard()
+        .ok_or_else(|| anyhow!("spending key has no Orchard component"))
 }
 
 /// The per-run prepared-note cap for zodl's own in-process signer, well above the crate's
@@ -1442,10 +1443,7 @@ fn finalize_note_split(
 ) -> anyhow::Result<(Vec<u8>, [u8; 32])> {
     let fvk = {
         let backend = Backend::new(wallet, account, store_conn, *wallet.params())?;
-        backend
-            .orchard_fvk()
-            .cloned()
-            .ok_or_else(|| anyhow!("account has no Orchard full viewing key"))?
+        backend.orchard_fvk()?
     };
     let kind = state
         .transactions()
@@ -1533,8 +1531,7 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_
                     network,
                     target,
                     backend,
-                    usk.orchard()
-                        .ok_or_else(|| anyhow!("spending key has no Orchard component"))?,
+                    orchard_sk(&usk)?,
                     migration_plan,
                     rng,
                     ReplanThreshold::DEFAULT,
@@ -2258,8 +2255,7 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_
                     network,
                     target,
                     backend,
-                    usk.orchard()
-                        .ok_or_else(|| anyhow!("spending key has no Orchard component"))?,
+                    orchard_sk(&usk)?,
                     migration_plan,
                     rng,
                     ReplanThreshold::DEFAULT,
@@ -2591,10 +2587,7 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_
             if state.is_terminal() {
                 return Ok(0);
             }
-            let fvk = backend
-                .orchard_fvk()
-                .cloned()
-                .ok_or_else(|| anyhow!("account has no Orchard full viewing key"))?;
+            let fvk = backend.orchard_fvk()?;
             (state, fvk)
         };
 
@@ -3780,9 +3773,7 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_
             )
             .map_err(|e| anyhow!("Error reading migratable Orchard total: {}", e))?;
 
-        // The fixed ZIP 317 fee is kept until the move to height-based fees (ZIP 2009) is decided.
-        #[allow(deprecated)]
-        let marginal_fee = u64::from(MARGINAL_FEE);
+        let marginal_fee = marginal_fee_zatoshis();
         let total: u64 = received
             .orchard()
             .iter()
@@ -4561,7 +4552,7 @@ mod live_wallet_signing_tests {
         let fvk = {
             let backend = Backend::new(&wallet, account, &mut store_conn, network)
                 .expect("account exists for migration store");
-            backend.orchard_fvk().expect("fvk").clone()
+            backend.orchard_fvk().expect("fvk")
         };
 
         let ids_and_kinds: Vec<(MigrationTransferId, MigrationTxKind)> = state

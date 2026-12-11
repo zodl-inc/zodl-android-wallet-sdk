@@ -413,13 +413,12 @@ where
         .map_err(|_| OnrampError::Database)?
         .ok_or(OnrampError::KeyMismatch)?
         .ufvk()
-        // `p2pkh()` replaces it in a later librustzcash; the same key either way.
-        .and_then(|ufvk| {
-            #[allow(deprecated)]
-            ufvk.transparent().cloned()
-        });
-    if account_key.is_none() || account_key != usk.transparent().map(|key| key.to_account_pubkey())
-    {
+        .and_then(|ufvk| ufvk.p2pkh().cloned());
+    let usk_key = usk
+        .transparent()
+        .ok_or(OnrampError::KeyMismatch)?
+        .to_account_pubkey();
+    if account_key.as_ref() != Some(&usk_key) {
         return Err(OnrampError::KeyMismatch);
     }
     let address = match previous.and_then(|p| reusable_address(wallet, params, account, p)) {

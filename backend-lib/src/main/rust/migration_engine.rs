@@ -144,10 +144,13 @@ where
         self.is_keystone
     }
 
-    /// The Orchard component of the account's unified full viewing key, or `None` for a key that
+    /// The Orchard component of the account's unified full viewing key, or an error for a key that
     /// carries none.
-    pub fn orchard_fvk(&self) -> Option<&FullViewingKey> {
-        self.ufvk.orchard()
+    pub fn orchard_fvk(&self) -> anyhow::Result<FullViewingKey> {
+        self.ufvk
+            .orchard()
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("account has no Orchard full viewing key"))
     }
 
     /// Cancels this account's migration via the real store-level primitive

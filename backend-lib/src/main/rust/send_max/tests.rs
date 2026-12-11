@@ -29,12 +29,10 @@ use zcash_client_sqlite::{
     },
 };
 use zcash_keys::address::{Address, UnifiedAddress};
+use zcash_primitives::{block::BlockHash, transaction::fees::zip317::GRACE_ACTIONS};
 // The fixed ZIP 317 fee is kept until the move to height-based fees (ZIP 2009) is decided.
 #[allow(deprecated)]
-use zcash_primitives::{
-    block::BlockHash,
-    transaction::fees::zip317::{GRACE_ACTIONS, MARGINAL_FEE, MINIMUM_FEE},
-};
+use zcash_primitives::transaction::fees::zip317::{MARGINAL_FEE, MINIMUM_FEE};
 use zcash_protocol::{
     consensus::BlockHeight, local_consensus::LocalNetwork, memo::MemoBytes, value::Zatoshis,
 };
