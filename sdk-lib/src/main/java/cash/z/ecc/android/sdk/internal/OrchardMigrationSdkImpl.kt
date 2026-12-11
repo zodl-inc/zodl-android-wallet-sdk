@@ -1221,9 +1221,11 @@ internal class OrchardMigrationSdkImpl(
             val verdict = migrationBackend.migrationUpgradeVerdict(dbDataPath, network, account, nextHeight)
             when (verdict.getOrNull(0)?.toInt()) {
                 VERDICT_INTERRUPTED -> {
-                    MigrationAdvanceStep.InterruptedByNetworkUpgrade(
-                        (verdict.getOrNull(1) ?: 0L).coerceAtLeast(nu7)
-                    )
+                    val reported = verdict.getOrNull(1)?.takeIf { it > 0 }
+                    if (reported == null) {
+                        Twig.warn { "Upgrade verdict carries no activation height; using NU7 at $nu7" }
+                    }
+                    MigrationAdvanceStep.InterruptedByNetworkUpgrade((reported ?: nu7).coerceAtLeast(nu7))
                 }
 
                 VERDICT_AWAIT_SCAN -> {

@@ -124,4 +124,10 @@ class MigrationConsensusEraTest {
             ) { consensusBranchIdForHeight(ZcashNetwork.Testnet, it) }
         )
     }
+
+    @Test
+    fun a_custom_network_has_no_branch_lookup() {
+        val custom = ZcashNetwork(42, "darkside", BlockHeight(1), BlockHeight(2))
+        assertNull(consensusBranchIdForHeight(custom, BlockHeight.new(nu7)))
+    }
 }

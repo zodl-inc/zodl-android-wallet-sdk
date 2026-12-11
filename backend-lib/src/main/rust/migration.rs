@@ -38,7 +38,7 @@ use jni::{
     objects::{JByteArray, JClass, JLongArray, JObject, JObjectArray, JString, JValue},
     sys::{
         JNI_FALSE, JNI_TRUE, jboolean, jbyteArray, jint, jintArray, jlong, jlongArray, jobject,
-        jobjectArray,
+        jobjectArray, jsize,
     },
 };
 use prost::Message;
@@ -2816,6 +2816,24 @@ fn next_due_transfer_result<'a>(
     })
 }
 
+/// A transfer the engine reports ready to broadcast has no PCZT to extract the transaction from.
+#[derive(Debug)]
+struct MissingPczt(MigrationTransferId);
+
+impl std::fmt::Display for MissingPczt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "proven transfer {:?} has no PCZT", self.0)
+    }
+}
+
+impl std::error::Error for MissingPczt {}
+
+/// The proven PCZT bytes of a transfer that is ready to broadcast, or [`MissingPczt`] when the
+/// store holds none for it.
+fn proven_pczt(tx: &MigrationTransaction) -> Result<&[u8], MissingPczt> {
+    tx.pczt().ok_or(MissingPczt(tx.id()))
+}
+
 /// The next due, deps-mined transfer: tri-state (NOTHING_DUE=0, READY=1, AWAITING_PROOF=2).
 /// `estimated_tip` (pass -1 for none) may only ACCELERATE due-ness; expiry is always checked
 /// against the scanned tip. A terminal migration always returns NOTHING_DUE.
@@ -2917,9 +2935,7 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_
             DueTransferResult::Ready(tx) => {
                 // `Proved` carries the fully witnessed/anchored/proven PCZT bytes (installed by
                 // `finalizeReadyTransfersNative`'s `try_prove`) — extract the txid directly from them.
-                let bytes = tx
-                    .pczt()
-                    .ok_or_else(|| anyhow!("proven transfer {:?} has no PCZT", tx.id()))?;
+                let bytes = proven_pczt(tx)?;
                 let extracted = pczt::roles::tx_extractor::TransactionExtractor::new(
                     pczt::Pczt::parse(bytes)
                         .map_err(|e| anyhow!("parse proven transfer pczt: {:?}", e))?,
@@ -3180,11 +3196,35 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_
 }
 
 /// A new Java `long[]` holding `values`, as the raw handle a JNI export returns.
-fn long_array(env: &mut JNIEnv, values: &[i64]) -> anyhow::Result<jlongArray> {
-    let arr = env.new_long_array(values.len() as i32)?;
-    env.set_long_array_region(&arr, 0, values)?;
+fn long_array(env: &mut JNIEnv, values: &[i64]) -> Result<jlongArray, LongArrayError> {
+    let len = jsize::try_from(values.len()).map_err(|_| LongArrayError::TooLong(values.len()))?;
+    let arr = env.new_long_array(len).map_err(LongArrayError::Jni)?;
+    env.set_long_array_region(&arr, 0, values)
+        .map_err(LongArrayError::Jni)?;
     Ok(arr.into_raw())
 }
+
+/// Why [`long_array`] could not build a Java `long[]`.
+#[derive(Debug)]
+enum LongArrayError {
+    /// The values do not fit a Java array, whose length is a `jsize`.
+    TooLong(usize),
+    /// The JVM refused to allocate or fill the array.
+    Jni(jni::errors::Error),
+}
+
+impl std::fmt::Display for LongArrayError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            LongArrayError::TooLong(len) => {
+                write!(f, "{len} values do not fit a Java long array")
+            }
+            LongArrayError::Jni(e) => write!(f, "could not build a Java long array: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for LongArrayError {}
 
 /// Reads the two `blocks`-table samples the measured-block-rate estimator needs — the latest
 /// scanned block and the block `window_blocks` below it — via THIS crate's BUNDLED SQLite
@@ -3256,7 +3296,7 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_
                 }
             }
         };
-        long_array(env, &out)
+        Ok(long_array(env, &out)?)
     });
     unwrap_exc_or(&mut env, res, std::ptr::null_mut())
 }
@@ -3392,7 +3432,7 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_
             .map_err(|e| anyhow!("migration-summary mmap disable: {}", e))?;
 
         let out = migration_summary(&conn);
-        long_array(env, &out)
+        Ok(long_array(env, &out)?)
     });
     unwrap_exc_or(&mut env, res, std::ptr::null_mut())
 }
@@ -3760,7 +3800,7 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_
             }
         };
         let out = [i64::from(verdict.code()), verdict.activation_height()];
-        long_array(env, &out)
+        Ok(long_array(env, &out)?)
     });
     unwrap_exc_or(&mut env, res, std::ptr::null_mut())
 }
@@ -8428,9 +8468,7 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_
             estimated,
             BlockSpacing::for_network(wallet.params()),
         )?;
-        let arr = env.new_long_array(4)?;
-        env.set_long_array_region(&arr, 0, &[code, id, next_height, next_kind])?;
-        Ok(arr.into_raw())
+        Ok(long_array(env, &[code, id, next_height, next_kind])?)
     });
     unwrap_exc_or(&mut env, res, ptr::null_mut())
 }

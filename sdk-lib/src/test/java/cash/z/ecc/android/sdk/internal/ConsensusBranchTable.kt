@@ -23,7 +23,11 @@ internal const val TESTNET_NU8_HEIGHT = 4_726_000L
  * Stands in for the Rust layer's consensus rules ([consensusBranchIdForHeight]) in JVM unit tests, which have no
  * native library: the consensus branch ID of [height] on [network], from NU6.3 on. Mainnet has no NU8 height.
  * Null for a network the Rust layer does not know, as the real lookup would answer. A height before NU6.3 is
- * outside the table and fails the test rather than guess.
+ * outside the table and fails the test rather than guess. The NU7 and NU8 heights above are the ones the Rust test
+ * `consensus_lookup_tests::activation_heights_match_the_sdk_test_table` in backend-lib checks against
+ * `zcash_protocol`, so a pin bump that moves them fails `cargo test` until this table follows. The JVM test
+ * `BlockSpacingTest.nu7_heights_match_the_consensus_branch_table` in turn pins the NU7 heights of
+ * [cash.z.ecc.android.sdk.model.BlockSpacing] to this table.
  */
 internal fun consensusBranchIdTable(
     network: ZcashNetwork,

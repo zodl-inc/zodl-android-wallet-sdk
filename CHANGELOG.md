@@ -19,7 +19,10 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `AccountBalance.pqTransparent` (`PqTransparentBalance`), `TransactionOverview.pqTransparentReceived`,
   `Proposal.amountDrawnFrom(pool)` and `Proposal.changeAmount()`. The new constructor parameters default, so existing
   calls keep compiling.
-- `ZcashNetwork.nu8ActivationHeight` (unset until ZIP 280 fixes it) and `ZcashNetwork.NU8_CONSENSUS_BRANCH_ID`.
+- `ZcashNetwork.nu8ActivationHeight`, read from the consensus rules of the linked librustzcash: 4,726,000 on
+  testnet, unset on mainnet until NU8 is scheduled there, and null on a custom network or while the native library is
+  not loaded. It is a property, not a constructor parameter, so the constructor keeps its four parameters. Also
+  `ZcashNetwork.NU8_CONSENSUS_BRANCH_ID`.
 - `Proposal.usesPqTransparentInputs()` and `Synchronizer.supportsPqSpending`: hooks for the warning before a payment spends PQ transparent funds. Both report "no" until core can spend those funds.
 - `TransactionEncoderException.PqMigration*Exception` for the typed failures of a PQ migration proposal.
 - `WalletAddress.PqTransparent` wraps an encoded post-quantum transparent address (not validated yet).
@@ -41,8 +44,9 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   not be released. The pinned crates now carry ZIP 333 post-quantum transparent key derivation; the SDK does not use
   it yet. The move also brings:
   - NU8 activates on testnet at height 4,726,000 in the Rust layer (mainnet NU8 is still unscheduled), so testnet
-    transactions are now built for the NU8 consensus branch (`0x42E13092`). `ZcashNetwork.nu8ActivationHeight` is
-    unchanged and stays unset.
+    transactions are now built for the NU8 consensus branch (`0x42E13092`). `ZcashNetwork.nu8ActivationHeight` reads
+    that height from the Rust layer, so the post-quantum migration entry points see NU8 as active on testnet from
+    4,726,000.
   - A new wallet database migration, `orchard_ironwood_migration_planned_state`. It is irreversible: once a build
     with it has opened a wallet database, older builds can no longer open that database.
   - All-uppercase Bech32 and Bech32m addresses and keys (Sapling, TEX, unified addresses and viewing keys, Sapling

@@ -51,22 +51,27 @@ private fun littleEndianUInt(
 
 /**
  * The consensus branch ID of the block at [height] on [network], by the consensus rules of the Rust layer, or null
- * when it cannot be read: the native library is not loaded yet, the Rust layer does not know the network (a
- * custom one), or the call fails.
+ * when it cannot be read: the network is a custom one (for example darkside) the Rust layer does not know, the native
+ * library is not loaded yet, or the call fails. Each of those skips the branch check of [isBuiltForOtherConsensusEra].
+ * A custom network is expected to have no branch table, so it returns null without a log and without calling the
+ * Rust layer; the other two are logged as errors.
  */
 @Suppress("TooGenericExceptionCaught")
 internal fun consensusBranchIdForHeight(
     network: ZcashNetwork,
     height: BlockHeight
 ): Long? =
-    if (RustBackend.isLoaded) {
+    if (!network.isMainnet() && !network.isTestnet()) {
+        null
+    } else if (RustBackend.isLoaded) {
         try {
             RustBackend.consensusBranchIdForHeight(height.value, network.id)
         } catch (e: Exception) {
-            Twig.warn(e) { "Could not read the consensus branch at $height" }
+            Twig.error(e) { "Skipping the consensus branch check: could not read the branch at $height" }
             null
         }
     } else {
+        Twig.error { "Skipping the consensus branch check at $height: the native library is not loaded" }
         null
     }
 

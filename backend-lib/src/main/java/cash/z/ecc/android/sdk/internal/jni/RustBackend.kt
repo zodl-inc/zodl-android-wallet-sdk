@@ -736,6 +736,18 @@ class RustBackend private constructor(
         }
 
         /**
+         * The activation height of the network upgrade [upgrade] on the network [networkId], by the consensus rules
+         * of the linked librustzcash, or null when the upgrade has no activation height on that network. [upgrade]
+         * selects the upgrade by the code `parse_network_upgrade` in the Rust layer reads. It needs no wallet, only
+         * the loaded library ([loadLibrary]); without it, or for a network or upgrade the Rust layer does not know,
+         * the call throws.
+         */
+        fun networkUpgradeActivationHeight(
+            networkId: Int,
+            upgrade: Int
+        ): Long? = activationHeight(networkId = networkId, upgrade = upgrade).takeIf { it >= 0 }
+
+        /**
          * Loads the library and initializes path variables. Although it is best to only call this
          * function once, it is idempotent.
          */
@@ -1208,6 +1220,12 @@ class RustBackend private constructor(
         private external fun branchIdForHeight(
             height: Long,
             networkId: Int
+        ): Long
+
+        @JvmStatic
+        private external fun activationHeight(
+            networkId: Int,
+            upgrade: Int
         ): Long
     }
 }
