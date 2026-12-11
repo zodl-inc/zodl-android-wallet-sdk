@@ -1197,10 +1197,11 @@ internal class OrchardMigrationSdkImpl(
         }
 
     /**
-     * The step the NU7 upgrade forces once the wallet's next height has reached the activation, or null to
-     * leave the engine's answer alone. A run holding a transaction built for the branch before NU7 is
-     * [MigrationAdvanceStep.InterruptedByNetworkUpgrade]; one whose such transaction may already have been sent
-     * waits ([MigrationAdvanceStep.Reevaluate]) until the wallet has scanned up to the activation. Judged at the
+     * The step a network upgrade forces once the wallet's next height has reached the NU7 activation, or null to
+     * leave the engine's answer alone. A run holding a transaction built for a branch before the era of the next
+     * height (NU7, NU8, ...) is [MigrationAdvanceStep.InterruptedByNetworkUpgrade] at the activation height of
+     * that era, as the Rust verdict reports it; one whose such transaction may already have been sent waits
+     * ([MigrationAdvanceStep.Reevaluate]) until the wallet has scanned up to that activation. Judged at the
      * wallet's own chain tip ([walletTip]), never at the clock's estimate, so a wallet that is behind the chain
      * is not told the upgrade has arrived before it has scanned it. Not asked before the activation or on a
      * network without NU7. The testing bypass does not lift it: it only lifts the planning pause.
@@ -1216,10 +1217,13 @@ internal class OrchardMigrationSdkImpl(
                 .nu7ActivationHeight(network)
                 ?.value
                 ?.takeIf { walletTip > 0 && nextHeight >= it }
-        return activation?.let {
-            when (migrationBackend.migrationUpgradeVerdict(dbDataPath, network, account, nextHeight)) {
+        return activation?.let { nu7 ->
+            val verdict = migrationBackend.migrationUpgradeVerdict(dbDataPath, network, account, nextHeight)
+            when (verdict.getOrNull(0)?.toInt()) {
                 VERDICT_INTERRUPTED -> {
-                    MigrationAdvanceStep.InterruptedByNetworkUpgrade(it)
+                    MigrationAdvanceStep.InterruptedByNetworkUpgrade(
+                        verdict.getOrNull(1)?.takeIf { it >= nu7 } ?: nu7
+                    )
                 }
 
                 VERDICT_AWAIT_SCAN -> {

@@ -74,7 +74,7 @@ internal class TypesafeMigrationBackendImpl(
         network: ZcashNetwork,
         account: AccountUuid,
         nextHeight: Long
-    ): Int = rustBackend().migrationUpgradeVerdict(dbDataPath, network.id, account.value, nextHeight)
+    ): LongArray = rustBackend().migrationUpgradeVerdict(dbDataPath, network.id, account.value, nextHeight)
 
     override suspend fun hasOverdueTransfers(
         dbDataPath: String,

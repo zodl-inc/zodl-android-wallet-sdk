@@ -75,6 +75,9 @@ class OrchardMigrationSdkImplTest {
         /** A chain tip past the testnet NU7 activation (4,465,026): the migration gate is open. */
         const val POST_NU7_TIP = 4_500_000L
 
+        /** Past the testnet NU8 activation (4,726,000). */
+        const val POST_NU8_TIP = 4_730_000L
+
         /** Well before the activation: scheduled migration is paused, the immediate lane is open. */
         const val PAUSED_TIP = 4_400_000L
 
@@ -1391,6 +1394,18 @@ class OrchardMigrationSdkImplTest {
         }
 
     @Test
+    fun nextStep_reports_the_activation_of_the_upgrade_the_run_was_interrupted_by() =
+        runBlocking {
+            val backend = FakeTypesafeMigrationBackend(nextStepResult = longArrayOf(3L, 4L))
+            backend.upgradeVerdictResult = 1
+            backend.upgradeVerdictActivation = 4_726_000L
+            assertEquals(
+                MigrationAdvanceStep.InterruptedByNetworkUpgrade(4_726_000L),
+                gatedSdk(POST_NU8_TIP, backend).nextStep()?.step
+            )
+        }
+
+    @Test
     fun nextStep_does_not_ask_for_the_upgrade_verdict_before_the_activation() =
         runBlocking {
             val backend = FakeTypesafeMigrationBackend(nextStepResult = longArrayOf(4L, -1L))
@@ -1788,6 +1803,7 @@ class OrchardMigrationSdkImplTest {
         }
 
         var upgradeVerdictResult = 0
+        var upgradeVerdictActivation = 4_465_026L
         var upgradeVerdictCallCount = 0
 
         override suspend fun migrationUpgradeVerdict(
@@ -1795,9 +1811,10 @@ class OrchardMigrationSdkImplTest {
             network: ZcashNetwork,
             account: AccountUuid,
             nextHeight: Long
-        ): Int {
+        ): LongArray {
             upgradeVerdictCallCount++
-            return upgradeVerdictResult
+            val activation = if (upgradeVerdictResult == 1) upgradeVerdictActivation else 0L
+            return longArrayOf(upgradeVerdictResult.toLong(), activation)
         }
 
         override suspend fun hasOverdueTransfers(
