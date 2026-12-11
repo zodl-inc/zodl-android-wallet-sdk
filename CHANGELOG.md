@@ -8,6 +8,9 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `Zip317.marginalFee(network, targetHeight)` and `Zip317.minimumFee(network, targetHeight)`: the ZIP 317 marginal
+  and minimum fee for a transaction expected to be mined at `targetHeight` on `network`, from librustzcash. For a
+  transaction built now, pass the block after the chain tip. They follow the ZIP 2009 fee reduction.
 - `PqMockSynchronizer.reset()` forgets the faked move (balances, pending amount, fake transactions, proposals) so the
   PQ flow can be run again.
 - Post-quantum (PQ) transparent migration on `Synchronizer`: `getPqTransparentAddress(account)` (nullable) and
@@ -30,6 +33,10 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Its message still contains `StalePlan` (the native failure text follows a fixed lead-in), so callers that match
   on the message keep working.
 
+### Deprecated
+- `Zip317.marginalFee()` without arguments. It keeps returning 5,000 zatoshi, the marginal fee before ZIP 2009,
+  which is more than transactions pay now. Use `Zip317.marginalFee(network, targetHeight)`.
+
 ### Changed
 - `TransactionPool` has a new `PQ_TRANSPARENT` value, so an exhaustive `when` over it needs a branch.
 - The Rust backend builds on the unreleased librustzcash NU8 pre-release generation (librustzcash `15e2d9cb`:
@@ -40,9 +47,14 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   not be released.
 - Fees: proposals and the Orchard to Ironwood migration engine now use the height-based ZIP 317 fee from upstream.
   The ZIP 2009 reduction (mainnet 3,590,000, testnet 4,465,026, both already passed) makes sends and migrations pay
-  1,000 zatoshi per logical action instead of 5,000. The SDK's own fixed-fee helpers (migration dust threshold and
-  migratable total, `zip317_fee`, `liberated_payment`) still use 5,000, so they overestimate until the move to
-  height-based fees is decided.
+  1,000 zatoshi per logical action instead of 5,000.
+- Fees: the SDK's own fee values follow the same height-based ZIP 317 fee instead of a fixed 5,000 zatoshi per
+  logical action. `MigrationSdk.migrationDustThresholdZatoshi()` and `MigrationSdk.migratableOrchardTotal()` use the
+  marginal fee at the block after the wallet's chain tip, so the threshold is now 2,000 zatoshi instead of 10,000
+  and the total subtracts 1,000 zatoshi per note instead of 5,000. `migrationDustThresholdZatoshi()` now reads the
+  chain tip from the wallet database and fails while the wallet has none. `GiftCardRedeemer` reports a card as
+  redeemable when it holds more than the minimum fee at the block after the card wallet's chain tip (2,000 zatoshi
+  instead of 10,000). The claim reserve of `liberated_payment` in the Rust backend takes the claim height.
 - Migration transfers can now return Orchard change (upstream `orchard_change`), which adds one zero-value spend to
   sign on Keystone.
 - Syncing rewinds and rescans on every scan continuity failure upstream reports, now including a block whose hash

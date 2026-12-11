@@ -207,18 +207,19 @@ class OrchardMigrationSdkImplTest {
         }
 
     /**
-     * `migrationDustThresholdZatoshi()` is a pure pass-through to the Rust-side
-     * `MIGRATION_DUST_THRESHOLD_ZATOSHI` constant (10,000 zatoshi / 0.0001 ZEC) — no account or
-     * database state involved. This just pins down that the value round-trips through the
-     * typesafe backend unchanged.
+     * `migrationDustThresholdZatoshi()` passes the Rust-side threshold through: two times the
+     * ZIP 317 marginal fee at the wallet's target height (2,000 zatoshi from the fee reduction of
+     * ZIP 2009). The backend needs the wallet database and the network for that height; no
+     * account state is involved. This pins down that the SDK passes its own network and that the
+     * value round-trips through the typesafe backend unchanged.
      */
     @Test
-    fun `migrationDustThresholdZatoshi returns the backend's constant value unchanged`() =
+    fun `migrationDustThresholdZatoshi returns the backend's value for the SDK's network unchanged`() =
         runBlocking {
             val account = AccountUuid.new(ByteArray(16) { it.toByte() })
             val fakeBackend =
                 FakeTypesafeMigrationBackend(
-                    migrationDustThresholdZatoshiResult = 10_000L
+                    migrationDustThresholdZatoshiResult = 2_000L
                 )
             val sdk =
                 OrchardMigrationSdkImpl(
@@ -234,7 +235,8 @@ class OrchardMigrationSdkImplTest {
 
             val result = sdk.migrationDustThresholdZatoshi()
 
-            assertEquals(10_000L, result)
+            assertEquals(2_000L, result)
+            assertEquals(ZcashNetwork.Testnet, fakeBackend.lastDustThresholdNetwork)
         }
 
     /**
@@ -1731,7 +1733,15 @@ class OrchardMigrationSdkImplTest {
         // that wasOverdue is derived from nextDueTransfer's own result (Task 4's collapse).
         var hasOverdueTransfersCallCount = 0
 
-        override suspend fun migrationDustThresholdZatoshi(): Long = migrationDustThresholdZatoshiResult
+        var lastDustThresholdNetwork: ZcashNetwork? = null
+
+        override suspend fun migrationDustThresholdZatoshi(
+            dbDataPath: String,
+            network: ZcashNetwork
+        ): Long {
+            lastDustThresholdNetwork = network
+            return migrationDustThresholdZatoshiResult
+        }
 
         override suspend fun migratableOrchardTotal(
             dbDataPath: String,

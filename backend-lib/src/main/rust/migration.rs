@@ -112,16 +112,14 @@ const JNI_KEYSTONE_BATCH_SIGNED_PCZTS: &str =
 
 /// The zatoshi value below which a leftover post-migration Orchard balance is treated as dust
 /// rather than a residual worth migrating in its own (non-round-number, more identifiable)
-/// transfer. Defined as `2 * MARGINAL_FEE` per Kris Nuttycombe's migratable-total algorithm (team
-/// Slack, 2026-08): currently 10,000 zatoshi (0.0001 ZEC), but this now tracks `MARGINAL_FEE`
-/// rather than being a bare literal, so it moves automatically if ZIP-317's marginal fee ever
-/// changes. Not derived from wallet or account state, so it needs no database access to read.
+/// transfer. Defined as two times the ZIP 317 marginal fee per Kris Nuttycombe's
+/// migratable-total algorithm (team Slack, 2026-08).
 ///
-/// A plain fn, not a `const`, only because [`Zatoshis::into_u64`] (which `marginal_fee_zatoshis`
-/// goes through) isn't a `const fn` — this is still fixed/deterministic, just recomputed (cheaply)
-/// on every read instead of baked in at compile time.
-fn migration_dust_threshold_zatoshi() -> u64 {
-    marginal_fee_zatoshis() * 2
+/// The marginal fee is the one in effect at `target_height` on the network `params` describes
+/// ([`marginal_fee_zatoshis`]): 10,000 zatoshi before the fee reduction of ZIP 2009 and 2,000
+/// zatoshi from it. Not derived from account state.
+fn migration_dust_threshold_zatoshi<P: Parameters>(params: &P, target_height: BlockHeight) -> u64 {
+    marginal_fee_zatoshis(params, target_height) * 2
 }
 
 /// The Orchard spending key of `usk`, or an error for a key that carries none.
@@ -3800,30 +3798,42 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_
     unwrap_exc_or(&mut env, res, ptr::null_mut())
 }
 
-/// A fixed protocol-level value (`2 * MARGINAL_FEE`), not derived from any wallet or account
-/// state, so unlike every other export in this file this needs no `db_data`/`network_id`/account
-/// argument and can't fail or panic (no `catch_unwind` / `unwrap_exc_or` needed).
+/// Two times the ZIP 317 marginal fee in effect at the height the wallet builds its next
+/// transaction for ([`target_height`]). It reads that height from the wallet database, as
+/// [`migratableOrchardTotalNative`] does, so the threshold and the total it is compared against
+/// use the same marginal fee.
 #[unsafe(no_mangle)]
 pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_migrationDustThresholdZatoshiNative<
     'local,
 >(
-    _env: JNIEnv<'local>,
+    mut env: JNIEnv<'local>,
     _: JClass<'local>,
+    db_data: JString<'local>,
+    network_id: jint,
 ) -> jlong {
-    migration_dust_threshold_zatoshi() as jlong
+    let res = catch_unwind(&mut env, |env| {
+        let (network, wallet, _store_conn) = open(system_rng(), env, db_data, network_id)?;
+        let target = target_height(&wallet)?;
+        Ok(jlong::try_from(migration_dust_threshold_zatoshi(
+            &network, target,
+        ))?)
+    });
+    unwrap_exc_or(&mut env, res, 0)
 }
 
 /// Kris Nuttycombe's per-note "is the leftover balance actually worth prompting to migrate"
 /// total (Zcash Foundation Slack, MOB-1750 follow-up, 2026-08): `sum(value - MARGINAL_FEE)` over
-/// every spendable Orchard note whose value exceeds `MARGINAL_FEE`. Notes at or below
+/// every spendable Orchard note whose value exceeds `MARGINAL_FEE`, where `MARGINAL_FEE` is the
+/// ZIP 317 marginal fee in effect at the wallet's target height. Notes at or below
 /// `MARGINAL_FEE` cost more to spend than they're worth, so summing net-of-fee value only across
 /// notes actually worth spending answers "how much would the user actually receive if they
 /// migrated everything right now" — replacing the raw aggregate Orchard balance the Kotlin call
 /// site compared against [`migration_dust_threshold_zatoshi`] before this.
 ///
 /// [`InputSource::select_unspent_notes`] already applies the `value > MARGINAL_FEE` filter at the
-/// SQL layer (`zcash_client_sqlite::wallet::common::select_unspent_notes`), so every note this
-/// call sees already qualifies for the sum — no re-filtering needed here.
+/// SQL layer (`zcash_client_sqlite::wallet::common::select_unspent_notes`), with the marginal fee
+/// at the same target height, so every note this call sees already qualifies for the sum — no
+/// re-filtering needed here.
 ///
 /// `LockFilter::Policy(&LockedInputPolicy::Exclude)` matches `migration_engine::Backend`'s own
 /// `spendable_orchard()` (the migration engine's real note-selection view), not the `Unfiltered`
@@ -3845,7 +3855,7 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_
     account_uuid: JByteArray<'local>,
 ) -> jlong {
     let res = catch_unwind(&mut env, |env| {
-        let (_network, wallet, _store_conn) = open(system_rng(), env, db_data, network_id)?;
+        let (network, wallet, _store_conn) = open(system_rng(), env, db_data, network_id)?;
         let account = crate::account_id_from_jni(env, account_uuid)?;
         let target = target_height(&wallet)?;
 
@@ -3859,7 +3869,7 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_
             )
             .map_err(|e| anyhow!("Error reading migratable Orchard total: {}", e))?;
 
-        let marginal_fee = marginal_fee_zatoshis();
+        let marginal_fee = marginal_fee_zatoshis(&network, target);
         let total: u64 = received
             .orchard()
             .iter()

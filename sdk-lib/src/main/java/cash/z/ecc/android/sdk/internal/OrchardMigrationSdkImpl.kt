@@ -1357,7 +1357,7 @@ internal class OrchardMigrationSdkImpl(
 
     override suspend fun migrationDustThresholdZatoshi(): Long =
         loggedRead("migrationDustThresholdZatoshi") {
-            migrationBackend.migrationDustThresholdZatoshi()
+            migrationBackend.migrationDustThresholdZatoshi(dbDataPath(), network)
         }
 
     override suspend fun migratableOrchardTotal(): Long =

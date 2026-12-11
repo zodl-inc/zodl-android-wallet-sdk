@@ -296,10 +296,14 @@ internal interface TypesafeMigrationBackend {
 
     /**
      * The zatoshi value below which a leftover post-migration Orchard balance is treated as dust
-     * rather than a residual worth migrating in its own transfer. A fixed protocol-level
-     * constant, not derived from any wallet/account state.
+     * rather than a residual worth migrating in its own transfer: two times the ZIP 317 marginal
+     * fee in effect at the target height of the wallet at [dbDataPath] (the block after its chain
+     * tip). Not derived from account state.
      */
-    suspend fun migrationDustThresholdZatoshi(): Long
+    suspend fun migrationDustThresholdZatoshi(
+        dbDataPath: String,
+        network: ZcashNetwork
+    ): Long
 
     /**
      * Kris Nuttycombe's per-note "is the leftover balance worth prompting to migrate" total:

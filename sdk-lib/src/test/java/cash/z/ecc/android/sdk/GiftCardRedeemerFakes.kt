@@ -228,6 +228,11 @@ internal class FakeWallets(
         return address
     }
 
+    override suspend fun minimumFee(
+        synchronizer: Synchronizer,
+        network: ZcashNetwork
+    ): Zatoshi = CARD_MINIMUM_FEE
+
     override suspend fun deriveSpendingKey(
         seed: ByteArray,
         network: ZcashNetwork
@@ -329,6 +334,12 @@ internal fun cardBalances(pending: Long) =
 
 /** The chain tip a [FakeCardWallet] has seen and scanned up to, unless a test moves it. */
 internal val CARD_WALLET_TIP: BlockHeight = BlockHeight.new(3_000_100)
+
+/**
+ * The minimum fee the fake wallets report: the ZIP 317 minimum fee before ZIP 2009. The balances of the tests are
+ * sized around it. The real value comes from the Rust backend, which unit tests cannot load.
+ */
+internal val CARD_MINIMUM_FEE: Zatoshi = Zatoshi(10_000)
 
 internal val GIFT_CARD_TEST_ENDPOINT = LightWalletEndpoint("localhost", 9067, false)
 
