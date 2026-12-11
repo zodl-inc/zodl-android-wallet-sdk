@@ -7418,18 +7418,6 @@ mod reanchor_healing_tests {
     }
 }
 
-/// A `PoolMigrationRead`/`PoolMigrationWrite` store that answers every chain-fact query with the
-/// healthy "nothing new to report" default (`Satisfiable`, never mined, no persisted migration) and
-/// records writes nowhere. `next_step` (the pure decision the trace/synthetic tests used to call
-/// directly) is `pub(crate)` in `zcash_pool_migration` — visible only WITHIN that crate, not to this
-/// one's test code, in-crate `#[cfg(test)]` module or not, because the crate boundary that governs
-/// `pub(crate)` is `zcash_pool_migration`'s, not this crate's. `advance_migration` is the only
-/// remaining path to the same decision, and it always asks a store — this is the minimal one that
-/// asks nothing the test's own `MigrationTxState` transitions don't already encode, so driving
-/// `advance_migration` through it reproduces exactly what the old direct `next_step` calls exercised.
-/// Modelled on `zcash_pool_migration::satisfiability::advance_tests::TestStore`'s default arm (a
-/// private, in-crate-only fixture there), minus the configurable answer table this file's tests
-/// don't need.
 /// A built transaction for test fixtures: placeholder PCZT bytes under `txid`, never proved,
 /// broadcast or read as PCZT bytes.
 #[cfg(test)]
@@ -7442,6 +7430,18 @@ fn dummy_built(
     ))
 }
 
+/// A `PoolMigrationRead`/`PoolMigrationWrite` store that answers every chain-fact query with the
+/// healthy "nothing new to report" default (`Satisfiable`, never mined, no persisted migration) and
+/// records writes nowhere. `next_step` (the pure decision the trace/synthetic tests used to call
+/// directly) is `pub(crate)` in `zcash_pool_migration` — visible only WITHIN that crate, not to this
+/// one's test code, in-crate `#[cfg(test)]` module or not, because the crate boundary that governs
+/// `pub(crate)` is `zcash_pool_migration`'s, not this crate's. `advance_migration` is the only
+/// remaining path to the same decision, and it always asks a store — this is the minimal one that
+/// asks nothing the test's own `MigrationTxState` transitions don't already encode, so driving
+/// `advance_migration` through it reproduces exactly what the old direct `next_step` calls exercised.
+/// Modelled on `zcash_pool_migration::satisfiability::advance_tests::TestStore`'s default arm (a
+/// private, in-crate-only fixture there), minus the configurable answer table this file's tests
+/// don't need.
 #[cfg(test)]
 #[derive(Default)]
 struct NoOpPoolMigrationStore;
