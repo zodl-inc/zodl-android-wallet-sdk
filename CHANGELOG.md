@@ -32,12 +32,14 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - `TransactionPool` has a new `PQ_TRANSPARENT` value, so an exhaustive `when` over it needs a branch.
-- The Rust backend builds on the unreleased librustzcash NU8 pre-release generation (librustzcash `15e2d9cb`:
-  `zcash_protocol` 0.12.0-pre.0, `zcash_keys` 0.18.0-pre.0, `orchard` 0.17.0-pre.0, `sapling-crypto` 0.10.0-pre.0),
-  with `zodl-slipstream` 0.8.0, `pczt_ledger` and `zcash_voting` taken from their NU8 branches by
+- The Rust backend builds on the unreleased librustzcash NU8 pre-release generation (librustzcash `5cb957bc`:
+  `zcash_protocol` 0.12.0-pre.1, `zcash_keys` 0.18.0-pre.0, `orchard` 0.17.0-pre.0, `sapling-crypto` 0.10.0-pre.0),
+  with `zodl-slipstream` 0.8.0 (zodl-inc/slipstream-internal `b4b85426`), `pczt_ledger` (zodl-inc/pczt-ledger
+  `1c27fefc`) and `zcash_voting` (zodl-inc/zcash_voting `8bc941e4`) taken from their NU8 branches by
   `[patch.crates-io]` git revisions. `voting-circuits` and `voting-crypto-deps` (zodl-inc/voting-circuits `60cafc31`)
-  and `zakura-wallet-lib` (zodl-inc/zakura-wallet-libraries `38d3d9dd`) come from git the same way. This state must
-  not be released.
+  and `zakura-wallet-lib` (zodl-inc/zakura-wallet-libraries `0d3b0c45`) come from git the same way. This state must
+  not be released. The pinned crates now carry ZIP 333 post-quantum transparent key derivation; the SDK does not use
+  it yet.
 - Fees: proposals and the Orchard to Ironwood migration engine now use the height-based ZIP 317 fee from upstream.
   The ZIP 2009 reduction (mainnet 3,590,000, testnet 4,465,026, both already passed) makes sends and migrations pay
   1,000 zatoshi per logical action instead of 5,000. The SDK's own fixed-fee helpers (migration dust threshold and

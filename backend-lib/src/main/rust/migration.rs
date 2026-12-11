@@ -668,7 +668,7 @@ fn commit_or_reuse<R: CryptoRng>(
                 .transactions()
                 .iter()
                 .filter(|t| matches!(t.state(), MigrationTxState::AwaitingSignature))
-                .map(|t| (t.id(), t.pczt().clone()))
+                .filter_map(|t| Some((t.id(), t.pczt()?.to_vec())))
                 .collect();
             return Ok((state, unsigned));
         }
@@ -1555,7 +1555,10 @@ fn finalize_note_split(
         .iter()
         .find(|t| t.id() == id)
         .expect("just proved above");
-    let bytes = tx.pczt().to_vec();
+    let bytes = tx
+        .pczt()
+        .ok_or_else(|| anyhow!("proven note-split transaction {:?} has no PCZT", id))?
+        .to_vec();
     let extracted = pczt::roles::tx_extractor::TransactionExtractor::new(
         pczt::Pczt::parse(&bytes).map_err(|e| anyhow!("parse proven note-split pczt: {:?}", e))?,
     )
@@ -1925,7 +1928,7 @@ fn reconcile_invalidated(
         if !matches!(tx.state(), MigrationTxState::Proved) {
             continue;
         }
-        let Some(txid_bytes) = pczt_txid(&mut *rng, tx.pczt()) else {
+        let Some(txid_bytes) = tx.pczt().and_then(|bytes| pczt_txid(&mut *rng, bytes)) else {
             continue;
         };
         let txid = zcash_protocol::TxId::from_bytes(txid_bytes);
@@ -2914,7 +2917,9 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_
             DueTransferResult::Ready(tx) => {
                 // `Proved` carries the fully witnessed/anchored/proven PCZT bytes (installed by
                 // `finalizeReadyTransfersNative`'s `try_prove`) — extract the txid directly from them.
-                let bytes = tx.pczt();
+                let bytes = tx
+                    .pczt()
+                    .ok_or_else(|| anyhow!("proven transfer {:?} has no PCZT", tx.id()))?;
                 let extracted = pczt::roles::tx_extractor::TransactionExtractor::new(
                     pczt::Pczt::parse(bytes)
                         .map_err(|e| anyhow!("parse proven transfer pczt: {:?}", e))?,
@@ -3743,7 +3748,7 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_
             state
                 .transactions()
                 .iter()
-                .map(|t| (t.state(), &t.pczt()[..])),
+                .filter_map(|t| Some((t.state(), t.pczt()?))),
             next_height,
             fully_scanned,
         );
@@ -5642,12 +5647,14 @@ mod next_due_transfer_tests {
         MigrationTransaction::from_parts(
             MigrationTransferId::new(id),
             MigrationTxKind::Transfer { crossing: 0 },
-            vec![0u8; 32], // dummy pczt
-            vec![],        // no deps
+            Some(zcash_pool_migration::engine::BuiltTransaction::from_parts(
+                vec![0u8; 32],
+                zcash_protocol::TxId::from_bytes([id as u8; 32]),
+            )), // dummy pczt
+            vec![], // no deps
             BlockHeight::from_u32(scheduled),
             BlockHeight::from_u32(expiry),
             Some(BlockHeight::from_u32(scheduled.saturating_sub(10))), // anchor_boundary
-            zcash_protocol::TxId::from_bytes([id as u8; 32]),
             state,
             None,
             None,
@@ -5655,6 +5662,7 @@ mod next_due_transfer_tests {
             None,
             None, // orchard_change
         )
+        .expect("a built state carries a built transaction")
     }
 
     fn preparation(
@@ -5666,12 +5674,14 @@ mod next_due_transfer_tests {
         MigrationTransaction::from_parts(
             MigrationTransferId::new(id),
             MigrationTxKind::Preparation { layer: 0, index: 0 },
-            vec![0u8; 32], // dummy pczt
-            vec![],        // no deps
+            Some(zcash_pool_migration::engine::BuiltTransaction::from_parts(
+                vec![0u8; 32],
+                zcash_protocol::TxId::from_bytes([id as u8; 32]),
+            )), // dummy pczt
+            vec![], // no deps
             BlockHeight::from_u32(scheduled),
             BlockHeight::from_u32(expiry),
             Some(BlockHeight::from_u32(scheduled.saturating_sub(10))), // anchor_boundary
-            zcash_protocol::TxId::from_bytes([id as u8; 32]),
             state,
             None,
             None,
@@ -5679,6 +5689,7 @@ mod next_due_transfer_tests {
             None,
             None, // orchard_change
         )
+        .expect("a built state carries a built transaction")
     }
 
     /// Drives the real, delegated `next_due_transfer_result` over a fresh in-memory store built
@@ -5769,19 +5780,22 @@ mod next_due_transfer_tests {
         let signed_tx = MigrationTransaction::from_parts(
             MigrationTransferId::new(1),
             MigrationTxKind::Transfer { crossing: 0 },
-            vec![0u8; 32], // dummy pczt
-            vec![],        // no deps
+            Some(zcash_pool_migration::engine::BuiltTransaction::from_parts(
+                vec![0u8; 32],
+                zcash_protocol::TxId::from_bytes([1u8; 32]),
+            )), // dummy pczt
+            vec![], // no deps
             BlockHeight::from_u32(scheduled),
             BlockHeight::from_u32(3000),
             Some(BlockHeight::from_u32(980)), // anchor_boundary: settled well ahead of `scheduled`
-            zcash_protocol::TxId::from_bytes([1u8; 32]),
             MigrationTxState::Signed,
             None,
             None,
             vec![[1u8; 32]],
             None,
             None, // orchard_change
-        );
+        )
+        .expect("a built state carries a built transaction");
         let mut signed_state = make_state(MigrationStatus::InProgress, vec![signed_tx]);
         assert!(
             matches!(
@@ -6107,12 +6121,14 @@ mod next_due_transfer_delegation_tests {
         MigrationTransaction::from_parts(
             MigrationTransferId::new(id),
             MigrationTxKind::Transfer { crossing: 0 },
-            vec![0u8; 32], // dummy pczt
-            vec![],        // no deps
+            Some(zcash_pool_migration::engine::BuiltTransaction::from_parts(
+                vec![0u8; 32],
+                zcash_protocol::TxId::from_bytes([id as u8; 32]),
+            )), // dummy pczt
+            vec![], // no deps
             BlockHeight::from_u32(scheduled),
             BlockHeight::from_u32(expiry),
             Some(BlockHeight::from_u32(scheduled.saturating_sub(10))), // anchor_boundary
-            zcash_protocol::TxId::from_bytes([id as u8; 32]),
             MigrationTxState::Proved,
             None,
             Some(unsatisfiable),
@@ -6120,6 +6136,7 @@ mod next_due_transfer_delegation_tests {
             None,
             None, // orchard_change
         )
+        .expect("a built state carries a built transaction")
     }
 
     /// Drives the OLD hand-rolled filter (pre-delegation), preserved here only as the fixed
@@ -6451,12 +6468,14 @@ mod record_transfer_result_tests {
         MigrationTransaction::from_parts(
             MigrationTransferId::new(id),
             MigrationTxKind::Transfer { crossing: 0 },
-            vec![0u8; 32],
+            Some(zcash_pool_migration::engine::BuiltTransaction::from_parts(
+                vec![0u8; 32],
+                zcash_protocol::TxId::from_bytes([id as u8; 32]),
+            )),
             vec![],
             BlockHeight::from_u32(scheduled),
             BlockHeight::from_u32(expiry),
             Some(BlockHeight::from_u32(scheduled.saturating_sub(10))),
-            zcash_protocol::TxId::from_bytes([id as u8; 32]),
             state,
             None,
             None,
@@ -6464,6 +6483,7 @@ mod record_transfer_result_tests {
             None,
             None, // orchard_change
         )
+        .expect("a built state carries a built transaction")
     }
 
     const ACCOUNT: &[u8] = &[1u8; 16];
@@ -7039,12 +7059,14 @@ mod late_dependency_anchor_tests {
         MigrationTransaction::from_parts(
             MigrationTransferId::new(id),
             MigrationTxKind::Preparation { layer: 0, index: 0 },
-            vec![0u8; 32],
+            Some(zcash_pool_migration::engine::BuiltTransaction::from_parts(
+                vec![0u8; 32],
+                zcash_protocol::TxId::from_bytes([id as u8; 32]),
+            )),
             vec![],
             BlockHeight::from_u32(ANCHOR - 100),
             BlockHeight::from_u32(0), // never expires
-            None,
-            zcash_protocol::TxId::from_bytes([id as u8; 32]), // preparation carries no drawn boundary
+            None,                     // preparation carries no drawn boundary
             state,
             None,
             None,
@@ -7052,6 +7074,7 @@ mod late_dependency_anchor_tests {
             None,
             None, // orchard_change
         )
+        .expect("a built state carries a built transaction")
     }
 
     /// A transfer with a drawn `anchor_boundary` that `depends_on` the given preparation ids.
@@ -7064,7 +7087,10 @@ mod late_dependency_anchor_tests {
         MigrationTransaction::from_parts(
             MigrationTransferId::new(id),
             MigrationTxKind::Transfer { crossing: 0 },
-            vec![0u8; 32],
+            Some(zcash_pool_migration::engine::BuiltTransaction::from_parts(
+                vec![0u8; 32],
+                zcash_protocol::TxId::from_bytes([id as u8; 32]),
+            )),
             depends_on
                 .into_iter()
                 .map(MigrationTransferId::new)
@@ -7072,7 +7098,6 @@ mod late_dependency_anchor_tests {
             BlockHeight::from_u32(anchor + 50), // broadcast after the anchor settles
             BlockHeight::from_u32(0),           // never expires (isolate the anchor logic)
             Some(BlockHeight::from_u32(anchor)),
-            zcash_protocol::TxId::from_bytes([id as u8; 32]),
             state,
             None,
             None,
@@ -7080,6 +7105,7 @@ mod late_dependency_anchor_tests {
             None,
             None, // orchard_change
         )
+        .expect("a built state carries a built transaction")
     }
 
     pub(super) fn state_with(transactions: Vec<MigrationTransaction>) -> MigrationState {
@@ -7623,7 +7649,10 @@ mod state_machine_trace_tests {
                     MigrationTransaction::from_parts(
                         MigrationTransferId::new(s.id),
                         s.kind,
-                        vec![0u8; 32],
+                        Some(zcash_pool_migration::engine::BuiltTransaction::from_parts(
+                            vec![0u8; 32],
+                            zcash_protocol::TxId::from_bytes([s.id as u8; 32]),
+                        )),
                         s.deps
                             .iter()
                             .map(|d| MigrationTransferId::new(*d))
@@ -7631,7 +7660,6 @@ mod state_machine_trace_tests {
                         BlockHeight::from_u32(s.scheduled),
                         BlockHeight::from_u32(EXPIRY),
                         s.boundary.map(BlockHeight::from_u32),
-                        zcash_protocol::TxId::from_bytes([s.id as u8; 32]),
                         *st,
                         None,   // lock_owner
                         None,   // unsatisfiable
@@ -7639,6 +7667,7 @@ mod state_machine_trace_tests {
                         None,   // broadcast_failure_at
                         None,   // orchard_change
                     )
+                    .expect("a built state carries a built transaction")
                 })
                 .collect();
             let note_split = DenominationPlan::from_stored_parts(
@@ -8153,12 +8182,14 @@ mod state_machine_trace_tests {
         let unsatisfiable_transfer = MigrationTransaction::from_parts(
             MigrationTransferId::new(0),
             MigrationTxKind::Transfer { crossing: 0 },
-            vec![0u8; 32],
+            Some(zcash_pool_migration::engine::BuiltTransaction::from_parts(
+                vec![0u8; 32],
+                zcash_protocol::TxId::from_bytes([9; 32]),
+            )),
             vec![], // depends_on
             BlockHeight::from_u32(1_000),
             BlockHeight::from_u32(EXPIRY),
             Some(BlockHeight::from_u32(1_000)),
-            zcash_protocol::TxId::from_bytes([9; 32]),
             MigrationTxState::Signed,
             None, // lock_owner
             Some((
@@ -8168,7 +8199,8 @@ mod state_machine_trace_tests {
             vec![], // spend_nullifiers
             None,   // broadcast_failure_at
             None,   // orchard_change
-        );
+        )
+        .expect("a built state carries a built transaction");
 
         let mut state = MigrationState::from_parts(
             MigrationStatus::Committed,
@@ -8659,12 +8691,14 @@ mod wallet_rewind_tests {
         let tx = MigrationTransaction::from_parts(
             MigrationTransferId::new(1),
             MigrationTxKind::Transfer { crossing: 0 },
-            vec![0u8; 32], // dummy pczt — never proved/broadcast/read as PCZT bytes here
-            vec![],        // no dependencies
+            Some(zcash_pool_migration::engine::BuiltTransaction::from_parts(
+                vec![0u8; 32],
+                txid,
+            )), // dummy pczt — never proved/broadcast/read as PCZT bytes here
+            vec![], // no dependencies
             mined_height,
             mined_height + 100,
             Some(mined_height - 10), // anchor_boundary
-            txid,
             MigrationTxState::Mined {
                 txid,
                 height: mined_height,
@@ -8674,7 +8708,8 @@ mod wallet_rewind_tests {
             vec![[7u8; 32]],
             None,
             None, // orchard_change
-        );
+        )
+        .expect("a built state carries a built transaction");
         MigrationState::from_parts(
             MigrationStatus::InProgress,
             note_split(),
@@ -8889,12 +8924,14 @@ mod preparation_anchor_deferral_tests {
         MigrationTransaction::from_parts(
             MigrationTransferId::new(0),
             MigrationTxKind::Preparation { layer: 0, index: 0 },
-            vec![0u8; 32],
+            Some(zcash_pool_migration::engine::BuiltTransaction::from_parts(
+                vec![0u8; 32],
+                zcash_protocol::TxId::from_bytes([0; 32]),
+            )),
             vec![],
             BlockHeight::from_u32(BIRTHDAY + 40),
             BlockHeight::from_u32(BIRTHDAY + 80),
             None,
-            zcash_protocol::TxId::from_bytes([0; 32]),
             MigrationTxState::Signed,
             None,
             None,
@@ -8902,6 +8939,7 @@ mod preparation_anchor_deferral_tests {
             None,
             None,
         )
+        .expect("a built state carries a built transaction")
     }
 
     #[test]

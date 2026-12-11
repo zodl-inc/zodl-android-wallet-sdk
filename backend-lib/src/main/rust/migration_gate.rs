@@ -57,8 +57,10 @@ pub(crate) fn upgrade_verdict<'a, P: Parameters>(
     let next_branch = u32::from(BranchId::for_height(params, next_height));
     let mut awaiting_scan = false;
     for (state, pczt) in rows {
-        // A transaction that was never proved or broadcast cannot have reached the network.
+        // A transaction that was never proved or broadcast cannot have reached the network. A
+        // planned one is not built yet, so it carries no branch to be stranded on.
         let may_have_been_sent = match state {
+            MigrationTxState::Planned => continue,
             MigrationTxState::AwaitingSignature | MigrationTxState::Signed => false,
             MigrationTxState::Proved | MigrationTxState::Broadcast { .. } => true,
             MigrationTxState::Mined { .. } => continue,
