@@ -386,8 +386,9 @@ zip321 = { git = "https://github.com/zcash/librustzcash", rev = "15e2d9cbcd865df
 # them needs are repeated here.
 #
 # zodl-slipstream 0.8.0 lives in the private zodl-inc/slipstream-internal repository (branch
-# feature/nu8), fetched over SSH: building with the `slipstream` feature needs a GitHub SSH key
-# with access to that repository.
+# feature/nu8), fetched over SSH. Cargo resolves every patch source and the lockfile pins it
+# whatever features are on, so every build of backend-lib needs a GitHub SSH key with access to
+# that repository. CI gets access through the App token rewrite in .github/actions/setup/action.yml.
 zodl-slipstream = { git = "ssh://git@github.com/zodl-inc/slipstream-internal.git", rev = "43cef40682af2c472e3fea991f35ec074cfd7ca1" }
 # Branch feature/nu8.
 pczt_ledger = { git = "https://github.com/zodl-inc/pczt-ledger", rev = "8b2b44f57fcae0b79947c99bcdf8609755804812" }
