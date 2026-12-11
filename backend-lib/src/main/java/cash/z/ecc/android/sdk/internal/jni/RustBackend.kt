@@ -676,10 +676,7 @@ class RustBackend private constructor(
 
     override fun isValidTexAddr(addr: String) = isValidTexAddress(addr, networkId = networkId)
 
-    override fun getBranchIdForHeight(height: Long): Long {
-        requireValidHeight(height, "height")
-        return branchIdForHeight(height, networkId = networkId)
-    }
+    override fun getBranchIdForHeight(height: Long): Long = consensusBranchIdForHeight(height, networkId)
 
     /**
      * Exposes all of the librustzcash functions along with helpers for loading the static library.
@@ -724,6 +721,31 @@ class RustBackend private constructor(
                 onLibraryLoaded?.invoke()
             }
         }
+
+        /**
+         * The consensus branch ID of the block at [height] on the network [networkId], by the consensus rules of
+         * the linked librustzcash. It needs no wallet, only the loaded library ([loadLibrary]); without it the
+         * call throws.
+         */
+        fun consensusBranchIdForHeight(
+            height: Long,
+            networkId: Int
+        ): Long {
+            requireValidHeight(height, "height")
+            return branchIdForHeight(height, networkId = networkId)
+        }
+
+        /**
+         * The activation height of the network upgrade [upgrade] on the network [networkId], by the consensus rules
+         * of the linked librustzcash, or null when the upgrade has no activation height on that network. [upgrade]
+         * selects the upgrade by the code `parse_network_upgrade` in the Rust layer reads. It needs no wallet, only
+         * the loaded library ([loadLibrary]); without it, or for a network or upgrade the Rust layer does not know,
+         * the call throws.
+         */
+        fun networkUpgradeActivationHeight(
+            networkId: Int,
+            upgrade: Int
+        ): Long? = activationHeight(networkId = networkId, upgrade = upgrade).takeIf { it >= 0 }
 
         /**
          * Loads the library and initializes path variables. Although it is best to only call this
@@ -1198,6 +1220,12 @@ class RustBackend private constructor(
         private external fun branchIdForHeight(
             height: Long,
             networkId: Int
+        ): Long
+
+        @JvmStatic
+        private external fun activationHeight(
+            networkId: Int,
+            upgrade: Int
         ): Long
     }
 }

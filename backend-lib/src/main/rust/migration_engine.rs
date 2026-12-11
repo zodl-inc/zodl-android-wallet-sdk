@@ -3,12 +3,11 @@
 //!
 //! This is deliberately a separate, thinner adapter than `zcash_pool_migration::wallet::
 //! WalletMigration`. `Backend` never holds spending authority (matching upstream's
-//! `MigrationCrypto::orchard_fvk` contract, which is infallible and takes no spending key): the
-//! account's Orchard full viewing key is resolved once, from the account's stored UFVK, at
-//! construction time, and cached so `orchard_fvk()` can hand back a reference. Signing, where
-//! needed, is an argument the caller passes directly to `commit_preparation` (see `migration.rs`),
-//! derived from a `UnifiedSpendingKey` decoded at the JNI boundary — `Backend` itself never sees
-//! it.
+//! `MigrationCrypto::ufvk` contract, which is infallible and takes no spending key): the
+//! account's stored UFVK is resolved once at construction time, and cached so `ufvk()` can hand
+//! back a reference. Signing, where needed, is an argument the caller passes directly to
+//! `commit_preparation` (see `migration.rs`), derived from a `UnifiedSpendingKey` decoded at the
+//! JNI boundary — `Backend` itself never sees it.
 
 use std::convert::Infallible;
 
@@ -25,6 +24,7 @@ use zcash_client_backend::data_api::{Account, InputSource, WalletRead, WalletWri
 use zcash_client_backend::fees::StandardFeeRule;
 use zcash_client_backend::proposal::Proposal;
 use zcash_client_sqlite::AccountUuid;
+use zcash_keys::keys::UnifiedFullViewingKey;
 use zcash_protocol::ShieldedPool;
 use zcash_protocol::consensus::{BlockHeight, Network, Parameters};
 use zcash_protocol::value::Zatoshis;
@@ -36,6 +36,7 @@ use zcash_pool_migration::engine::{
     MigrationBackend, MigrationCrypto, MigrationState, MigrationTransaction, MigrationTransferId,
     MigrationTxState, PoolMigrationRead, PoolMigrationWrite, ProvedTransaction,
 };
+use zcash_pool_migration::pools::crossing::OrchardToIronwood;
 use zcash_pool_migration::satisfiability::{ReorgSettleDepth, StepSatisfiability};
 use zcash_pool_migration::scheduling::SchedulingParams;
 use zcash_protocol::TxId;
@@ -67,11 +68,11 @@ pub type EngineError = anyhow::Error;
 pub struct Backend<'a, W> {
     wallet: &'a W,
     account: AccountUuid,
-    /// The account's Orchard full viewing key, resolved once at construction (see
-    /// `MigrationCrypto::orchard_fvk`'s contract: infallible, because the backend is handed this
-    /// key rather than going to look for one on every call). `None` for an account whose unified
-    /// key carries no Orchard component.
-    orchard_fvk: Option<FullViewingKey>,
+    /// The account's unified full viewing key, resolved once at construction (see
+    /// `MigrationCrypto::ufvk`'s contract: infallible, because the backend is handed this key
+    /// rather than going to look for one on every call). The migration takes both its Orchard
+    /// source key and its Ironwood destination key from it.
+    ufvk: UnifiedFullViewingKey,
     /// Whether the account's `key_source` matches [`KEYSTONE_KEY_SOURCE`] — see that constant's
     /// doc for the cross-repo string-matching risk. Only Keystone signing has a per-round
     /// QR-scanning cost; zodl's own accounts sign everything in one pass regardless of action
@@ -84,7 +85,7 @@ pub struct Backend<'a, W> {
     /// transaction's outputs (needing `params`) and stamps the sent-transaction time (needing the
     /// clock). Both are unused by the read/write-state methods.
     store: PoolMigrations<&'a mut Connection, Network, SystemClock>,
-    /// The spendable-note snapshot every `resolve_wallet_note`/`spendable_orchard_note_values`
+    /// The spendable-note snapshot every `resolve_wallet_note`/`spendable_source_note_values`
     /// read is served from, filled on first use — see `spendable_orchard` (MOB-1669, 2026-08-10:
     /// this used to re-run `select_unspent_notes` from scratch on EVERY call, confirmed live as
     /// the ~7s-per-call cost behind "Android took 3.5 minutes to generate 3 batched QRs" — a note
@@ -103,7 +104,9 @@ where
     <W as InputSource>::Error: std::error::Error + Send + Sync + 'static,
 {
     /// Fails if `account` has no row in the wallet's `accounts` table (the store is now scoped to
-    /// the account row, not a per-wallet singleton — see `PoolMigrations::for_account`).
+    /// the account row, not a per-wallet singleton — see `PoolMigrations::for_account`), or if the
+    /// account has no unified full viewing key (this SDK imports accounts only by seed or UFVK, so
+    /// every account has one).
     pub fn new(
         wallet: &'a W,
         account: AccountUuid,
@@ -116,7 +119,10 @@ where
             .get_account(account)
             .map_err(|e| anyhow::anyhow!("account lookup failed: {e}"))?
             .ok_or_else(|| anyhow::anyhow!("unknown account"))?;
-        let orchard_fvk = account_row.ufvk().and_then(|ufvk| ufvk.orchard()).cloned();
+        let ufvk = account_row
+            .ufvk()
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("account has no unified full viewing key"))?;
         let is_keystone = account_row
             .source()
             .key_source()
@@ -124,7 +130,7 @@ where
         Ok(Self {
             wallet,
             account,
-            orchard_fvk,
+            ufvk,
             is_keystone,
             store,
             spendable: std::cell::RefCell::new(None),
@@ -136,6 +142,15 @@ where
     /// whether a run must fit one QR-scanned signing round.
     pub fn is_keystone(&self) -> bool {
         self.is_keystone
+    }
+
+    /// The Orchard component of the account's unified full viewing key, or an error for a key that
+    /// carries none.
+    pub fn orchard_fvk(&self) -> anyhow::Result<FullViewingKey> {
+        self.ufvk
+            .orchard()
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("account has no Orchard full viewing key"))
     }
 
     /// Cancels this account's migration via the real store-level primitive
@@ -213,7 +228,9 @@ where
 {
     type Error = EngineError;
 
-    fn spendable_orchard_note_values(&self) -> Result<Vec<Zatoshis>, Self::Error> {
+    type Crossing = OrchardToIronwood;
+
+    fn spendable_source_note_values(&self) -> Result<Vec<Zatoshis>, Self::Error> {
         self.spendable_orchard()?
             .iter()
             .enumerate()
@@ -247,11 +264,9 @@ where
     <W as WalletRead>::Error: std::error::Error + Send + Sync + 'static,
     <W as InputSource>::Error: std::error::Error + Send + Sync + 'static,
 {
-    type Error = EngineError;
-
-    /// Resolved once at construction (see the `orchard_fvk` field's doc) so this is infallible.
-    fn orchard_fvk(&self) -> Option<&FullViewingKey> {
-        self.orchard_fvk.as_ref()
+    /// Resolved once at construction (see the `ufvk` field's doc) so this is infallible.
+    fn ufvk(&self) -> &UnifiedFullViewingKey {
+        &self.ufvk
     }
 
     /// The account's ZIP 32 derivation as the wallet records it, or `None` for an account held
@@ -288,6 +303,8 @@ where
     <W as InputSource>::Error: std::error::Error + Send + Sync + 'static,
 {
     type Error = EngineError;
+
+    type Crossing = OrchardToIronwood;
 
     fn get_migration(&self) -> Result<Option<MigrationState>, Self::Error> {
         self.store

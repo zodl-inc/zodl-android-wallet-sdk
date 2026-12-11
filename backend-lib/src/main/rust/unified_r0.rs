@@ -177,7 +177,7 @@ fn transparent_and_unknown_items_encode_at_revision_0() {
             .is_equivalent_to(&decoded_ufvk)
     );
 
-    let receiver_item = match ua.transparent().unwrap() {
+    let receiver_item = match ua.transparent().unwrap().legacy().unwrap() {
         TransparentAddress::PublicKeyHash(data) => unified::Receiver::P2pkh(*data),
         TransparentAddress::ScriptHash(data) => unified::Receiver::P2sh(*data),
     };
@@ -236,7 +236,7 @@ fn an_unknown_item_keeps_its_place_at_revision_0() {
 /// at revision 2.
 #[test]
 fn transparent_only_uivk_encodes_at_revision_2() {
-    use transparent::keys::IncomingViewingKey as _;
+    use zcash_keys::keys::transparent::IncomingViewingKey as _;
 
     let usk =
         UnifiedSpendingKey::from_seed(&MAIN_NETWORK, &[7u8; 32], zip32::AccountId::ZERO).unwrap();
@@ -272,7 +272,7 @@ fn ua_with_expiry_metadata_encodes_at_revision_2() {
         .default_address(UnifiedAddressRequest::AllAvailableKeys)
         .unwrap();
 
-    let transparent_item = match ua.transparent().unwrap() {
+    let transparent_item = match ua.transparent().unwrap().legacy().unwrap() {
         TransparentAddress::PublicKeyHash(data) => unified::Receiver::P2pkh(*data),
         TransparentAddress::ScriptHash(data) => unified::Receiver::P2sh(*data),
     };

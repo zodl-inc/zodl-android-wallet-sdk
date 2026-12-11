@@ -7,6 +7,7 @@ import cash.z.ecc.android.sdk.internal.model.ProposalUnsafe
  *
  * @param inner the type-unsafe Proposal protobuf received across the FFI.
  */
+@Suppress("TooManyFunctions")
 class Proposal(
     private val inner: ProposalUnsafe
 ) {
@@ -72,6 +73,36 @@ class Proposal(
      * [ProposalUnsafe.usesOrchardInputs] for exactly what's (and isn't) detected.
      */
     fun usesOrchardInputs(): Boolean = inner.usesOrchardInputs()
+
+    /**
+     * Returns the value this proposal draws from [pool], before the fee. [TransactionPool.PQ_TRANSPARENT] is never a
+     * source of a PQ migration, but a payment may spend it once core can (see [usesPqTransparentInputs]).
+     *
+     * It counts whole notes spent, so for a partial move it is larger than the amount picked by the change
+     * ([changeAmount], an aggregate over all pools). When exactly one pool is drawn partially, the amount picked from
+     * that pool is `amountDrawnFrom(pool) - changeAmount()`. The net moved overall is [totalPaymentAmount].
+     */
+    fun amountDrawnFrom(pool: TransactionPool): Zatoshi =
+        Zatoshi(
+            when (pool) {
+                TransactionPool.TRANSPARENT -> inner.valueDrawnFrom(ProposalUnsafe.SourcePool.TRANSPARENT)
+                TransactionPool.SAPLING -> inner.valueDrawnFrom(ProposalUnsafe.SourcePool.SAPLING)
+                TransactionPool.ORCHARD -> inner.valueDrawnFrom(ProposalUnsafe.SourcePool.ORCHARD)
+                TransactionPool.IRONWOOD -> inner.valueDrawnFrom(ProposalUnsafe.SourcePool.IRONWOOD)
+                TransactionPool.PQ_TRANSPARENT -> inner.valueDrawnFromPqTransparent()
+            }
+        )
+
+    /**
+     * Returns whether this proposal spends PQ transparent funds, which makes the amount and the PQ transparent address
+     * public. The app warns before such a Send, Pay or Swap.
+     *
+     * RUST-PQ(spend-input): `false` today, see `ProposalUnsafe.valueDrawnFromPqTransparent`.
+     */
+    fun usesPqTransparentInputs(): Boolean = amountDrawnFrom(TransactionPool.PQ_TRANSPARENT).value > 0L
+
+    /** Returns the value that comes back to the wallet as change, such as the rest of a partial shielded move. */
+    fun changeAmount(): Zatoshi = Zatoshi(inner.changeValue())
 
     fun toPrettyString(): String = "Transaction count: ${transactionCount()}, Total fee required: ${totalFeeRequired()}"
 }

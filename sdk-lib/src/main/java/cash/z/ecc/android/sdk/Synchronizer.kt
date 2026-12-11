@@ -48,6 +48,7 @@ import cash.z.ecc.android.sdk.model.ObserveFiatCurrencyResult
 import cash.z.ecc.android.sdk.model.OvkPolicy
 import cash.z.ecc.android.sdk.model.Pczt
 import cash.z.ecc.android.sdk.model.PercentDecimal
+import cash.z.ecc.android.sdk.model.PqDraw
 import cash.z.ecc.android.sdk.model.Proposal
 import cash.z.ecc.android.sdk.model.RawTransaction
 import cash.z.ecc.android.sdk.model.RecipientAddress
@@ -57,6 +58,7 @@ import cash.z.ecc.android.sdk.model.SubmitRejection
 import cash.z.ecc.android.sdk.model.TransactionId
 import cash.z.ecc.android.sdk.model.TransactionOutput
 import cash.z.ecc.android.sdk.model.TransactionOverview
+import cash.z.ecc.android.sdk.model.TransactionPool
 import cash.z.ecc.android.sdk.model.TransactionRecipient
 import cash.z.ecc.android.sdk.model.TransactionSizeBound
 import cash.z.ecc.android.sdk.model.TransactionSubmitResult
@@ -221,6 +223,16 @@ interface Synchronizer {
      * transaction has not yet occurred.
      */
     val latestBirthdayHeight: BlockHeight?
+
+    /**
+     * Whether proposals for payments may spend the account's PQ transparent funds, when the shielded funds do not
+     * cover them. While it is `false`, spendable values and proposals leave PQ transparent funds out.
+     *
+     * RUST-PQ(spend): turn this on (in `SdkSynchronizer`) once core can select PQ transparent inputs under a spend
+     * policy (shielded first, PQ only if needed) and `Proposal.usesPqTransparentInputs` reports them.
+     */
+    val supportsPqSpending: Boolean
+        get() = false
 
     /**
      * Creates transactions without submitting them and submits created transactions
@@ -456,6 +468,42 @@ interface Synchronizer {
      */
     @Throws(RustLayerException.GetAddressException::class)
     suspend fun getTransparentAddress(account: Account): String
+
+    /**
+     * Gets the account's PQ transparent address, the one-time target of the post-quantum migration and the Receive
+     * screen's PQ card. It is always the same address; there is no rotation at launch.
+     *
+     * @return the address, or `null` while it is not available: before NU8, or while this wallet cannot derive it.
+     */
+    suspend fun getPqTransparentAddress(account: Account): String? = null
+
+    /**
+     * Proposes moving funds of [account] to its own PQ transparent address, in one transaction.
+     *
+     * [sources] maps each pool to move to how much of it moves; pools missing from the map are untouched, so test for
+     * membership with `containsKey`. [TransactionPool.TRANSPARENT] only accepts [PqDraw.All] (it always moves in
+     * full), [TransactionPool.PQ_TRANSPARENT] is never a source. The fee comes out of what arrives, so any amount up to
+     * a pool's spendable balance in [AccountBalance] is valid and the app does no fee math: read the fee from
+     * [Proposal.totalFeeRequired] and the per-pool draw from [Proposal.amountDrawnFrom] (whole notes; see its KDoc for
+     * a partial move).
+     *
+     * Submit with [createProposedTransactions]. Hardware wallets (Keystone, Ledger) and view-only accounts have no PQ
+     * migration.
+     *
+     * @throws TransactionEncoderException.PqMigrationNothingSelectedException if [sources] moves nothing
+     * @throws TransactionEncoderException.PqMigrationInvalidSourceException if a source is not allowed
+     * @throws TransactionEncoderException.PqMigrationAmountExceedsSpendableException if an amount is above its pool's
+     * spendable balance
+     * @throws TransactionEncoderException.PqMigrationAmountBelowFeeException if the fee would swallow the whole move
+     * @throws TransactionEncoderException.PqMigrationNotActiveException if the migration is not available yet
+     * @throws TransactionEncoderException.PqMigrationMixedInputsUnsupportedException if core cannot build the
+     * selection as one transaction
+     * @throws TransactionEncoderException.ProposalSyncRequiredException if the wallet must sync further first
+     */
+    suspend fun proposePqMigration(
+        account: Account,
+        sources: Map<TransactionPool, PqDraw>
+    ): Proposal = throw TransactionEncoderException.PqMigrationNotActiveException
 
     /**
      * Creates a signed Coinbase Onramp buy session request for an external transparent address of

@@ -1,0 +1,437 @@
+package cash.z.ecc.android.sdk
+
+import cash.z.ecc.android.sdk.exception.TransactionEncoderException
+import cash.z.ecc.android.sdk.internal.model.ProposalUnsafe
+import cash.z.ecc.android.sdk.internal.validatePqSources
+import cash.z.ecc.android.sdk.model.Account
+import cash.z.ecc.android.sdk.model.AccountBalance
+import cash.z.ecc.android.sdk.model.AccountUuid
+import cash.z.ecc.android.sdk.model.CreatedTransaction
+import cash.z.ecc.android.sdk.model.FirstClassByteArray
+import cash.z.ecc.android.sdk.model.OvkPolicy
+import cash.z.ecc.android.sdk.model.Pczt
+import cash.z.ecc.android.sdk.model.PqDraw
+import cash.z.ecc.android.sdk.model.PqTransparentBalance
+import cash.z.ecc.android.sdk.model.Proposal
+import cash.z.ecc.android.sdk.model.TransactionId
+import cash.z.ecc.android.sdk.model.TransactionOverview
+import cash.z.ecc.android.sdk.model.TransactionPool
+import cash.z.ecc.android.sdk.model.TransactionSizeBound
+import cash.z.ecc.android.sdk.model.TransactionState
+import cash.z.ecc.android.sdk.model.TransactionSubmitResult
+import cash.z.ecc.android.sdk.model.UnifiedSpendingKey
+import cash.z.ecc.android.sdk.model.WalletBalance
+import cash.z.ecc.android.sdk.model.Zatoshi
+import cash.z.ecc.android.sdk.model.Zip318Kind
+import co.electriccoin.lightwallet.client.model.LightWalletEndpoint
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.math.BigDecimal
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
+
+/**
+ * A [Synchronizer] that fakes the post-quantum transparent migration on top of a real one, until core can do it.
+ *
+ * Everything not related to PQ goes to [inner]. For PQ it answers [getPqTransparentAddress] with [inner]'s address
+ * when there is one and a fixed address otherwise, builds a synthetic [Proposal] in [proposePqMigration], intercepts
+ * [createProposedTransactions] for the proposals it minted, and overlays [walletBalances] and [allTransactions] with
+ * the effect of the fake move: the drawn funds leave their pools at once, arrive as `pqTransparent.pending` and become
+ * `pqTransparent.spendable` after [confirmationDelayMillis]. Nothing reaches the chain.
+ *
+ * The mock recognises its proposals by object identity, because [Proposal] has no `equals`/`hashCode`: callers must
+ * pass back the same instance [proposePqMigration] returned.
+ *
+ * RUST-PQ(mock): the whole class goes away once `SdkSynchronizer` implements the PQ members on core. Each place that
+ * pretends to be core carries its own RUST-PQ marker.
+ */
+@Suppress("TooManyFunctions", "LongParameterList")
+class PqMockSynchronizer(
+    /** The real synchronizer this one decorates; callers that need the concrete type unwrap it from here. */
+    val inner: Synchronizer,
+    private val scope: CoroutineScope,
+    private val confirmationDelayMillis: Long = DEFAULT_CONFIRMATION_DELAY_MILLIS,
+    /** How long a submit takes, so the app's "Moving" screen is visible. */
+    private val submitDelayMillis: Long = DEFAULT_SUBMIT_DELAY_MILLIS,
+    private val pqAddress: String? = MOCK_PQ_ADDRESS,
+    private val fee: Zatoshi = MOCK_FEE,
+    /**
+     * When set, an account whose real transparent balance is below it shows this much instead, so a tester with only
+     * shielded funds still sees the Transparent row of Select Funds. The extra amount is as fake as the PQ address.
+     */
+    private val demoTransparent: Zatoshi? = null
+) : Synchronizer by inner {
+    private data class Minted(
+        val accountUuid: AccountUuid,
+        val drawn: Map<TransactionPool, Zatoshi>,
+        val received: Zatoshi,
+        val fee: Zatoshi
+    )
+
+    private data class Effect(
+        val drawn: Map<TransactionPool, Zatoshi> = emptyMap(),
+        val pending: Zatoshi = Zatoshi(0),
+        val spendable: Zatoshi = Zatoshi(0)
+    )
+
+    private data class MockTransaction(
+        val accountUuid: AccountUuid,
+        val overview: TransactionOverview
+    )
+
+    private data class State(
+        val effects: Map<AccountUuid, Effect> = emptyMap(),
+        val transactions: List<MockTransaction> = emptyList()
+    )
+
+    /** A proposal this mock minted, built into a transaction that waits to be submitted. */
+    private data class Created(
+        val proposal: Proposal,
+        val move: Minted
+    )
+
+    private val minted = ConcurrentHashMap<Proposal, Minted>()
+    private val created = ConcurrentHashMap<FirstClassByteArray, Created>()
+    private val txCounter = AtomicInteger()
+
+    /** Bumped by [reset]: a confirmation scheduled before it is dropped, not applied to a clean state. */
+    private val generation = AtomicInteger()
+    private val state = MutableStateFlow(State())
+
+    private val failNext = MutableStateFlow(false)
+
+    /** When `true`, the next submit of a mocked proposal fails (then resets), to drive the failure UI. */
+    var failNextSubmit: Boolean
+        get() = failNext.value
+        set(value) {
+            failNext.value = value
+        }
+
+    /** [failNextSubmit] as a flow, so a debug screen can show whether the failure is still armed. */
+    val failNextSubmitFlow: StateFlow<Boolean> get() = failNext
+
+    /**
+     * Forgets everything the mock faked (moved funds, pending amounts, fake transactions, proposals it handed out and
+     * a pending [failNextSubmit]) so the PQ flow can be run again from the start. The wallet itself is untouched.
+     */
+    fun reset() {
+        minted.clear()
+        created.clear()
+        failNextSubmit = false
+        generation.incrementAndGet()
+        state.value = State()
+    }
+
+    override val walletBalances: StateFlow<Map<AccountUuid, AccountBalance>?> =
+        combine(inner.walletBalances, state) { balances, current -> overlay(balances, current) }
+            .stateIn(scope, SharingStarted.Eagerly, overlay(inner.walletBalances.value, state.value))
+
+    override val allTransactions: Flow<List<TransactionOverview>> =
+        combine(inner.allTransactions, state) { transactions, current ->
+            current.transactions.map { it.overview } + transactions
+        }
+
+    override suspend fun getTransactions(accountUuid: AccountUuid): Flow<List<TransactionOverview>> =
+        combine(inner.getTransactions(accountUuid), state) { transactions, current ->
+            current.transactions.filter { it.accountUuid == accountUuid }.map { it.overview } + transactions
+        }
+
+    /**
+     * RUST-PQ(sign): the app creates and submits through the broadcaster, so the mock has to answer there. A real
+     * `SdkSynchronizer` needs nothing here: core signs the PQ inputs and the usual broadcaster path stays as it is.
+     */
+    override val broadcaster: Broadcaster = MockBroadcaster()
+
+    /**
+     * RUST-PQ(address): core returns the account's real PQ address here (see `SdkSynchronizer`).
+     * Expected: a `tu...` unified address with only the PQ P2SH receiver. The mock returns [inner]'s address when it
+     * has one, and the fixed mock address otherwise. Only the address passes through: proposing and submitting stay
+     * faked even then.
+     */
+    override suspend fun getPqTransparentAddress(account: Account): String? =
+        inner.getPqTransparentAddress(account) ?: pqAddress
+
+    /**
+     * RUST-PQ(proposal): core builds the real proposal here (see `SdkSynchronizer`). Expected: the same shape the
+     * synthetic one has, but with real note-level inputs, a ZIP 317 fee that grows with the number of inputs
+     * (a PQ input is expensive, see the `proposal` row of docs/pq-core-dependencies.md) and, for a partial shielded
+     * move, change back to Ironwood.
+     *
+     * The proposal pays the address [getPqTransparentAddress] resolves. The balance is read fresh from [inner], not
+     * from the cached [walletBalances] value, which can lag right after a start or sync.
+     */
+    override suspend fun proposePqMigration(
+        account: Account,
+        sources: Map<TransactionPool, PqDraw>
+    ): Proposal {
+        val address =
+            getPqTransparentAddress(account) ?: throw TransactionEncoderException.PqMigrationNotActiveException
+        val balance =
+            overlay(inner.walletBalances.value, state.value)?.get(account.accountUuid)
+                ?: throw TransactionEncoderException.ProposalSyncRequiredException(
+                    IllegalStateException("Balances are not known yet")
+                )
+        val drawn = validatePqSources(sources) { spendableOf(balance, it) }
+        val total = drawn.values.sumOf { it.value }
+        if (total <= fee.value) throw TransactionEncoderException.PqMigrationAmountBelowFeeException
+        val received = Zatoshi(total - fee.value)
+        val proposal =
+            Proposal.fromUnsafe(
+                ProposalUnsafe.synthetic(
+                    inputs = drawn.mapNotNull { (pool, value) -> sourceOf(pool)?.let { it to value.value } }.toMap(),
+                    transactionRequest = "zcash:$address?amount=${received.toZecString()}",
+                    fee = fee.value
+                )
+            )
+        minted[proposal] = Minted(account.accountUuid, drawn, received, fee)
+        return proposal
+    }
+
+    override suspend fun createProposedTransactions(
+        proposal: Proposal,
+        usk: UnifiedSpendingKey,
+        ovkPolicy: OvkPolicy,
+        sizeBound: TransactionSizeBound
+    ): Flow<TransactionSubmitResult> {
+        if (!minted.containsKey(proposal)) {
+            return inner.createProposedTransactions(proposal, usk, ovkPolicy, sizeBound)
+        }
+        return flow { emit(submitMock(createMock(proposal).single())) }
+    }
+
+    private fun createMock(proposal: Proposal): List<CreatedTransaction> {
+        val move = requireNotNull(minted[proposal]) { "Not a proposal of the PQ mock" }
+        val counter = txCounter.incrementAndGet()
+        val txId = FirstClassByteArray(ByteArray(TX_ID_SIZE) { index -> mockTxIdByte(counter, index) })
+        created[txId] = Created(proposal, move)
+        return listOf(CreatedTransaction(txId = txId, raw = FirstClassByteArray(MOCK_RAW), expiryHeight = null))
+    }
+
+    /**
+     * Submits a transaction from [createMock]. When [failNextSubmit] is armed it fails once and keeps the proposal and
+     * the transaction, so a retry works like it does against a real server.
+     */
+    private suspend fun submitMock(transaction: CreatedTransaction): TransactionSubmitResult {
+        delay(submitDelayMillis)
+        val pending = requireNotNull(created[transaction.txId]) { "Not a transaction of the PQ mock" }
+        if (failNextSubmit) {
+            failNextSubmit = false
+            return TransactionSubmitResult.Failure(
+                txId = transaction.txId,
+                grpcError = false,
+                code = MOCK_FAILURE_CODE,
+                description = "Mocked PQ migration failure"
+            )
+        }
+        created.remove(transaction.txId)
+        minted.remove(pending.proposal)
+        begin(pending.move, transaction.txId)
+        val scheduledIn = generation.get()
+        scope.launch {
+            delay(confirmationDelayMillis)
+            if (generation.get() == scheduledIn) confirm(pending.move, transaction.txId)
+        }
+        return TransactionSubmitResult.Success(transaction.txId)
+    }
+
+    private inner class MockBroadcaster : Broadcaster {
+        override suspend fun createProposedTransactions(
+            proposal: Proposal,
+            usk: UnifiedSpendingKey,
+            ovkPolicy: OvkPolicy,
+            sizeBound: TransactionSizeBound
+        ): List<CreatedTransaction> =
+            if (minted.containsKey(proposal)) {
+                createMock(proposal)
+            } else {
+                inner.broadcaster.createProposedTransactions(proposal, usk, ovkPolicy, sizeBound)
+            }
+
+        override suspend fun createTransactionFromPczt(
+            pcztWithProofs: Pczt,
+            pcztWithSignatures: Pczt
+        ): List<CreatedTransaction> = inner.broadcaster.createTransactionFromPczt(pcztWithProofs, pcztWithSignatures)
+
+        override suspend fun submit(
+            transaction: CreatedTransaction,
+            endpoint: LightWalletEndpoint
+        ): TransactionSubmitResult =
+            if (created.containsKey(transaction.txId)) {
+                submitMock(transaction)
+            } else {
+                inner.broadcaster.submit(transaction, endpoint)
+            }
+    }
+
+    override suspend fun createPcztFromProposal(
+        accountUuid: AccountUuid,
+        proposal: Proposal,
+        sizeBound: TransactionSizeBound
+    ): Pczt {
+        if (minted.containsKey(proposal)) {
+            throw UnsupportedOperationException("The PQ mock cannot create a PCZT for a hardware wallet.")
+        }
+        return inner.createPcztFromProposal(accountUuid, proposal, sizeBound)
+    }
+
+    private fun begin(
+        move: Minted,
+        txId: FirstClassByteArray
+    ) = state.update { current ->
+        val effect = current.effects[move.accountUuid] ?: Effect()
+        current.copy(
+            effects =
+                current.effects +
+                    (
+                        move.accountUuid to
+                            effect.copy(
+                                drawn = merge(effect.drawn, move.drawn),
+                                pending = Zatoshi(effect.pending.value + move.received.value)
+                            )
+                    ),
+            transactions =
+                listOf(MockTransaction(move.accountUuid, overview(move, txId, TransactionState.Pending))) +
+                    current.transactions
+        )
+    }
+
+    private fun confirm(
+        move: Minted,
+        txId: FirstClassByteArray
+    ) = state.update { current ->
+        val effect = current.effects[move.accountUuid] ?: Effect()
+        current.copy(
+            effects =
+                current.effects +
+                    (
+                        move.accountUuid to
+                            effect.copy(
+                                pending = Zatoshi(effect.pending.value - move.received.value),
+                                spendable = Zatoshi(effect.spendable.value + move.received.value)
+                            )
+                    ),
+            transactions =
+                current.transactions.map {
+                    if (it.overview.txId.value == txId) {
+                        it.copy(overview = it.overview.copy(transactionState = TransactionState.Confirmed))
+                    } else {
+                        it
+                    }
+                }
+        )
+    }
+
+    private fun overview(
+        move: Minted,
+        txId: FirstClassByteArray,
+        transactionState: TransactionState
+    ) = TransactionOverview(
+        txId = TransactionId(txId),
+        minedHeight = null,
+        expiryHeight = null,
+        index = null,
+        raw = null,
+        isSentTransaction = true,
+        netValue = move.fee,
+        totalSpent = Zatoshi(move.received.value + move.fee.value),
+        totalReceived = Zatoshi(0),
+        feePaid = move.fee,
+        isChange = false,
+        receivedNoteCount = 0,
+        sentNoteCount = 1,
+        memoCount = 0,
+        blockTimeEpochSeconds = System.currentTimeMillis() / MILLIS_PER_SECOND,
+        transactionState = transactionState,
+        isShielding = false,
+        spentNoteCount = move.drawn.size,
+        poolCrossingValue = null,
+        isTrusted = true,
+        zip318Kind = Zip318Kind.NOT_CLASSIFIED,
+        pqTransparentReceived = move.received
+    )
+
+    private fun overlay(
+        balances: Map<AccountUuid, AccountBalance>?,
+        current: State
+    ): Map<AccountUuid, AccountBalance>? =
+        balances?.mapValues { (uuid, real) ->
+            val balance = withDemoTransparent(real)
+            val effect = current.effects[uuid] ?: return@mapValues balance
+
+            fun drawn(pool: TransactionPool) = effect.drawn[pool]?.value ?: 0L
+
+            fun WalletBalance.minus(pool: TransactionPool) =
+                copy(available = Zatoshi((available.value - drawn(pool)).coerceAtLeast(0L)))
+            balance.copy(
+                sapling = balance.sapling.minus(TransactionPool.SAPLING),
+                orchard = balance.orchard.minus(TransactionPool.ORCHARD),
+                ironwood = balance.ironwood.minus(TransactionPool.IRONWOOD),
+                unshielded = Zatoshi((balance.unshielded.value - drawn(TransactionPool.TRANSPARENT)).coerceAtLeast(0L)),
+                pqTransparent = PqTransparentBalance(effect.spendable, effect.pending)
+            )
+        }
+
+    private fun withDemoTransparent(balance: AccountBalance) =
+        if (demoTransparent != null && balance.unshielded.value < demoTransparent.value) {
+            balance.copy(unshielded = demoTransparent)
+        } else {
+            balance
+        }
+
+    private fun merge(
+        first: Map<TransactionPool, Zatoshi>,
+        second: Map<TransactionPool, Zatoshi>
+    ) = (first.keys + second.keys).associateWith {
+        Zatoshi((first[it]?.value ?: 0L) + (second[it]?.value ?: 0L))
+    }
+
+    private fun mockTxIdByte(
+        counter: Int,
+        index: Int
+    ): Byte = if (index < Int.SIZE_BYTES) (counter shr (index * BITS_PER_BYTE)).toByte() else MOCK_TX_FILL
+
+    private fun Zatoshi.toZecString() = BigDecimal(value).movePointLeft(ZEC_DECIMALS).toPlainString()
+
+    private fun spendableOf(
+        balance: AccountBalance,
+        pool: TransactionPool
+    ) = when (pool) {
+        TransactionPool.TRANSPARENT -> balance.unshielded
+        TransactionPool.SAPLING -> balance.sapling.available
+        TransactionPool.ORCHARD -> balance.orchard.available
+        TransactionPool.IRONWOOD -> balance.ironwood.available
+        TransactionPool.PQ_TRANSPARENT -> Zatoshi(0)
+    }
+
+    private fun sourceOf(pool: TransactionPool) =
+        when (pool) {
+            TransactionPool.TRANSPARENT -> ProposalUnsafe.SourcePool.TRANSPARENT
+            TransactionPool.SAPLING -> ProposalUnsafe.SourcePool.SAPLING
+            TransactionPool.ORCHARD -> ProposalUnsafe.SourcePool.ORCHARD
+            TransactionPool.IRONWOOD -> ProposalUnsafe.SourcePool.IRONWOOD
+            TransactionPool.PQ_TRANSPARENT -> null
+        }
+
+    companion object {
+        const val MOCK_PQ_ADDRESS = "tu1pqmockaddress0000000000000000000000000000000000000000000000000"
+        val MOCK_FEE = Zatoshi(20_000L)
+        private const val DEFAULT_CONFIRMATION_DELAY_MILLIS = 5_000L
+        private const val DEFAULT_SUBMIT_DELAY_MILLIS = 2_500L
+        private const val TX_ID_SIZE = 32
+        private const val MILLIS_PER_SECOND = 1_000L
+        private const val ZEC_DECIMALS = 8
+        private const val BITS_PER_BYTE = 8
+        private const val MOCK_TX_FILL: Byte = 0x7f
+        private val MOCK_RAW = "pq-mock".toByteArray()
+        private const val MOCK_FAILURE_CODE = -1
+    }
+}

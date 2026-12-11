@@ -7,6 +7,99 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `Zip317.marginalFee(network, targetHeight)` and `Zip317.minimumFee(network, targetHeight)`: the ZIP 317 marginal
+  and minimum fee for a transaction expected to be mined at `targetHeight` on `network`, from librustzcash. For a
+  transaction built now, pass the block after the chain tip. They follow the ZIP 2009 fee reduction.
+- `PqMockSynchronizer.reset()` forgets the faked move (balances, pending amount, fake transactions, proposals) so the
+  PQ flow can be run again.
+- Post-quantum (PQ) transparent migration on `Synchronizer`: `getPqTransparentAddress(account)` (nullable) and
+  `proposePqMigration(account, sources)`, which moves funds of an account to its own PQ transparent address in one
+  transaction. `sources` maps each pool to `PqDraw.All` or `PqDraw.Amount`; submit the returned `Proposal` with
+  `createProposedTransactions` (no hardware-wallet path). Both have defaults, so other `Synchronizer`
+  implementations keep compiling; the default of `proposePqMigration` throws
+  `TransactionEncoderException.PqMigrationNotActiveException`. Core cannot build PQ transactions yet:
+  `SdkSynchronizer` returns no address and throws `PqMigrationNotActiveException`; `PqMockSynchronizer` stands in for
+  development and uses the wrapped synchronizer's PQ address when there is one. `docs/pq-core-dependencies.md` lists what core must deliver.
+- `AccountBalance.pqTransparent` (`PqTransparentBalance`), `TransactionOverview.pqTransparentReceived`,
+  `Proposal.amountDrawnFrom(pool)` and `Proposal.changeAmount()`. The new constructor parameters default, so existing
+  calls keep compiling.
+- `ZcashNetwork.nu8ActivationHeight`, read from the consensus rules of the linked librustzcash: 4,726,000 on
+  testnet, unset on mainnet until NU8 is scheduled there, and null on a custom network or while the native library is
+  not loaded. It is a property, not a constructor parameter, so the constructor keeps its four parameters. Also
+  `ZcashNetwork.NU8_CONSENSUS_BRANCH_ID`.
+- `Proposal.usesPqTransparentInputs()` and `Synchronizer.supportsPqSpending`: hooks for the warning before a payment spends PQ transparent funds. Both report "no" until core can spend those funds.
+- `TransactionEncoderException.PqMigration*Exception` for the typed failures of a PQ migration proposal.
+- `WalletAddress.PqTransparent` wraps an encoded post-quantum transparent address (not validated yet).
+- `MigrationPlanStaleException`: committing a previewed Orchard to Ironwood migration plan that no longer matches the
+  wallet's notes, the fee in effect at the commit height (as across the ZIP 2009 fee reduction) or the build height
+  throws it from `submitNoteSplit`, `signAndStoreMigrationSchedule`, `createUnsignedNoteSplitPczt`,
+  `createUnsignedTransferPczts` and `createUnsignedPreparationPczts`. Nothing is signed or stored; propose again.
+  Its message still contains `StalePlan` (the native failure text follows a fixed lead-in), so callers that match
+  on the message keep working.
+
+### Deprecated
+- `Zip317.marginalFee()` without arguments. It keeps returning 5,000 zatoshi, the marginal fee before ZIP 2009,
+  which is more than transactions pay now. Use `Zip317.marginalFee(network, targetHeight)`.
+
+### Changed
+- `TransactionPool` has a new `PQ_TRANSPARENT` value, so an exhaustive `when` over it needs a branch.
+- The Rust backend builds on the unreleased librustzcash NU8 pre-release generation (librustzcash `5cb957bc`:
+  `zcash_protocol` 0.12.0-pre.1, `zcash_keys` 0.18.0-pre.0, `orchard` 0.17.0-pre.0, `sapling-crypto` 0.10.0-pre.0),
+  with `zodl-slipstream` 0.8.0 (zodl-inc/slipstream-internal `b4b85426`), `pczt_ledger` (zodl-inc/pczt-ledger
+  `1c27fefc`) and `zcash_voting` (zodl-inc/zcash_voting `8bc941e4`) taken from their NU8 branches by
+  `[patch.crates-io]` git revisions. `voting-circuits` and `voting-crypto-deps` (zodl-inc/voting-circuits `60cafc31`)
+  and `zakura-wallet-lib` (zodl-inc/zakura-wallet-libraries `0d3b0c45`) come from git the same way. This state must
+  not be released. The pinned crates now carry ZIP 333 post-quantum transparent key derivation; the SDK does not use
+  it yet. The move also brings:
+  - NU8 activates on testnet at height 4,726,000 in the Rust layer (mainnet NU8 is still unscheduled), so testnet
+    transactions are now built for the NU8 consensus branch (`0x42E13092`). `ZcashNetwork.nu8ActivationHeight` reads
+    that height from the Rust layer, so the post-quantum migration entry points see NU8 as active on testnet from
+    4,726,000.
+  - A new wallet database migration, `orchard_ironwood_migration_planned_state`. It is irreversible: once a build
+    with it has opened a wallet database, older builds can no longer open that database.
+  - All-uppercase Bech32 and Bech32m addresses and keys (Sapling, TEX, unified addresses and viewing keys, Sapling
+    keys) are accepted, as BIP 173, BIP 350, ZIP 173 and ZIP 320 require (upstream `e2755472f7`).
+- Fees: proposals and the Orchard to Ironwood migration engine now use the height-based ZIP 317 fee from upstream.
+  The ZIP 2009 reduction (mainnet 3,590,000, testnet 4,465,026, both already passed) makes sends and migrations pay
+  1,000 zatoshi per logical action instead of 5,000.
+- Fees: the SDK's own fee values follow the same height-based ZIP 317 fee instead of a fixed 5,000 zatoshi per
+  logical action. `MigrationSdk.migrationDustThresholdZatoshi()` and `MigrationSdk.migratableOrchardTotal()` use the
+  marginal fee at the block after the wallet's chain tip, so the threshold is now 2,000 zatoshi instead of 10,000
+  and the total subtracts 1,000 zatoshi per note instead of 5,000. `migrationDustThresholdZatoshi()` now reads the
+  chain tip from the wallet database and fails while the wallet has none. `GiftCardRedeemer` reports a card as
+  redeemable when it holds more than the minimum fee at the block after the card wallet's chain tip (2,000 zatoshi
+  instead of 10,000). The claim reserve of `liberated_payment` in the Rust backend takes the claim height.
+- Migration transfers can now return Orchard change (upstream `orchard_change`), which adds one zero-value spend to
+  sign on Keystone.
+- Syncing rewinds and rescans on every scan continuity failure upstream reports, now including a block whose hash
+  differs from the one the wallet recorded and a batch that conflicts with the wallet's note commitment tree. The
+  Rust layer marks these failures with a `SCAN_CONTINUITY:` prefix; the older message texts are still recognised.
+- A scan continuity failure that persists after 10 immediate consecutive rewinds (the last reaching the 100-block
+  maximum reorg depth) now naps for the short poll interval before each further rewind instead of rewinding in a
+  hot loop. Sync keeps retrying and never fails because of continuity errors, so it recovers on its own once the
+  server serves consistent data again.
+- Upstream resolves an anchor only once every block up to the confirmation depth is scanned. The total transparent
+  balance and shielding no longer need one: the balance reads at the block after the chain tip, and shielding with
+  nothing to shield returns no proposal instead of failing. Proving a migration preparation transaction while the
+  wallet has no anchor yet is deferred to a later sweep instead of failing.
+- Send Max to a unified address whose only receiver is post-quantum is refused up front with
+  `TransactionEncoderException.ProposalUnsupportedRecipientException`, as upstream cannot build a post-quantum
+  output yet.
+- `ConsensusBranchId` has a new `NU8` value (`0x42E13092`), so `validateConsensusBranch` recognises NU8 on both
+  sides. An exhaustive `when` over `ConsensusBranchId` needs a branch for it.
+
+### Fixed
+- Submitting a transaction checked its consensus branch against the NU7 boundary only. Past the testnet NU8
+  activation every testnet send and migration broadcast was refused locally as built for the wrong branch, and a
+  stale NU7 transaction was let through. The check now compares the transaction's branch with the branch the Rust
+  layer's consensus rules give for the next block, so every network upgrade is covered. When that branch cannot be
+  read the check does not block the send.
+- The Orchard to Ironwood migration's upgrade gate now judges a run against the network upgrade the next block is
+  in (NU8 too, not only NU7): a possibly sent NU7 transaction waits for the scan to reach the block before NU8, and
+  `InterruptedByNetworkUpgrade` reports that upgrade's activation height. A transfer scheduled past a later
+  upgrade's activation, and so built for that upgrade's branch, no longer interrupts the run before the upgrade.
+
 ## [8.3.0] - 2026-12-08
 
 ### Changed

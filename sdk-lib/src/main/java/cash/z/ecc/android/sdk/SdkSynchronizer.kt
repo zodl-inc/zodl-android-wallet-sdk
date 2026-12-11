@@ -77,6 +77,7 @@ import cash.z.ecc.android.sdk.model.ObserveFiatCurrencyResult
 import cash.z.ecc.android.sdk.model.OvkPolicy
 import cash.z.ecc.android.sdk.model.Pczt
 import cash.z.ecc.android.sdk.model.PercentDecimal
+import cash.z.ecc.android.sdk.model.PqDraw
 import cash.z.ecc.android.sdk.model.Proposal
 import cash.z.ecc.android.sdk.model.RawTransaction
 import cash.z.ecc.android.sdk.model.RecipientAddress
@@ -1248,6 +1249,27 @@ class SdkSynchronizer private constructor(
             account
         )
 
+    /**
+     * RUST-PQ(address): replace with the backend call that returns the account's unified address built from
+     * `UnifiedAddressRequest::PQ_P2SH_ONLY` (zcash_keys, ZIP 273: a Revision 2 unified address with only the typecode
+     * 0x04 receiver, encoded `tu...`). Always the same address. Expected: a non-null `tu...` string once NU8 is active
+     * and the account has PQ keys; `null` before that.
+     */
+    override suspend fun getPqTransparentAddress(account: Account): String? = null
+
+    /**
+     * RUST-PQ(proposal): replace with the backend call that proposes the migration. Core needs (1) a PQ output in the
+     * builder, today `Error::ProposalNotSupported` for `TransparentReceiver::PqP2sh` (librustzcash#3435), (2) PQ
+     * transparent funds visible to the wallet for the source side. Expected: one-step proposal whose inputs are the
+     * chosen pools (so [Proposal.amountDrawnFrom] works), one payment to [getPqTransparentAddress], fee in
+     * [Proposal.totalFeeRequired] (ZIP 317, about 2_000 to 15_000 zatoshi), change back to Ironwood for a partial
+     * shielded move. Run [validatePqSources] before the call, it needs no core support.
+     */
+    override suspend fun proposePqMigration(
+        account: Account,
+        sources: Map<TransactionPool, PqDraw>
+    ): Proposal = throw TransactionEncoderException.PqMigrationNotActiveException
+
     // The backend's JNI failures are plain `RuntimeException`s. Cancellation is one too, so it is rethrown first.
     @Suppress("TooGenericExceptionCaught", "SwallowedException")
     @ExperimentalCoinbaseOnrampApi
@@ -1341,6 +1363,12 @@ class SdkSynchronizer private constructor(
         transparentReceiver: String?
     ): Proposal? = txManager.proposeShielding(account, shieldingThreshold, memo, transparentReceiver)
 
+    /**
+     * RUST-PQ(sign): a proposal from proposePqMigration is submitted through here, unchanged. PQ input signing exists
+     * at the primitives level (librustzcash #3556, #3558 merged); core's wallet layer must still sign PQ inputs and
+     * produce the PQ output (librustzcash #3435 open). Expected: the same `Flow` of
+     * `TransactionSubmitResult` as any other proposal, one `Success` for the single migration transaction.
+     */
     @Throws(
         TransactionEncoderException.AnchorNotFoundException::class,
         TransactionEncoderException.TransactionNotCreatedException::class,

@@ -75,6 +75,9 @@ class OrchardMigrationSdkImplTest {
         /** A chain tip past the testnet NU7 activation (4,465,026): the migration gate is open. */
         const val POST_NU7_TIP = 4_500_000L
 
+        /** Past the testnet NU8 activation ([TESTNET_NU8_HEIGHT]). */
+        const val POST_NU8_TIP = 4_730_000L
+
         /** Well before the activation: scheduled migration is paused, the immediate lane is open. */
         const val PAUSED_TIP = 4_400_000L
 
@@ -207,18 +210,19 @@ class OrchardMigrationSdkImplTest {
         }
 
     /**
-     * `migrationDustThresholdZatoshi()` is a pure pass-through to the Rust-side
-     * `MIGRATION_DUST_THRESHOLD_ZATOSHI` constant (10,000 zatoshi / 0.0001 ZEC) — no account or
-     * database state involved. This just pins down that the value round-trips through the
-     * typesafe backend unchanged.
+     * `migrationDustThresholdZatoshi()` passes the Rust-side threshold through: two times the
+     * ZIP 317 marginal fee at the wallet's target height (2,000 zatoshi from the fee reduction of
+     * ZIP 2009). The backend needs the wallet database and the network for that height; no
+     * account state is involved. This pins down that the SDK passes its own network and that the
+     * value round-trips through the typesafe backend unchanged.
      */
     @Test
-    fun `migrationDustThresholdZatoshi returns the backend's constant value unchanged`() =
+    fun `migrationDustThresholdZatoshi returns the backend's value for the SDK's network unchanged`() =
         runBlocking {
             val account = AccountUuid.new(ByteArray(16) { it.toByte() })
             val fakeBackend =
                 FakeTypesafeMigrationBackend(
-                    migrationDustThresholdZatoshiResult = 10_000L
+                    migrationDustThresholdZatoshiResult = 2_000L
                 )
             val sdk =
                 OrchardMigrationSdkImpl(
@@ -234,7 +238,8 @@ class OrchardMigrationSdkImplTest {
 
             val result = sdk.migrationDustThresholdZatoshi()
 
-            assertEquals(10_000L, result)
+            assertEquals(2_000L, result)
+            assertEquals(ZcashNetwork.Testnet, fakeBackend.lastDustThresholdNetwork)
         }
 
     /**
@@ -1232,6 +1237,7 @@ class OrchardMigrationSdkImplTest {
             chainTipEstimator = FixedChainTipEstimator(tip, walletTip),
             preferenceProviderHolder = FakePreferenceHolder(FakePreferenceProvider(emptyMap())),
             broadcaster = broadcaster,
+            branchIdForHeight = consensusBranchIdTable(ZcashNetwork.Testnet),
         )
 
     // ── NU7 migration gate ────────────────────────────────────────────────────
@@ -1387,6 +1393,18 @@ class OrchardMigrationSdkImplTest {
             assertEquals(MigrationAdvanceStep.Reevaluate, gatedSdk(POST_NU7_TIP, awaiting).nextStep()?.step)
             val clear = FakeTypesafeMigrationBackend(nextStepResult = longArrayOf(4L, -1L))
             assertEquals(MigrationAdvanceStep.Complete, gatedSdk(POST_NU7_TIP, clear).nextStep()?.step)
+        }
+
+    @Test
+    fun nextStep_reports_the_activation_of_the_upgrade_the_run_was_interrupted_by() =
+        runBlocking {
+            val backend = FakeTypesafeMigrationBackend(nextStepResult = longArrayOf(3L, 4L))
+            backend.upgradeVerdictResult = 1
+            backend.upgradeVerdictActivation = TESTNET_NU8_HEIGHT
+            assertEquals(
+                MigrationAdvanceStep.InterruptedByNetworkUpgrade(TESTNET_NU8_HEIGHT),
+                gatedSdk(POST_NU8_TIP, backend).nextStep()?.step
+            )
         }
 
     @Test
@@ -1731,7 +1749,15 @@ class OrchardMigrationSdkImplTest {
         // that wasOverdue is derived from nextDueTransfer's own result (Task 4's collapse).
         var hasOverdueTransfersCallCount = 0
 
-        override suspend fun migrationDustThresholdZatoshi(): Long = migrationDustThresholdZatoshiResult
+        var lastDustThresholdNetwork: ZcashNetwork? = null
+
+        override suspend fun migrationDustThresholdZatoshi(
+            dbDataPath: String,
+            network: ZcashNetwork
+        ): Long {
+            lastDustThresholdNetwork = network
+            return migrationDustThresholdZatoshiResult
+        }
 
         override suspend fun migratableOrchardTotal(
             dbDataPath: String,
@@ -1787,6 +1813,7 @@ class OrchardMigrationSdkImplTest {
         }
 
         var upgradeVerdictResult = 0
+        var upgradeVerdictActivation = TESTNET_NU7_HEIGHT
         var upgradeVerdictCallCount = 0
 
         override suspend fun migrationUpgradeVerdict(
@@ -1794,9 +1821,10 @@ class OrchardMigrationSdkImplTest {
             network: ZcashNetwork,
             account: AccountUuid,
             nextHeight: Long
-        ): Int {
+        ): LongArray {
             upgradeVerdictCallCount++
-            return upgradeVerdictResult
+            val activation = if (upgradeVerdictResult == 1) upgradeVerdictActivation else 0L
+            return longArrayOf(upgradeVerdictResult.toLong(), activation)
         }
 
         override suspend fun hasOverdueTransfers(

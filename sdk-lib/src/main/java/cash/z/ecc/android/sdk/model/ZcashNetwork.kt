@@ -1,5 +1,8 @@
 package cash.z.ecc.android.sdk.model
 
+import cash.z.ecc.android.sdk.internal.NetworkUpgrade
+import cash.z.ecc.android.sdk.internal.networkUpgradeActivationHeight
+
 /**
  * The Zcash network.  Should be one of [ZcashNetwork.Testnet] or [ZcashNetwork.Mainnet].
  *
@@ -11,6 +14,19 @@ data class ZcashNetwork(
     val saplingActivationHeight: BlockHeight,
     val orchardActivationHeight: BlockHeight
 ) {
+    /**
+     * The NU8 activation height of this network, read from the consensus rules of the linked librustzcash
+     * (`zcash_protocol::consensus`) on every access, so the SDK never restates it. It is null on mainnet until NU8 is
+     * scheduled there, on a custom network the Rust layer does not know, and while the native library is not loaded
+     * yet.
+     *
+     * The post-quantum migration entry points of the app read it and are shown only once the chain tip reaches it, so
+     * on testnet, where librustzcash has NU8 scheduled, they see NU8 as active from that height. The app gates the
+     * post-quantum UI separately behind its own build flag.
+     */
+    val nu8ActivationHeight: BlockHeight?
+        get() = networkUpgradeActivationHeight(this, NetworkUpgrade.Nu8)
+
     fun isMainnet() = id == ID_MAINNET
 
     fun isTestnet() = id == ID_TESTNET
@@ -19,6 +35,9 @@ data class ZcashNetwork(
     companion object {
         const val ID_TESTNET = 0
         const val ID_MAINNET = 1
+
+        /** The NU8 consensus branch ID. */
+        const val NU8_CONSENSUS_BRANCH_ID = 0x42E1_3092
 
         // You may notice there are extra checkpoints bundled in the SDK that match the
         // sapling/orchard activation heights.

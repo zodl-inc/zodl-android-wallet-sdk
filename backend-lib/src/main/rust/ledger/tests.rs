@@ -22,10 +22,7 @@ use pczt_ledger::{
     pairing::{DeviceIdentity, PairingError},
     session::{LedgerViolation, PumpStep, SessionError, SessionStatus, Stage},
 };
-use transparent::{
-    bundle::{OutPoint, TxOut},
-    keys::{NonHardenedChildIndex, TransparentKeyScope},
-};
+use transparent::bundle::{OutPoint, TxOut};
 use zcash_address::unified::{self, Encoding as _};
 use zcash_client_backend::{
     data_api::{
@@ -47,6 +44,7 @@ use zcash_client_sqlite::{
     AccountUuid,
     testing::{BlockCache, db::TestDbFactory},
 };
+use zcash_keys::keys::transparent::{NonHardenedChildIndex, TransparentKeyScope};
 use zcash_primitives::{block::BlockHash, transaction::builder::BundlePadding};
 use zcash_protocol::{
     ShieldedPool,
@@ -444,6 +442,7 @@ fn exported_ufvk(usk: &UnifiedSpendingKey, with_p2pkh: bool) -> String {
 fn probed_identity(seed: &[u8; 32]) -> DeviceIdentity {
     let secret = pairing_usk(seed, zip32::AccountId::ZERO)
         .transparent()
+        .expect("a transparent key")
         .derive_external_secret_key(NonHardenedChildIndex::ZERO)
         .expect("a secret key");
     let secret =
@@ -538,7 +537,7 @@ fn an_undecodable_ufvk_or_identity_is_refused() {
 /// The reply the Zcash app sends to `GET_SHIELD_ADDR` for `usk`'s account, built the way
 /// `handler_get_shielded_addr` builds it, from the Orchard spending key rather than a viewing key.
 fn shielded_address_reply(usk: &UnifiedSpendingKey) -> Vec<u8> {
-    let receiver = orchard::keys::FullViewingKey::from(usk.orchard())
+    let receiver = orchard::keys::FullViewingKey::from(usk.orchard().expect("an Orchard key"))
         .address_at(0u32, orchard::keys::Scope::External)
         .to_raw_address_bytes();
     let address = unified::Address::try_from_items(
@@ -785,6 +784,7 @@ fn shielding_pczt(wallet: &mut LedgerWallet) -> Pczt {
         .expect("an address")
         .0
         .transparent()
+        .and_then(|receiver| receiver.legacy())
         .expect("a transparent receiver");
     let utxo = WalletTransparentOutput::from_parts(
         OutPoint::fake(),
@@ -882,7 +882,7 @@ impl SoftwareDevice {
                     .sign_orchard(
                         crate::system_rng(),
                         index,
-                        &SpendAuthorizingKey::from(self.usk.orchard()),
+                        &SpendAuthorizingKey::from(self.usk.orchard().expect("an Orchard key")),
                     )
                     .expect("the account signs its own spend");
                 signer.finish().orchard().actions()[index]
@@ -904,6 +904,7 @@ impl SoftwareDevice {
                 let sk_bytes = self
                     .usk
                     .transparent()
+                    .expect("a transparent key")
                     .derive_secret_key(scope, address_index)
                     .expect("the key at the input's path")
                     .to_secret_bytes();

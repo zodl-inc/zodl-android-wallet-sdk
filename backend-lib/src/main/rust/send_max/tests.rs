@@ -9,7 +9,10 @@ use std::collections::BTreeSet;
 use std::convert::Infallible;
 
 use transparent::address::TransparentAddress;
-use zcash_address::ZcashAddress;
+use zcash_address::{
+    ZcashAddress,
+    unified::{self, Encoding as _},
+};
 use zcash_client_backend::{
     data_api::{
         Account as _, MaxSpendMode,
@@ -31,7 +34,7 @@ use zcash_client_sqlite::{
 use zcash_keys::address::{Address, UnifiedAddress};
 use zcash_primitives::{
     block::BlockHash,
-    transaction::fees::zip317::{GRACE_ACTIONS, MARGINAL_FEE, MINIMUM_FEE},
+    transaction::fees::zip317::{self, GRACE_ACTIONS},
 };
 use zcash_protocol::{
     consensus::BlockHeight, local_consensus::LocalNetwork, memo::MemoBytes, value::Zatoshis,
@@ -48,19 +51,25 @@ pub(crate) type TestProposal = Proposal<StandardFeeRule, ReceivedNoteId>;
 /// The value of each note [`funded_wallet`] receives.
 pub(crate) const NOTE_VALUE: u64 = 100_000;
 
-/// The ZIP 317 marginal fee per logical action ([`MARGINAL_FEE`]).
+/// A height on the test networks. They never activate NU7, so the fee reduction of ZIP 2009
+/// does not apply on them and the ZIP 317 fees are the same at every height.
+fn any_test_network_height() -> BlockHeight {
+    BlockHeight::from_u32(1)
+}
+
+/// The ZIP 317 marginal fee per logical action on the test networks ([`zip317::marginal_fee`]).
 ///
 /// This is also the dust threshold `zcash_client_backend`'s ZIP 317 change strategy uses: a note
 /// whose value does not exceed the marginal fee costs at least as much to spend as it carries.
 pub(crate) fn marginal_fee() -> u64 {
-    MARGINAL_FEE.into_u64()
+    zip317::marginal_fee(&ironwood_active_network(), any_test_network_height()).into_u64()
 }
 
 /// The ZIP 317 fee of a single-transaction send-max whose inputs and output all fit in the
-/// [`GRACE_ACTIONS`] minimum of one Orchard-family bundle ([`MINIMUM_FEE`], the marginal fee
-/// times the grace actions).
+/// [`GRACE_ACTIONS`] minimum of one Orchard-family bundle ([`zip317::minimum_fee`], the marginal
+/// fee times the grace actions).
 fn minimum_fee() -> u64 {
-    let fee = MINIMUM_FEE.into_u64();
+    let fee = zip317::minimum_fee(&ironwood_active_network(), any_test_network_height()).into_u64();
     debug_assert_eq!(fee, marginal_fee() * GRACE_ACTIONS as u64);
     fee
 }
@@ -104,12 +113,12 @@ pub(crate) fn unscanned_wallet(network: LocalNetwork) -> TestWallet {
 /// Mines a block paying `note` to the wallet's own account, returning the block's height.
 pub(crate) fn receive(st: &mut TestWallet, note: Received) -> BlockHeight {
     let usk = st.test_account().unwrap().usk().clone();
-    let orchard_fvk = || orchard::keys::FullViewingKey::from(usk.orchard());
+    let orchard_fvk = || orchard::keys::FullViewingKey::from(usk.orchard().unwrap());
     let value = |v| Zatoshis::const_from_u64(v);
     let external = AddressType::DefaultExternal;
     match note {
         Received::Sapling(v) => {
-            let fvk = usk.sapling().to_diversifiable_full_viewing_key();
+            let fvk = usk.sapling().unwrap().to_diversifiable_full_viewing_key();
             st.generate_next_block(&fvk, external, value(v)).0
         }
         Received::Orchard(v) => st.generate_next_block(&orchard_fvk(), external, value(v)).0,
@@ -213,6 +222,21 @@ fn transparent_only_unified_recipient(st: &TestWallet) -> ZcashAddress {
         st,
         UnifiedAddress::from_receivers(None, None, Some(receiver), None, None),
     )
+}
+
+/// A revision 2 unified address whose only receiver is a post-quantum P2SH receiver (ZIP 273),
+/// parsed from its encoding as the JNI `proposeSendMaxTransfer` parses a recipient.
+fn post_quantum_only_recipient(st: &TestWallet) -> ZcashAddress {
+    let ua = unified::Address::try_from_items(
+        unified::Revision::R2,
+        vec![unified::Uitem::Data(unified::Receiver::PqP2sh(
+            unified::PqP2shReceiver::from_parts(unified::PqScheme::BONSAI, [0x5A; 32]),
+        ))],
+    )
+    .expect("a post-quantum P2SH receiver alone is valid at revision 2");
+    ua.encode(&st.network().network_type())
+        .parse()
+        .expect("the address parses")
 }
 
 fn unified(st: &TestWallet, address: Option<UnifiedAddress>) -> ZcashAddress {
@@ -654,6 +678,54 @@ fn a_memo_to_a_tex_recipient_is_rejected() {
     assert_eq!(error, ProposalRejection::TransparentMemo);
 }
 
+/// A unified address whose only receiver is post-quantum is refused when the send-max is
+/// proposed, exactly as any other recipient with no receiver this wallet can pay, whichever pools
+/// the send-max spends from: upstream's builder cannot build a post-quantum output yet.
+#[test]
+fn a_post_quantum_only_recipient_is_unsupported() {
+    let mut st = funded_wallet(Received::Orchard);
+    let recipient = post_quantum_only_recipient(&st);
+    assert!(
+        matches!(
+            Address::try_from_zcash_address(st.network(), recipient.clone()),
+            Ok(Address::Unified(_))
+        ),
+        "precondition: the recipient decodes as a unified address on the test network"
+    );
+
+    let all_pools = SendMaxRequest::spendable_to(recipient.clone(), None);
+    let orchard_only = SendMaxRequest {
+        pools: &[ShieldedPool::Orchard],
+        ..SendMaxRequest::spendable_to(recipient, None)
+    };
+    for request in [all_pools, orchard_only] {
+        let pools = request.pools;
+        let error = propose_max_error(&mut st, request);
+
+        assert_eq!(error, ProposalRejection::UnsupportedAddress, "{pools:?}");
+    }
+}
+
+/// Only a unified address whose sole receiver is post-quantum counts as post-quantum only; every
+/// other recipient shape is left to upstream.
+#[test]
+fn only_a_post_quantum_only_unified_address_is_post_quantum_only() {
+    let st = funded_wallet(Received::Orchard);
+    assert!(!is_post_quantum_only(
+        st.network(),
+        &external_recipient(&st)
+    ));
+    assert!(!is_post_quantum_only(
+        st.network(),
+        &transparent_only_unified_recipient(&st)
+    ));
+    assert!(!is_post_quantum_only(st.network(), &sapling_recipient(&st)));
+    assert!(is_post_quantum_only(
+        st.network(),
+        &post_quantum_only_recipient(&st)
+    ));
+}
+
 #[test]
 fn a_wallet_that_has_not_scanned_requires_sync() {
     let mut st = unscanned_wallet(TestBuilder::<(), ()>::DEFAULT_NETWORK);
@@ -687,7 +759,8 @@ pub(crate) fn wallet_with_too_many_notes_on(network: LocalNetwork) -> TestWallet
 /// [`small_note_value`]: more than the marginal fee it costs to spend.
 pub(crate) fn wallet_with_orchard_notes_on(network: LocalNetwork, count: usize) -> TestWallet {
     let mut st = unscanned_wallet(network);
-    let fvk = orchard::keys::FullViewingKey::from(st.test_account().unwrap().usk().orchard());
+    let fvk =
+        orchard::keys::FullViewingKey::from(st.test_account().unwrap().usk().orchard().unwrap());
     let output = FakeCompactOutput::new(
         fvk,
         AddressType::DefaultExternal,

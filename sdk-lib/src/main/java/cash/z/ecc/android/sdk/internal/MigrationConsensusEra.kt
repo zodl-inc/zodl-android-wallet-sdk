@@ -1,8 +1,7 @@
 package cash.z.ecc.android.sdk.internal
 
-import cash.z.ecc.android.sdk.ext.ConsensusBranchId
+import cash.z.ecc.android.sdk.internal.jni.RustBackend
 import cash.z.ecc.android.sdk.model.BlockHeight
-import cash.z.ecc.android.sdk.model.BlockSpacing
 import cash.z.ecc.android.sdk.model.ZcashNetwork
 
 private const val RAW_TX_HEADER_BYTES = 4
@@ -51,27 +50,50 @@ private fun littleEndianUInt(
     }
 
 /**
- * Whether a migration transaction signed before the NU7 activation height would be rejected if it
- * were submitted for inclusion at [targetHeight] (or the reverse). NU7 changes the consensus branch
- * ID, so a transaction built for one side of the activation height is invalid on the other, and it
- * stays invalid whatever its expiry height says. A migration schedule is signed up front, so one
- * that was started before NU7 and is still running at activation contains such transactions.
- * Submitting one only reveals it to the network without any chance of it being mined.
+ * The consensus branch ID of the block at [height] on [network], by the consensus rules of the Rust layer, or null
+ * when it cannot be read: the network is a custom one (for example darkside) the Rust layer does not know, the native
+ * library is not loaded yet, or the call fails. Each of those skips the branch check of [isBuiltForOtherConsensusEra].
+ * A custom network is expected to have no branch table, so it returns null without a log and without calling the
+ * Rust layer; the other two are logged as errors.
+ */
+@Suppress("TooGenericExceptionCaught")
+internal fun consensusBranchIdForHeight(
+    network: ZcashNetwork,
+    height: BlockHeight
+): Long? =
+    if (!network.isMainnet() && !network.isTestnet()) {
+        null
+    } else if (RustBackend.isLoaded) {
+        try {
+            RustBackend.consensusBranchIdForHeight(height.value, network.id)
+        } catch (e: Exception) {
+            Twig.error(e) { "Skipping the consensus branch check: could not read the branch at $height" }
+            null
+        }
+    } else {
+        Twig.error { "Skipping the consensus branch check at $height: the native library is not loaded" }
+        null
+    }
+
+/**
+ * Whether a transaction was built for another consensus era than the block at [targetHeight]: its consensus branch
+ * ID differs from the one the consensus rules give for [targetHeight] ([branchIdForHeight], in production the Rust
+ * layer's [consensusBranchIdForHeight]). Every network upgrade changes the branch ID, so a transaction
+ * built on one side of an activation height is invalid on the other, and it stays invalid whatever its expiry height
+ * says. A migration schedule is signed up front, so one that is still running when an upgrade activates contains such
+ * transactions, and a send signed just before an activation and submitted just after it is one too. Submitting one
+ * only reveals it to the network without any chance of it being mined.
  *
- * Only the NU7 boundary is checked, which is the only boundary a running schedule can cross. It
- * returns false when the transaction's branch ID cannot be read or the network has no known NU7
- * height, so an unreadable transaction never blocks a send.
+ * Every upgrade the consensus rules know is checked (NU7, and NU8 where it has an activation height). It returns
+ * false when the transaction's branch ID or the target height's branch ID cannot be read, so a transaction this check
+ * cannot judge never blocks a send.
  */
 internal fun isBuiltForOtherConsensusEra(
     rawTx: ByteArray,
-    network: ZcashNetwork,
     targetHeight: BlockHeight,
+    branchIdForHeight: (BlockHeight) -> Long?,
 ): Boolean {
-    val nu7Height = BlockSpacing.nu7ActivationHeight(network)
     val branchId = rawTransactionBranchId(rawTx)
-    return if (nu7Height == null || branchId == null) {
-        false
-    } else {
-        (branchId == ConsensusBranchId.NU7.id) != (targetHeight.value >= nu7Height.value)
-    }
+    val targetBranchId = branchId?.let { branchIdForHeight(targetHeight) }
+    return targetBranchId != null && branchId != targetBranchId
 }

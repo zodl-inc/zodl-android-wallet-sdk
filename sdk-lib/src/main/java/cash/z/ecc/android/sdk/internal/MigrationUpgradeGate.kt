@@ -49,18 +49,19 @@ internal enum class SubmissionRefusal {
 
 /**
  * Whether a raw transaction can still be mined at [nextHeight]: it was built for the consensus
- * era of that height and has not expired by then. Both are read from the transaction's fixed prefix.
+ * era of that height and has not expired by then. Both are read from the transaction's fixed prefix;
+ * the era of [nextHeight] comes from [branchIdForHeight] (see [isBuiltForOtherConsensusEra]).
  * An unreadable transaction does not refuse, so one this check cannot judge is never blocked by it. A
  * zero expiry height means the transaction does not expire.
  */
 internal fun checkSubmittable(
     rawTx: ByteArray,
-    network: ZcashNetwork,
-    nextHeight: BlockHeight
+    nextHeight: BlockHeight,
+    branchIdForHeight: (BlockHeight) -> Long?,
 ): SubmissionRefusal? {
     val expiryHeight = rawTransactionExpiryHeight(rawTx)
     return when {
-        isBuiltForOtherConsensusEra(rawTx, network, nextHeight) -> {
+        isBuiltForOtherConsensusEra(rawTx, nextHeight, branchIdForHeight) -> {
             SubmissionRefusal.WRONG_BRANCH
         }
 
