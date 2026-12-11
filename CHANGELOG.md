@@ -77,7 +77,10 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   stale NU7 transaction was let through. The check now compares the transaction's branch with the branch the Rust
   layer's consensus rules give for the next block, so every network upgrade is covered. When that branch cannot be
   read the check does not block the send.
-- The Orchard to Ironwood migration's upgrade gate now judges a run against the network upgrade the next block is in (NU8 too, not only NU7): a possibly sent NU7 transaction waits for the scan to reach the block before NU8, and `InterruptedByNetworkUpgrade` reports that upgrade's activation height.
+- The Orchard to Ironwood migration's upgrade gate now judges a run against the network upgrade the next block is
+  in (NU8 too, not only NU7): a possibly sent NU7 transaction waits for the scan to reach the block before NU8, and
+  `InterruptedByNetworkUpgrade` reports that upgrade's activation height. A transfer scheduled past a later
+  upgrade's activation, and so built for that upgrade's branch, no longer interrupts the run before the upgrade.
 
 ## [8.3.0] - 2026-12-08
 

@@ -49,10 +49,26 @@ impl UpgradeVerdict {
     }
 }
 
+/// Whether `branch` belongs to an upgrade that activates after `next_height`.
+///
+/// The engine builds each transfer for the later of its scheduled height and the commit target,
+/// so a run committed before an upgrade can already hold transfers built for the upgrade's branch
+/// when they are scheduled past its activation. Those wait for their own era and are not stranded.
+/// A branch ID this build does not know, or one whose upgrade has no activation height on
+/// `params`, is not known to be in the future and stays subject to the check.
+fn activates_after<P: Parameters>(params: &P, branch: u32, next_height: BlockHeight) -> bool {
+    BranchId::try_from(branch)
+        .ok()
+        .and_then(|branch| branch.height_bounds(params))
+        .is_some_and(|(lower, _)| lower > next_height)
+}
+
 /// Judges a run's `(state, pczt)` rows once the wallet's next height has reached the NU7
 /// activation. Before it, or on a network with no NU7 height, nothing is stranded. From NU7 on,
 /// the rows are judged against the era `next_height` is in: its branch, and the activation height
-/// of the most recent upgrade active there (NU7, or NU8 once that activates, and so on).
+/// of the most recent upgrade active there (NU7, or NU8 once that activates, and so on). Only a
+/// row built for an older branch than that era's is stranded; one built for a later upgrade's
+/// branch is waiting for that upgrade and is left alone.
 pub(crate) fn upgrade_verdict<'a, P: Parameters>(
     params: &P,
     rows: impl IntoIterator<Item = (MigrationTxState, &'a [u8])>,
@@ -84,7 +100,7 @@ pub(crate) fn upgrade_verdict<'a, P: Parameters>(
         let Some(branch) = pczt_consensus_branch_id(pczt) else {
             continue;
         };
-        if branch == next_branch {
+        if branch == next_branch || activates_after(params, branch, next_height) {
             continue;
         }
         if !may_have_been_sent {
@@ -256,6 +272,32 @@ mod tests {
         assert_eq!(
             testnet_verdict(&[(broadcast(), &nu8)], TESTNET_NU8 + 10, None),
             UpgradeVerdict::Clear
+        );
+    }
+
+    #[test]
+    fn an_nu8_transaction_is_clear_before_nu8() {
+        let nu8 = pczt_for(BranchId::Nu8);
+        assert_eq!(
+            testnet_verdict(&[(MigrationTxState::Signed, &nu8)], TESTNET_NU8 - 1, None),
+            UpgradeVerdict::Clear
+        );
+        assert_eq!(
+            testnet_verdict(&[(broadcast(), &nu8)], TESTNET_NU8 - 1, None),
+            UpgradeVerdict::Clear
+        );
+        assert_eq!(
+            testnet_verdict(&[(MigrationTxState::Signed, &nu8)], TESTNET_NU7, None),
+            UpgradeVerdict::Clear
+        );
+    }
+
+    #[test]
+    fn an_nu8_transaction_without_an_nu8_height_is_still_judged() {
+        let nu8 = pczt_for(BranchId::Nu8);
+        assert_eq!(
+            verdict(&[(MigrationTxState::Signed, &nu8)], MAINNET_NU7, None),
+            interrupted(MAINNET_NU7)
         );
     }
 
