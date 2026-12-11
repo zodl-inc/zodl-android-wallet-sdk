@@ -12,6 +12,7 @@ import cash.z.ecc.android.sdk.model.BlockHeight
 import cash.z.ecc.android.sdk.model.GiftCard
 import cash.z.ecc.android.sdk.model.RecipientAddress
 import cash.z.ecc.android.sdk.model.UnifiedSpendingKey
+import cash.z.ecc.android.sdk.model.Zatoshi
 import cash.z.ecc.android.sdk.model.ZcashNetwork
 import co.electriccoin.lightwallet.client.model.LightWalletEndpoint
 
@@ -118,8 +119,8 @@ object GiftCardRedeemers {
 
 /**
  * The [GiftCardWallets] of [GiftCardRedeemers]: the card wallet is opened and erased by [factory]'s
- * engine, which is never asked to open the main wallet's files; the fee probe's address and the
- * spending key are engine-independent and come from [GiftCardWallets.Default].
+ * engine, which is never asked to open the main wallet's files; the fee probe's address, the
+ * minimum fee and the spending key are engine-independent and come from [GiftCardWallets.Default].
  */
 internal class EngineGiftCardWallets(
     private val factory: SynchronizerEngineFactory
@@ -162,6 +163,11 @@ internal class EngineGiftCardWallets(
         account: Account,
         network: ZcashNetwork
     ): RecipientAddress = GiftCardWallets.Default.feeEstimateRecipient(synchronizer, account, network)
+
+    override suspend fun minimumFee(
+        synchronizer: Synchronizer,
+        network: ZcashNetwork
+    ): Zatoshi = GiftCardWallets.Default.minimumFee(synchronizer, network)
 
     override suspend fun deriveSpendingKey(
         seed: ByteArray,

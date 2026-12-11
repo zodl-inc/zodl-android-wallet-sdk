@@ -43,7 +43,8 @@ fn propose_engine(st: &mut TestWallet) -> anyhow::Result<TestProposal> {
 
 /// The account's own internal Orchard receiver, which both lanes pay.
 fn own_internal_receiver(st: &TestWallet) -> ZcashAddress {
-    let fvk = orchard::keys::FullViewingKey::from(st.test_account().unwrap().usk().orchard());
+    let fvk =
+        orchard::keys::FullViewingKey::from(st.test_account().unwrap().usk().orchard().unwrap());
     zcash_client_backend::address::Receiver::Orchard(
         fvk.address_at(0u32, orchard::keys::Scope::Internal),
     )

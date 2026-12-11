@@ -23,13 +23,14 @@ use onramp_secp256k1::{Message, PublicKey, SecretKey, ecdsa::RecoverableSignatur
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use transparent::{address::TransparentAddress, keys::TransparentKeyScope};
+use transparent::address::TransparentAddress;
 use zcash_client_backend::{
     data_api::{Account as _, WalletRead, WalletWrite},
     wallet::{Exposure, GapMetadata},
 };
 use zcash_client_sqlite::AccountUuid;
 use zcash_encoding::CompactSize;
+use zcash_keys::keys::transparent::TransparentKeyScope;
 use zcash_keys::{
     encoding::AddressCodec,
     keys::{ReceiverRequirement, UnifiedAddressRequest, UnifiedSpendingKey},
@@ -339,6 +340,7 @@ where
     };
     let key = usk
         .transparent()
+        .ok_or(OnrampError::KeyMismatch)?
         .derive_secret_key(scope, index)
         .map_err(|_| OnrampError::KeyMismatch)?;
     let public = PublicKey::from_secret_key(&key);
@@ -411,12 +413,12 @@ where
         .map_err(|_| OnrampError::Database)?
         .ok_or(OnrampError::KeyMismatch)?
         .ufvk()
-        // `p2pkh()` replaces it in a later librustzcash; the same key either way.
-        .and_then(|ufvk| {
-            #[allow(deprecated)]
-            ufvk.transparent().cloned()
-        });
-    if account_key.as_ref() != Some(&usk.transparent().to_account_pubkey()) {
+        .and_then(|ufvk| ufvk.p2pkh().cloned());
+    let usk_key = usk
+        .transparent()
+        .ok_or(OnrampError::KeyMismatch)?
+        .to_account_pubkey();
+    if account_key.as_ref() != Some(&usk_key) {
         return Err(OnrampError::KeyMismatch);
     }
     let address = match previous.and_then(|p| reusable_address(wallet, params, account, p)) {
@@ -432,7 +434,9 @@ where
                 .get_next_available_address(account, request)
                 .map_err(|_| OnrampError::NoAddress)?
                 .ok_or(OnrampError::NoAddress)?;
-            *ua.transparent().ok_or(OnrampError::NoAddress)?
+            *ua.transparent()
+                .and_then(|receiver| receiver.legacy())
+                .ok_or(OnrampError::NoAddress)?
         }
     };
     let mut key = address_key(wallet, account, usk, &address)?;

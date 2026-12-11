@@ -356,9 +356,10 @@ sealed class MigrationAdvanceStep {
     ) : MigrationAdvanceStep()
 
     /**
-     * NU7 is active ([activationHeight]) and the run still holds a transaction built for the consensus branch
-     * before it, which no block accepts. The run cannot finish. Call [OrchardMigrationSdk.cancelMigrationRun],
-     * which releases its note reservations, then offer the user a new migration of what remains.
+     * A network upgrade (NU7 or later) is active, [activationHeight] being its activation, and the run still holds a
+     * transaction built for the consensus branch before it, which no block accepts. The run cannot finish. Call
+     * [OrchardMigrationSdk.cancelMigrationRun], which releases its note reservations, then offer the user a new
+     * migration of what remains.
      */
     data class InterruptedByNetworkUpgrade(
         val activationHeight: Long
@@ -425,6 +426,21 @@ class MigrationPausedUntilNetworkUpgradeException(
  */
 class MigrationWalletTipUnavailableException :
     IllegalStateException("Scheduled migration needs the wallet's chain tip, which is not known yet; sync first")
+
+/**
+ * A previewed migration plan could not be committed because it is stale: it no longer matches the wallet's notes,
+ * the fee in effect at the commit height (as across the ZIP 2009 fee reduction), or the build height. Nothing was
+ * built, signed or stored. Propose the migration again and confirm the new plan with the user.
+ *
+ * The message carries the native failure text after a fixed lead-in, so it still contains `StalePlan` for callers
+ * that recognise a stale plan by matching on the message.
+ */
+class MigrationPlanStaleException(
+    cause: Throwable? = null
+) : IllegalStateException(
+        "The migration plan is stale; propose the migration again: ${cause?.message ?: "StalePlan"}",
+        cause
+    )
 
 /** The kind of step [MigrationPeek] predicts — [MigrationAdvanceStep]'s variants without a transaction id. */
 enum class MigrationStepKind {
@@ -704,6 +720,8 @@ interface OrchardMigrationSdk {
      * signs the split transaction — sdk-lib never stores or derives a spending key itself, it only
      * ever receives one per-call from the caller, the same boundary
      * [Synchronizer.createProposedTransactions] already establishes for ordinary sends.
+     *
+     * @throws MigrationPlanStaleException when the plan [proposal] identifies is stale; propose again.
      */
     suspend fun submitNoteSplit(proposal: NoteSplitProposal, usk: UnifiedSpendingKey): TransferResult
 
@@ -715,6 +733,8 @@ interface OrchardMigrationSdk {
      * spending key. Nothing is broadcast; pass the device's returned signature to
      * [storeSignedNoteSplitPczt]. Throws if [proposal]'s plan has been superseded by a later
      * propose/prepare call (see [NoteSplitProposal.proposalHandle]).
+     *
+     * @throws MigrationPlanStaleException when the plan [proposal] identifies is stale; propose again.
      */
     suspend fun createUnsignedNoteSplitPczt(proposal: NoteSplitProposal): Pczt
 
@@ -734,6 +754,8 @@ interface OrchardMigrationSdk {
      * Self-funding transfers (the common case) use the same sign-now/prove-later
      * placeholder-witness scheme [signAndStoreMigrationSchedule] does — callers do not need to
      * wait for the note-split to confirm on-chain before calling this either.
+     *
+     * @throws MigrationPlanStaleException when the plan [schedule] identifies is stale; propose again.
      */
     suspend fun createUnsignedTransferPczts(schedule: MigrationSchedule): List<Pair<Long, Pczt>>
 
@@ -745,6 +767,8 @@ interface OrchardMigrationSdk {
      * returns only the first layer-0 split (the immediate-broadcast special case) — preparations
      * beyond it come from here and their signed results go back through the kind-agnostic
      * [storeSignedSchedulePczts]. Same proposal-handle contract as [createUnsignedTransferPczts].
+     *
+     * @throws MigrationPlanStaleException when the plan [schedule] identifies is stale; propose again.
      */
     suspend fun createUnsignedPreparationPczts(schedule: MigrationSchedule): List<UnsignedPreparationPczt>
 
@@ -883,6 +907,8 @@ interface OrchardMigrationSdk {
      * schedule's display fields are never echoed back. The native side signs exactly the cached
      * plan the handle identifies, and throws if a later propose/prepare call superseded it (in
      * which case re-propose and show the user the new schedule before retrying).
+     *
+     * @throws MigrationPlanStaleException when the plan [schedule] identifies is stale; propose again.
      */
     suspend fun signAndStoreMigrationSchedule(schedule: MigrationSchedule, usk: UnifiedSpendingKey)
 
@@ -1131,19 +1157,21 @@ interface OrchardMigrationSdk {
     /**
      * The zatoshi value below which a remaining post-migration Orchard balance counts as dust
      * (as opposed to a residual too large to ignore) — e.g. for the Migration Complete screen's
-     * "is the leftover balance negligible" gate. `2 * MARGINAL_FEE` (10,000 zatoshi / 0.0001 ZEC
-     * as of this writing) per Kris Nuttycombe's migratable-total algorithm — see
-     * `migration_dust_threshold_zatoshi()` in `migration.rs`. Not a bare literal: it tracks
-     * `MARGINAL_FEE`, so it moves automatically if ZIP-317's marginal fee ever changes. Not derived
-     * from any wallet/account state — callers should still call this rather than hardcode the
-     * value, so the app and the Rust engine can't drift apart on what counts as dust.
+     * "is the leftover balance negligible" gate. `2 * MARGINAL_FEE` per Kris Nuttycombe's
+     * migratable-total algorithm — see `migration_dust_threshold_zatoshi()` in `migration.rs`.
+     * `MARGINAL_FEE` is the ZIP 317 marginal fee in effect at the block after the wallet's chain
+     * tip: the threshold is 10,000 zatoshi before the fee reduction of ZIP 2009 and 2,000 zatoshi
+     * from it. Not derived from account state. The call reads the chain tip from the wallet
+     * database and fails while the wallet has none. Callers should call this rather than hardcode
+     * the value, so the app and the Rust engine can't drift apart on what counts as dust.
      */
     suspend fun migrationDustThresholdZatoshi(): Long
 
     /**
      * Kris Nuttycombe's per-note "is the leftover balance actually worth prompting to migrate"
      * total: `sum(value - MARGINAL_FEE)` over every spendable Orchard note whose value exceeds
-     * `MARGINAL_FEE` — notes at or below `MARGINAL_FEE` cost more to spend than they're worth, so
+     * `MARGINAL_FEE` (the ZIP 317 marginal fee in effect at the block after the wallet's chain
+     * tip) — notes at or below `MARGINAL_FEE` cost more to spend than they're worth, so
      * this is "how much the user would actually receive if they migrated everything right now",
      * not the raw aggregate Orchard balance. Compare against [migrationDustThresholdZatoshi]
      * (already `2 * MARGINAL_FEE`) rather than a raw wallet-balance total.
@@ -1177,9 +1205,10 @@ interface OrchardMigrationSdk {
     suspend fun clearMigration()
 
     /**
-     * Ends this account's run that the NU7 upgrade interrupted ([MigrationAdvanceStep.InterruptedByNetworkUpgrade])
-     * and releases the note reservations of its unsent transactions, so a new migration can be planned over the
-     * full balance. Transactions already sent or mined are left alone. Does nothing without a run.
+     * Ends this account's run that a network upgrade (NU7 or later) interrupted
+     * ([MigrationAdvanceStep.InterruptedByNetworkUpgrade], which reports that upgrade's activation height) and
+     * releases the note reservations of its unsent transactions, so a new migration can be planned over the full
+     * balance. Transactions already sent or mined are left alone. Does nothing without a run.
      */
     suspend fun cancelMigrationRun() = Unit
 

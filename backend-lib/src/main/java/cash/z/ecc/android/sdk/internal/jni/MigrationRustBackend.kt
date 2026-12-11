@@ -118,10 +118,11 @@ class MigrationRustBackend private constructor() {
         }
 
     /**
-     * What the run's stored transactions say about the NU7 upgrade, for a wallet whose next height is
-     * [nextHeight]: `0` clear (or no migration), `1` a transaction built for the consensus branch before NU7
-     * can no longer be mined, `2` such a transaction may already have been sent, so wait until the wallet has
-     * scanned the block before the activation.
+     * What the run's stored transactions say about the network upgrades from NU7 on, for a wallet whose next
+     * height is [nextHeight], as `[verdict, activationHeight]`. `verdict` is `0` clear (or no migration), `1` a
+     * transaction built for an older consensus branch can no longer be mined, `2` such a transaction may already
+     * have been sent, so wait until the wallet has scanned the block before the activation. `activationHeight` is
+     * the activation height of the upgrade whose era [nextHeight] is in when `verdict` is `1`, else `0`.
      */
     @Throws(RuntimeException::class)
     suspend fun migrationUpgradeVerdict(
@@ -129,7 +130,7 @@ class MigrationRustBackend private constructor() {
         networkId: Int,
         accountUuidBytes: ByteArray,
         nextHeight: Long
-    ): Int =
+    ): LongArray =
         withContext(SdkDispatchers.DATABASE_IO) {
             migrationUpgradeVerdictNative(dbDataPath, networkId, accountUuidBytes, nextHeight)
         }
@@ -508,17 +509,19 @@ class MigrationRustBackend private constructor() {
 
     /**
      * The zatoshi value below which a leftover post-migration Orchard balance is treated as dust
-     * rather than a residual worth migrating in its own transfer — `2 * MARGINAL_FEE`, see
-     * `migration_dust_threshold_zatoshi()` in `migration.rs`. Not derived from any wallet/account
-     * state — [SdkDispatchers.CPU_BOUND] (2026-08-07 blocking-without-reason audit), not
-     * [SdkDispatchers.DATABASE_IO]: this never touches a database, so routing it through the SDK's
-     * single shared DB-IO thread bought nothing but contention with genuine migration DB reads/
-     * writes.
+     * rather than a residual worth migrating in its own transfer: two times the ZIP 317 marginal
+     * fee in effect at the wallet's target height (the block after its chain tip), see
+     * `migration_dust_threshold_zatoshi()` in `migration.rs`. The marginal fee depends on the
+     * height since ZIP 2009, so this reads the chain tip from the wallet database and runs on
+     * [SdkDispatchers.DATABASE_IO], as [migratableOrchardTotal] does.
      */
     @Throws(RuntimeException::class)
-    suspend fun migrationDustThresholdZatoshi(): Long =
-        withContext(SdkDispatchers.CPU_BOUND) {
-            migrationDustThresholdZatoshiNative()
+    suspend fun migrationDustThresholdZatoshi(
+        dbDataPath: String,
+        networkId: Int
+    ): Long =
+        withContext(SdkDispatchers.DATABASE_IO) {
+            migrationDustThresholdZatoshiNative(dbDataPath, networkId)
         }
 
     /**
@@ -788,7 +791,7 @@ class MigrationRustBackend private constructor() {
             networkId: Int,
             accountUuidBytes: ByteArray,
             nextHeight: Long
-        ): Int
+        ): LongArray
 
         @JvmStatic
         @Throws(RuntimeException::class)
@@ -989,7 +992,10 @@ class MigrationRustBackend private constructor() {
 
         @JvmStatic
         @Throws(RuntimeException::class)
-        private external fun migrationDustThresholdZatoshiNative(): Long
+        private external fun migrationDustThresholdZatoshiNative(
+            dbDataPath: String,
+            networkId: Int
+        ): Long
 
         @JvmStatic
         @Throws(RuntimeException::class)

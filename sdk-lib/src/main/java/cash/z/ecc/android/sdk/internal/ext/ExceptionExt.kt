@@ -59,23 +59,38 @@ internal const val TREE_SIZE_MISMATCH =
         "expected size at height" // $NON-NLS
 
 /**
+ * The marker the Rust `scanBlocks` puts at the very start of a failure's message when upstream's
+ * `ScanError::is_continuity_error` classifies it as a continuity failure (`SCAN_CONTINUITY_PREFIX` in
+ * `backend-lib`'s `lib.rs`), followed by a colon. It covers the block-hash mismatch and the commitment-tree
+ * conflict, whose texts the list below does not know.
+ */
+internal const val SCAN_CONTINUITY_PREFIX = "SCAN_CONTINUITY:"
+
+/**
+ * The continuity failure texts matched when a message lacks [SCAN_CONTINUITY_PREFIX], lowercased once for the
+ * case-insensitive comparison in [isScanContinuityError].
+ */
+private val SCAN_CONTINUITY_ERROR_MESSAGES =
+    listOf(
+        PREV_HASH_MISMATCH,
+        BLOCK_HEIGHT_DISCONTINUITY,
+        TREE_SIZE_MISMATCH
+    ).map { it.lowercase() }
+
+/**
  * Check whether this error is the result of a failed continuity while scanning new blocks in the Rust layer.
+ *
+ * The Rust layer marks every continuity failure with [SCAN_CONTINUITY_PREFIX]. The older message texts are still
+ * matched as a fallback, for a failure reported without the marker.
  *
  * @return true in case of the check match, false otherwise
  */
 internal fun Throwable.isScanContinuityError(): Boolean {
-    val errorMessages =
-        listOf(
-            PREV_HASH_MISMATCH,
-            BLOCK_HEIGHT_DISCONTINUITY,
-            TREE_SIZE_MISMATCH
-        )
-    errorMessages.forEach { errMessage ->
-        if (this.message?.lowercase()?.contains(errMessage.lowercase()) == true) {
-            return true
+    val message = message ?: return false
+    return message.startsWith(SCAN_CONTINUITY_PREFIX) ||
+        message.lowercase().let { lowercaseMessage ->
+            SCAN_CONTINUITY_ERROR_MESSAGES.any { lowercaseMessage.contains(it) }
         }
-    }
-    return false
 }
 
 // Note: Do NOT change these texts as they match the ones the proposal machinery of

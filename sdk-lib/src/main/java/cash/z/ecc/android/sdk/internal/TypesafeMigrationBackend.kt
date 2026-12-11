@@ -61,13 +61,16 @@ internal interface TypesafeMigrationBackend {
         account: AccountUuid
     ): Int
 
-    /** See `MigrationRustBackend.migrationUpgradeVerdict`: 0 clear, 1 interrupted, 2 await scan. */
+    /**
+     * See `MigrationRustBackend.migrationUpgradeVerdict`: `[verdict, activationHeight]`, the verdict 0 clear,
+     * 1 interrupted, 2 await scan.
+     */
     suspend fun migrationUpgradeVerdict(
         dbDataPath: String,
         network: ZcashNetwork,
         account: AccountUuid,
         nextHeight: Long
-    ): Int
+    ): LongArray
 
     suspend fun hasOverdueTransfers(
         dbDataPath: String,
@@ -296,10 +299,14 @@ internal interface TypesafeMigrationBackend {
 
     /**
      * The zatoshi value below which a leftover post-migration Orchard balance is treated as dust
-     * rather than a residual worth migrating in its own transfer. A fixed protocol-level
-     * constant, not derived from any wallet/account state.
+     * rather than a residual worth migrating in its own transfer: two times the ZIP 317 marginal
+     * fee in effect at the target height of the wallet at [dbDataPath] (the block after its chain
+     * tip). Not derived from account state.
      */
-    suspend fun migrationDustThresholdZatoshi(): Long
+    suspend fun migrationDustThresholdZatoshi(
+        dbDataPath: String,
+        network: ZcashNetwork
+    ): Long
 
     /**
      * Kris Nuttycombe's per-note "is the leftover balance worth prompting to migrate" total:
