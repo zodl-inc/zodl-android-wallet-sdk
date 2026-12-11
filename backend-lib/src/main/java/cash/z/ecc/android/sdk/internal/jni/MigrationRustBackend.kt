@@ -118,10 +118,11 @@ class MigrationRustBackend private constructor() {
         }
 
     /**
-     * What the run's stored transactions say about the NU7 upgrade, for a wallet whose next height is
-     * [nextHeight]: `0` clear (or no migration), `1` a transaction built for the consensus branch before NU7
-     * can no longer be mined, `2` such a transaction may already have been sent, so wait until the wallet has
-     * scanned the block before the activation.
+     * What the run's stored transactions say about the network upgrades from NU7 on, for a wallet whose next
+     * height is [nextHeight], as `[verdict, activationHeight]`. `verdict` is `0` clear (or no migration), `1` a
+     * transaction built for an older consensus branch can no longer be mined, `2` such a transaction may already
+     * have been sent, so wait until the wallet has scanned the block before the activation. `activationHeight` is
+     * the activation height of the upgrade whose era [nextHeight] is in when `verdict` is `1`, else `0`.
      */
     @Throws(RuntimeException::class)
     suspend fun migrationUpgradeVerdict(
@@ -129,7 +130,7 @@ class MigrationRustBackend private constructor() {
         networkId: Int,
         accountUuidBytes: ByteArray,
         nextHeight: Long
-    ): Int =
+    ): LongArray =
         withContext(SdkDispatchers.DATABASE_IO) {
             migrationUpgradeVerdictNative(dbDataPath, networkId, accountUuidBytes, nextHeight)
         }
@@ -790,7 +791,7 @@ class MigrationRustBackend private constructor() {
             networkId: Int,
             accountUuidBytes: ByteArray,
             nextHeight: Long
-        ): Int
+        ): LongArray
 
         @JvmStatic
         @Throws(RuntimeException::class)

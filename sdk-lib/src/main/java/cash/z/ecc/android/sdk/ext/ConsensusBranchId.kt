@@ -27,7 +27,8 @@ enum class ConsensusBranchId(
     NU6_1("NU6.1", 0x4dec_4df0, "4dec4df0"),
     NU6_2("NU6.2", 0x5437_f330, "5437f330"),
     NU6_3("NU6.3", 0x37a5_165b, "37a5165b"),
-    NU7("NU7", 0x7719_0ad9, "77190ad9");
+    NU7("NU7", 0x7719_0ad9, "77190ad9"),
+    NU8("NU8", 0x42e1_3092, "42e13092");
 
     override fun toString(): String = displayName
 

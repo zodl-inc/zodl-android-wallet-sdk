@@ -61,13 +61,16 @@ internal interface TypesafeMigrationBackend {
         account: AccountUuid
     ): Int
 
-    /** See `MigrationRustBackend.migrationUpgradeVerdict`: 0 clear, 1 interrupted, 2 await scan. */
+    /**
+     * See `MigrationRustBackend.migrationUpgradeVerdict`: `[verdict, activationHeight]`, the verdict 0 clear,
+     * 1 interrupted, 2 await scan.
+     */
     suspend fun migrationUpgradeVerdict(
         dbDataPath: String,
         network: ZcashNetwork,
         account: AccountUuid,
         nextHeight: Long
-    ): Int
+    ): LongArray
 
     suspend fun hasOverdueTransfers(
         dbDataPath: String,

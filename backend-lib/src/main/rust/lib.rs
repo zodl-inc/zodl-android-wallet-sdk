@@ -97,7 +97,7 @@ use zcash_protocol::{
     consensus::{
         BlockHeight, BranchId, Network,
         Network::{MainNetwork, TestNetwork},
-        NetworkConstants, NetworkType, Parameters,
+        NetworkConstants, NetworkType, NetworkUpgrade, Parameters,
     },
     memo::{Memo, MemoBytes},
     value::{ZatBalance, Zatoshis},
@@ -3904,18 +3904,101 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_branchIdF
 ) -> jlong {
     let res = panic::catch_unwind(|| {
         let _span = tracing::info_span!("RustBackend.branchIdForHeight").entered();
-        let network = parse_network(network_id)?;
-        let height = BlockHeight::try_from(height)
-            .map_err(|_| anyhow!("Invalid block height: {}", height))?;
-        let branch: BranchId = BranchId::for_height(&network, height);
-        let branch_id: u32 = u32::from(branch);
-        debug!(
-            "For height {} found consensus branch {:?} with id {}",
-            height, branch, branch_id
-        );
-        Ok(branch_id.into())
+        branch_id_for_height(network_id, height)
     });
     unwrap_exc_or(&mut env, res, -1)
+}
+
+/// The consensus branch ID of the block at `height` on the network `network_id`, as
+/// [`BranchId::for_height`] gives it.
+fn branch_id_for_height(network_id: jint, height: jlong) -> anyhow::Result<jlong> {
+    let network = parse_network(network_id)?;
+    let height =
+        BlockHeight::try_from(height).map_err(|_| anyhow!("Invalid block height: {}", height))?;
+    let branch: BranchId = BranchId::for_height(&network, height);
+    let branch_id: u32 = u32::from(branch);
+    debug!(
+        "For height {} found consensus branch {:?} with id {}",
+        height, branch, branch_id
+    );
+    Ok(branch_id.into())
+}
+
+/// The activation height of the network upgrade `upgrade` (see [`parse_network_upgrade`]) on
+/// the network `network_id`, as `zcash_protocol`'s consensus parameters give it, or `-1` when
+/// the upgrade has no activation height on that network. Throws for an unknown network or
+/// upgrade.
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_activationHeight<'local>(
+    mut env: JNIEnv<'local>,
+    _: JClass<'local>,
+    network_id: jint,
+    upgrade: jint,
+) -> jlong {
+    let res = panic::catch_unwind(|| {
+        let _span = tracing::info_span!("RustBackend.activationHeight").entered();
+        activation_height(network_id, upgrade)
+    });
+    unwrap_exc_or(&mut env, res, -1)
+}
+
+/// The JNI value of [`Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_activationHeight`].
+fn activation_height(network_id: jint, upgrade: jint) -> anyhow::Result<jlong> {
+    let network = parse_network(network_id)?;
+    let upgrade = parse_network_upgrade(upgrade)?;
+    Ok(network
+        .activation_height(upgrade)
+        .map_or(-1, |height| i64::from(u32::from(height))))
+}
+
+/// Must match the `code` of `cash.z.ecc.android.sdk.internal.NetworkUpgrade` in sdk-lib.
+fn parse_network_upgrade(value: jint) -> anyhow::Result<NetworkUpgrade> {
+    match value {
+        8 => Ok(NetworkUpgrade::Nu8),
+        _ => Err(anyhow!("Network upgrade not recognized: {value}")),
+    }
+}
+
+#[cfg(test)]
+mod consensus_lookup_tests {
+    use super::*;
+    use zcash_protocol::consensus::{MAIN_NETWORK, TEST_NETWORK};
+
+    const TESTNET: jint = 0;
+    const MAINNET: jint = 1;
+    const NU8: jint = 8;
+
+    #[test]
+    fn activation_heights_match_the_sdk_test_table() {
+        assert_eq!(
+            MAIN_NETWORK.activation_height(NetworkUpgrade::Nu7),
+            Some(BlockHeight::from_u32(3_543_405))
+        );
+        assert_eq!(activation_height(MAINNET, NU8).unwrap(), -1);
+        assert_eq!(
+            TEST_NETWORK.activation_height(NetworkUpgrade::Nu7),
+            Some(BlockHeight::from_u32(4_465_026))
+        );
+        assert_eq!(activation_height(TESTNET, NU8).unwrap(), 4_726_000);
+    }
+
+    #[test]
+    fn unknown_network_or_upgrade_is_an_error() {
+        assert!(activation_height(2, NU8).is_err());
+        assert!(activation_height(TESTNET, 7).is_err());
+    }
+
+    #[test]
+    fn testnet_branch_changes_to_nu8_at_its_activation() {
+        assert_eq!(
+            branch_id_for_height(TESTNET, 4_725_999).unwrap(),
+            i64::from(u32::from(BranchId::Nu7))
+        );
+        assert_eq!(
+            branch_id_for_height(TESTNET, 4_726_000).unwrap(),
+            i64::from(u32::from(BranchId::Nu8))
+        );
+    }
 }
 
 //
