@@ -117,12 +117,14 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   branch (`0x42E13092`). Pairing (`LedgerDevice`) and `Synchronizer.signPcztWithLedger` refuse an older app with
   `LedgerException.AppTooOld` before a transaction byte is sent; the wallet should ask the user to update the Zcash
   app on the Ledger in Ledger Live. `LedgerAppVersion.supportsPczt` is false below 3.12.0. An app newer than 3.12.0
-  is accepted and held to the strictest limits every known app honours (`DeviceBounds::MOST_RESTRICTIVE`), which
-  accept neither the NU7 nor the NU8 branch: it signs a transaction built for an earlier branch, and a transaction
-  built for NU8 fails with `LedgerException.TransactionNotSignable` until the SDK's Ledger engine knows that app.
-- The Ledger engine (`pczt_ledger`) comes from zodl-inc/pczt-ledger `057f5f7a` (branch `feature/firmware-3.12.0`):
+  is accepted and held to the strictest limits every known app honours (`DeviceBounds::MOST_RESTRICTIVE`); whether
+  it accepts the NU7 and NU8 branches follows from its version, so it signs a transaction built for NU8 as 3.12.0
+  does.
+- The Ledger engine (`pczt_ledger`) comes from zodl-inc/pczt-ledger `b59b764a` (branch `feature/firmware-3.12.0`):
   the firmware pin at Zcash app 3.12.0, built against the same librustzcash revision as the rest of the backend. This
-  revision is not released and may move again before it is.
+  revision is not released and may move again before it is. With it, `Synchronizer.signPcztWithLedger` refuses a
+  transaction that moves value into the Orchard pool under NU6.3, NU7 or NU8, which close the pool to deposits, with
+  `LedgerException.TransactionNotSignable` before any device I/O.
 - `Synchronizer.signPcztWithLedger` supports Zcash app 3.11.2. Apps 3.10.0 to 3.11.2 are held to their own limits
   (for example, shielded change split across several notes) rather than the strictest ones; only an app newer than
   3.11.2 still gets the strictest. On an app from 3.11.0, an output paying a unified address the user entered is

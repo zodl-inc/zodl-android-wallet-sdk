@@ -395,7 +395,7 @@ zodl-slipstream = { git = "ssh://git@github.com/zodl-inc/slipstream-internal.git
 # Branch feature/firmware-3.12.0 (pczt-ledger #34): the firmware pin at Zcash app v3.12.0, which
 # accepts the NU8 consensus branch id, on the NU8 librustzcash build with the v3.11.2 output
 # extensions.
-pczt_ledger = { git = "https://github.com/zodl-inc/pczt-ledger", rev = "057f5f7a934789e25878d90aae02cc9c305ec5b5" }
+pczt_ledger = { git = "https://github.com/zodl-inc/pczt-ledger", rev = "b59b764a4645eca1802434b06a0e3c7c1011ec8c" }
 # Branch feature/librustzcash-nu8-pre. Its `lrz` backend needs the voting-circuits,
 # voting-crypto-deps and zakura-wallet-lib releases moved to orchard 0.17.0-pre.0 as well.
 zcash_voting = { git = "https://github.com/zodl-inc/zcash_voting", rev = "8bc941e43d65bb2bdc9e3f836200d1e36a4f9ca1" }

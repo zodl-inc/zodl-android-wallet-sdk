@@ -433,6 +433,33 @@ fn validation_kind_of(violations: Vec<LedgerViolation>) -> Kind {
     LedgerError::from_session(&SessionError::Validation(violations), false).kind
 }
 
+/// Value entering the Orchard pool under a branch that closes it to deposits is a transaction the
+/// device cannot sign, whatever app is connected: it has to be built again, so it is
+/// `TransactionNotSignable` alone, and it keeps an app-age violation beside it from reading as
+/// `AppTooOld`.
+#[test]
+fn an_orchard_deposit_where_the_branch_closes_the_pool_is_not_signable() {
+    use zcash_protocol::consensus::BranchId;
+
+    for branch in [BranchId::Nu6_3, BranchId::Nu7, BranchId::Nu8] {
+        let closed = LedgerViolation::Limit(LimitViolation::OrchardPoolClosedToDeposits { branch });
+        assert_eq!(
+            validation_kind_of(vec![closed.clone()]),
+            Kind::TransactionNotSignable,
+            "{branch:?}"
+        );
+        let too_old = LedgerViolation::Limit(LimitViolation::PcztUnsupported {
+            version: (3, 3, 0),
+            required: (3, 4, 0),
+        });
+        assert_eq!(
+            validation_kind_of(vec![too_old, closed]),
+            Kind::TransactionNotSignable,
+            "{branch:?}"
+        );
+    }
+}
+
 /// An output the connected app cannot review — one carrying an output extension the app does not
 /// read, one paying another account of the device that only a newer app is told about, or more
 /// declared accounts than the app takes — has a kind of its own, alone or beside a shape
@@ -2036,32 +2063,35 @@ fn app_3_12_0_signs_a_shielding_transaction_built_for_nu8() {
         .expect("the combined PCZT carries what the Spend Finalizer needs");
 }
 
-/// A version above v3.12.0 passes the version floor but is held to
-/// `DeviceBounds::MOST_RESTRICTIVE`, which accepts neither the NU7 nor the NU8 branch: it gets a
-/// session for a NU5 transaction (see
-/// [`a_session_is_built_for_3_12_0_and_for_an_app_newer_than_the_firmware_pin`]), but a
-/// transaction built for NU8 is refused before any device I/O as `TransactionNotSignable`, naming
-/// the branch. Only an app the engine knows signs under NU8; a newer app needs a newer engine pin.
+/// A version above v3.12.0 passes the version floor and is held to
+/// `DeviceBounds::MOST_RESTRICTIVE`, but the engine decides NU7 and NU8 acceptance from the app
+/// version, not from that set: such an app signs a transaction built for NU8 like v3.12.0 does.
 #[test]
-fn an_app_above_3_12_0_cannot_sign_for_nu8_under_the_strictest_bounds() {
-    let mut wallet = wallet_on(nu8_network(), Some("ledger"));
-    let bytes = shielding_pczt_into(&mut wallet, ShieldedPool::Ironwood)
-        .serialize()
-        .expect("serializes");
-    let identity = device_identity().to_string();
+fn an_app_above_3_12_0_signs_for_nu8_under_the_strictest_bounds() {
     let (major, minor, patch) = FIRMWARE_PIN;
-    let firmware = firmware_version_reply((major, minor, patch + 1));
-    let err = new_sign_session(
-        wallet.st.wallet(),
-        request(&wallet, &bytes, &identity, &firmware),
-    )
-    .err()
-    .expect("refused");
-    assert_eq!(err.kind, Kind::TransactionNotSignable);
-    assert!(
-        err.reason
-            .expect("a reason")
-            .contains("consensus branch id 0x42e13092"),
-        "the reason names the NU8 branch"
-    );
+    for version in [
+        (major, minor, patch + 1),
+        (major, minor + 1, 0),
+        (major + 1, 0, 0),
+    ] {
+        let mut wallet = wallet_on(nu8_network(), Some("ledger"));
+        let pczt = shielding_pczt_into(&mut wallet, ShieldedPool::Ironwood);
+        let bytes = pczt.clone().serialize().expect("serializes");
+        let identity = device_identity().to_string();
+        let firmware = firmware_version_reply(version);
+        let mut prepared = new_sign_session(
+            wallet.st.wallet(),
+            request(&wallet, &bytes, &identity, &firmware),
+        )
+        .unwrap_or_else(|e| panic!("app {version:?}: {:?} {:?}", e.kind, e.reason));
+        let mut device = software_device(&wallet.usk, prepared.session.shaped_pczt().clone());
+        device.version = version;
+        drive(&mut prepared, &mut device)
+            .unwrap_or_else(|e| panic!("app {version:?}: {:?} {:?}", e.kind, e.reason));
+        let signed = Pczt::parse(prepared.session.finish().expect("finish").pczt_with_sigs())
+            .expect("parses");
+        Combiner::new(vec![pczt, signed])
+            .combine()
+            .unwrap_or_else(|e| panic!("app {version:?}: {e:?}"));
+    }
 }
