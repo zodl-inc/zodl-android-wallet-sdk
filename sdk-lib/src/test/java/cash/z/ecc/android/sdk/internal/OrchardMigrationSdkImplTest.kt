@@ -1232,6 +1232,7 @@ class OrchardMigrationSdkImplTest {
             chainTipEstimator = FixedChainTipEstimator(tip, walletTip),
             preferenceProviderHolder = FakePreferenceHolder(FakePreferenceProvider(emptyMap())),
             broadcaster = broadcaster,
+            branchIdForHeight = consensusBranchIdTable(ZcashNetwork.Testnet),
         )
 
     // ── NU7 migration gate ────────────────────────────────────────────────────

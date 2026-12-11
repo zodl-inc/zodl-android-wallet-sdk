@@ -676,10 +676,7 @@ class RustBackend private constructor(
 
     override fun isValidTexAddr(addr: String) = isValidTexAddress(addr, networkId = networkId)
 
-    override fun getBranchIdForHeight(height: Long): Long {
-        requireValidHeight(height, "height")
-        return branchIdForHeight(height, networkId = networkId)
-    }
+    override fun getBranchIdForHeight(height: Long): Long = consensusBranchIdForHeight(height, networkId)
 
     /**
      * Exposes all of the librustzcash functions along with helpers for loading the static library.
@@ -723,6 +720,19 @@ class RustBackend private constructor(
                 isLibraryInitialized = true
                 onLibraryLoaded?.invoke()
             }
+        }
+
+        /**
+         * The consensus branch ID of the block at [height] on the network [networkId], by the consensus rules of
+         * the linked librustzcash. It needs no wallet, only the loaded library ([loadLibrary]); without it the
+         * call throws.
+         */
+        fun consensusBranchIdForHeight(
+            height: Long,
+            networkId: Int
+        ): Long {
+            requireValidHeight(height, "height")
+            return branchIdForHeight(height, networkId = networkId)
         }
 
         /**

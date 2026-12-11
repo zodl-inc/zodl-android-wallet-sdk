@@ -4,6 +4,7 @@ import cash.z.ecc.android.sdk.internal.SubmissionRefusal
 import cash.z.ecc.android.sdk.internal.Twig
 import cash.z.ecc.android.sdk.internal.TypesafeBackend
 import cash.z.ecc.android.sdk.internal.checkSubmittable
+import cash.z.ecc.android.sdk.internal.consensusBranchIdForHeight
 import cash.z.ecc.android.sdk.internal.ext.toHexReversed
 import cash.z.ecc.android.sdk.model.BlockHeight
 import cash.z.ecc.android.sdk.model.FirstClassByteArray
@@ -28,9 +29,10 @@ internal const val SUBMIT_REFUSED_EXPIRED = TransactionSubmitResult.Failure.CODE
  * server the transaction is about to go to is read first, on this same client, and a transaction built
  * for another consensus branch than the next block's, or one that has expired by then, is refused
  * locally: submitting it can only leak it. The next block is the one after the higher of that height
- * and the wallet's own tip ([walletTip], when it is known). NU7 changes the consensus branch, so a transaction signed
- * just before the activation and submitted just after it is such a case. When the height cannot be
- * read nothing is submitted.
+ * and the wallet's own tip ([walletTip], when it is known). Every network upgrade (NU7, NU8) changes
+ * the consensus branch, so a transaction signed just before an activation and submitted just after it
+ * is such a case. The branch of the next block comes from the Rust layer's consensus rules; when it
+ * cannot be read the branch is not judged. When the height cannot be read nothing is submitted.
  */
 internal suspend fun CombinedWalletClient.submitTransaction(
     rawTransaction: FirstClassByteArray,
@@ -73,19 +75,22 @@ internal suspend fun CombinedWalletClient.submitTransaction(
 /**
  * The failure to return instead of submitting, or null when the transaction may be submitted. Judged at
  * the height after the higher of the server's latest block and the wallet's tip, so a server that lags
- * the wallet cannot make an old-branch transaction look valid.
+ * the wallet cannot make an old-branch transaction look valid. The consensus branch of that height comes
+ * from [branchIdForHeight].
  */
+@Suppress("LongParameterList")
 internal fun submissionRefusal(
     rawTransaction: FirstClassByteArray,
     txId: FirstClassByteArray,
     network: ZcashNetwork,
     serverHeight: Response<BlockHeightUnsafe>,
-    walletTip: Long? = null
+    walletTip: Long? = null,
+    branchIdForHeight: (BlockHeight) -> Long? = { consensusBranchIdForHeight(network, it) },
 ): TransactionSubmitResult.Failure? =
     when (serverHeight) {
         is Response.Success -> {
             val next = BlockHeight.new(maxOf(serverHeight.result.value, walletTip ?: 0L) + 1)
-            when (checkSubmittable(rawTransaction.byteArray, network, next)) {
+            when (checkSubmittable(rawTransaction.byteArray, network, next, branchIdForHeight)) {
                 SubmissionRefusal.WRONG_BRANCH -> {
                     refused(txId, SUBMIT_REFUSED_WRONG_BRANCH, "Built for another consensus branch than block $next")
                 }

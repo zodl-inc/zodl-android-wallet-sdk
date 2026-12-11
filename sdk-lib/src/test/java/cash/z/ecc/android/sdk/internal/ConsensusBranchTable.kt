@@ -1,0 +1,48 @@
+package cash.z.ecc.android.sdk.internal
+
+import cash.z.ecc.android.sdk.ext.ConsensusBranchId
+import cash.z.ecc.android.sdk.model.BlockHeight
+import cash.z.ecc.android.sdk.model.ZcashNetwork
+
+/** The NU6.3 activation height on mainnet, as in `zcash_protocol::consensus` at librustzcash 5cb957bc. */
+internal const val MAINNET_NU6_3_HEIGHT = 3_428_143L
+
+/** The NU7 activation height on mainnet, as in `zcash_protocol::consensus` at librustzcash 5cb957bc. */
+internal const val MAINNET_NU7_HEIGHT = 3_543_405L
+
+/** The NU6.3 activation height on testnet, as in `zcash_protocol::consensus` at librustzcash 5cb957bc. */
+internal const val TESTNET_NU6_3_HEIGHT = 4_134_000L
+
+/** The NU7 activation height on testnet, as in `zcash_protocol::consensus` at librustzcash 5cb957bc. */
+internal const val TESTNET_NU7_HEIGHT = 4_465_026L
+
+/** The NU8 activation height on testnet, as in `zcash_protocol::consensus` at librustzcash 5cb957bc. */
+internal const val TESTNET_NU8_HEIGHT = 4_726_000L
+
+/**
+ * Stands in for the Rust layer's consensus rules ([consensusBranchIdForHeight]) in JVM unit tests, which have no
+ * native library: the consensus branch ID of [height] on [network], from NU6.3 on. Mainnet has no NU8 height.
+ * Null for a network the Rust layer does not know, as the real lookup would answer. A height before NU6.3 is
+ * outside the table and fails the test rather than guess.
+ */
+internal fun consensusBranchIdTable(
+    network: ZcashNetwork,
+    height: BlockHeight
+): Long? {
+    val (nu63, nu7, nu8) =
+        when (network.id) {
+            ZcashNetwork.ID_MAINNET -> Triple(MAINNET_NU6_3_HEIGHT, MAINNET_NU7_HEIGHT, null)
+            ZcashNetwork.ID_TESTNET -> Triple(TESTNET_NU6_3_HEIGHT, TESTNET_NU7_HEIGHT, TESTNET_NU8_HEIGHT)
+            else -> return null
+        }
+    check(height.value >= nu63) { "Height $height is before NU6.3, outside the test table" }
+    return when {
+        nu8 != null && height.value >= nu8 -> ConsensusBranchId.NU8.id
+        height.value >= nu7 -> ConsensusBranchId.NU7.id
+        else -> ConsensusBranchId.NU6_3.id
+    }
+}
+
+/** [consensusBranchIdTable] bound to [network], in the shape the submission checks take. */
+internal fun consensusBranchIdTable(network: ZcashNetwork): (BlockHeight) -> Long? =
+    { consensusBranchIdTable(network, it) }

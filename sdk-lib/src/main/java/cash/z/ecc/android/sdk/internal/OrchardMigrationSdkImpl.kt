@@ -150,6 +150,13 @@ internal class OrchardMigrationSdkImpl(
      * which case [broadcast] takes its ordinary [WalletClientFactory] path.
      */
     private val broadcaster: MigrationTransactionBroadcaster? = null,
+    /**
+     * The consensus branch ID of a block height, for judging whether a transfer can still be mined at
+     * the wallet's next height. Production callers keep the default, the Rust layer's consensus rules
+     * ([consensusBranchIdForHeight]); a plain JVM unit test, which has no native library, substitutes
+     * a table.
+     */
+    private val branchIdForHeight: (BlockHeight) -> Long? = { consensusBranchIdForHeight(network, it) },
 ) : OrchardMigrationSdk {
     /**
      * [NetworkPrivacyOptions.useTor] is a per-migration setting, independent of the app's global
@@ -976,7 +983,7 @@ internal class OrchardMigrationSdkImpl(
             return BroadcastPreparation.Settled(TransferAttemptOutcome.NothingDue)
         }
         val nextHeight = BlockHeight.new(walletTip + 1)
-        val refusal = checkSubmittable(rawTx, network, nextHeight)
+        val refusal = checkSubmittable(rawTx, network, nextHeight, branchIdForHeight)
         if (refusal != null) {
             Twig.warn {
                 "MIGRATION_DIAG OrchardMigrationSdk: transfer ${prepared.id} cannot be mined at $nextHeight " +

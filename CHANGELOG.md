@@ -39,7 +39,14 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `[patch.crates-io]` git revisions. `voting-circuits` and `voting-crypto-deps` (zodl-inc/voting-circuits `60cafc31`)
   and `zakura-wallet-lib` (zodl-inc/zakura-wallet-libraries `0d3b0c45`) come from git the same way. This state must
   not be released. The pinned crates now carry ZIP 333 post-quantum transparent key derivation; the SDK does not use
-  it yet.
+  it yet. The move also brings:
+  - NU8 activates on testnet at height 4,726,000 in the Rust layer (mainnet NU8 is still unscheduled), so testnet
+    transactions are now built for the NU8 consensus branch (`0x42E13092`). `ZcashNetwork.nu8ActivationHeight` is
+    unchanged and stays unset.
+  - A new wallet database migration, `orchard_ironwood_migration_planned_state`. It is irreversible: once a build
+    with it has opened a wallet database, older builds can no longer open that database.
+  - All-uppercase Bech32 and Bech32m addresses and keys (Sapling, TEX, unified addresses and viewing keys, Sapling
+    keys) are accepted, as BIP 173, BIP 350, ZIP 173 and ZIP 320 require (upstream `e2755472f7`).
 - Fees: proposals and the Orchard to Ironwood migration engine now use the height-based ZIP 317 fee from upstream.
   The ZIP 2009 reduction (mainnet 3,590,000, testnet 4,465,026, both already passed) makes sends and migrations pay
   1,000 zatoshi per logical action instead of 5,000. The SDK's own fixed-fee helpers (migration dust threshold and
@@ -61,6 +68,15 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Send Max to a unified address whose only receiver is post-quantum is refused up front with
   `TransactionEncoderException.ProposalUnsupportedRecipientException`, as upstream cannot build a post-quantum
   output yet.
+- `ConsensusBranchId` has a new `NU8` value (`0x42E13092`), so `validateConsensusBranch` recognises NU8 on both
+  sides. An exhaustive `when` over `ConsensusBranchId` needs a branch for it.
+
+### Fixed
+- Submitting a transaction checked its consensus branch against the NU7 boundary only. Past the testnet NU8
+  activation every testnet send and migration broadcast was refused locally as built for the wrong branch, and a
+  stale NU7 transaction was let through. The check now compares the transaction's branch with the branch the Rust
+  layer's consensus rules give for the next block, so every network upgrade is covered. When that branch cannot be
+  read the check does not block the send.
 
 ## [8.3.0] - 2026-12-08
 
