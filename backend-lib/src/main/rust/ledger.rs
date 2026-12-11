@@ -176,7 +176,8 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_LedgerRustBackend_fir
     unwrap_or(&mut env, res, ptr::null_mut())
 }
 
-/// Parses a `GET_FIRMWARE_VERSION` reply into the app version, whether it signs PCZTs, and which
+/// Parses a `GET_FIRMWARE_VERSION` reply into the app version, whether this SDK signs with it
+/// (`supportsPczt`: the PCZT instructions and at least `session::MIN_LEDGER_APP_VERSION`), and which
 /// output extensions it reads: the destination-account extension (from v3.10.0) and the user
 /// address extension (from v3.11.0).
 #[unsafe(no_mangle)]
@@ -199,7 +200,7 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_LedgerRustBackend_par
                     JValue::Int(major.into()),
                     JValue::Int(minor.into()),
                     JValue::Int(patch.into()),
-                    JValue::Bool(u8::from(caps.pczt())),
+                    JValue::Bool(u8::from(session::app_can_sign(&caps))),
                     JValue::Bool(u8::from(caps.account_extension())),
                     JValue::Bool(u8::from(caps.user_address_extension())),
                 ],
@@ -748,8 +749,9 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_LedgerRustBackend_sig
 /// Hands out the next command.
 ///
 /// `waitsForUser` is the deadline for its reply (no timeout from the review packet to the end of
-/// the session), and `announcesReview` is true exactly once, on the packet that puts the review
-/// on the device's screen — a `0x6901` resend of it is the same review.
+/// the session; it is also lifted for an account check), and `announcesReview` is true exactly
+/// once, on the packet that puts the transaction review on the device's screen — a `0x6901`
+/// resend of it is the same review, and an account check is not it.
 #[unsafe(no_mangle)]
 pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_LedgerRustBackend_signSessionNextStepNative<
     'local,
@@ -761,8 +763,7 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_LedgerRustBackend_sig
     let res = catch_unwind(&mut env, |env| {
         let (kind, apdu, waits_for_user, announces_review) = SIGN_SESSIONS.with(handle, |s| {
             let session = &mut s.session;
-            let announces_review =
-                session.pending_user_action().is_some() && !session.is_past_review();
+            let announces_review = session::next_step_announces_review(session);
             Ok(match session.next_step() {
                 PumpStep::Send(apdu) => (
                     STEP_SEND,

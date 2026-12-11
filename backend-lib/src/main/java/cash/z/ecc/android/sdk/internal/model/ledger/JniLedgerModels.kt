@@ -8,7 +8,8 @@ import androidx.annotation.Keep
  * @param major The Zcash app's major version.
  * @param minor The Zcash app's minor version.
  * @param patch The Zcash app's patch version.
- * @param supportsPczt Whether this app version has the PCZT signing instructions.
+ * @param supportsPczt Whether the SDK signs with this app version: it has the PCZT signing
+ *        instructions and is at least the SDK's minimum Zcash app version (3.12.0).
  * @param supportsAccountExtension Whether this app version reads the destination-account output
  *        extension.
  * @param supportsUserAddressExtension Whether this app version reads the user address output

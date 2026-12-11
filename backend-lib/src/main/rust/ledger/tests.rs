@@ -23,12 +23,11 @@ use pczt_ledger::{
     },
     framing::{self, BleFrameSize, Deframer},
     limits::{
-        FIRMWARE_PIN, LimitViolation, MIN_VERSION_MEMO_HASH_FIX, MIN_VERSION_SPLIT_CHANGE,
-        MIN_VERSION_USER_ADDRESS, Section,
+        FIRMWARE_PIN, LimitViolation, MIN_VERSION_SPLIT_CHANGE, MIN_VERSION_USER_ADDRESS, Section,
     },
     pairing::{self, DeviceIdentity, PairingError},
     plan::{PlanError, UserAddressRefusal},
-    session::{LedgerViolation, PumpStep, SessionError, SessionStatus, Stage},
+    session::{LedgerViolation, PumpStep, SessionError, SessionStatus, Stage, UserAction},
     viewing::OtherAccount,
 };
 use transparent::bundle::{OutPoint, TxOut};
@@ -68,7 +67,10 @@ use super::{
     account_keys::{check_ufvk_device_identity, displayed_unified_address},
     error::{Kind, LedgerError},
     handles::Registry,
-    session::{PreparedSession, SessionRequest, SiblingAccount, new_sign_session, other_accounts},
+    session::{
+        MIN_LEDGER_APP_VERSION, PreparedSession, SessionRequest, SiblingAccount, app_can_sign,
+        new_sign_session, next_step_announces_review, other_accounts,
+    },
 };
 
 // ---------------------------------------------------------------------------
@@ -853,11 +855,32 @@ fn ledger_wallet() -> LedgerWallet {
 
 /// A [`LedgerWallet`] whose account is imported under `key_source` instead of `"ledger"`.
 fn tagged_wallet(key_source: Option<&str>) -> LedgerWallet {
+    wallet_on(TestBuilder::<(), ()>::DEFAULT_NETWORK, key_source)
+}
+
+/// The test chain with every upgrade through NU8 active from height 100,000, so a transaction
+/// built past the wallet's birthday is built for the NU8 consensus branch.
+fn nu8_network() -> LocalNetwork {
+    let at = TestBuilder::<(), ()>::DEFAULT_NETWORK.nu5;
+    LocalNetwork {
+        nu6: at,
+        nu6_1: at,
+        nu6_2: at,
+        nu6_3: at,
+        nu7: at,
+        nu8: at,
+        ..TestBuilder::<(), ()>::DEFAULT_NETWORK
+    }
+}
+
+/// A [`LedgerWallet`] on `network`, its account imported under `key_source`.
+fn wallet_on(network: LocalNetwork, key_source: Option<&str>) -> LedgerWallet {
     // Past Canopy's ZIP 212 grace period, so the Sapling fixture can be built as a PCZT at all,
     // and past NU5, so Orchard notes can be received; the upstream `pczt_single_step` test sets
     // its chain up the same way.
     let mut chain_state = None;
     let mut st = TestBuilder::new()
+        .with_network(network)
         .with_data_store_factory(TestDbFactory::default())
         .with_block_cache(BlockCache::new())
         .with_initial_chain_state(|_, network| {
@@ -1059,6 +1082,11 @@ fn user_addresses_on_testnet(pczt: Pczt, address: &str) -> Pczt {
 
 /// A PCZT shielding a transparent coin received at the account's first external address.
 fn shielding_pczt(wallet: &mut LedgerWallet) -> Pczt {
+    shielding_pczt_into(wallet, ShieldedPool::Orchard)
+}
+
+/// [`shielding_pczt`] into `pool`.
+fn shielding_pczt_into(wallet: &mut LedgerWallet, pool: ShieldedPool) -> Pczt {
     let fvk = wallet
         .usk
         .to_unified_full_viewing_key()
@@ -1101,7 +1129,7 @@ fn shielding_pczt(wallet: &mut LedgerWallet) -> Pczt {
         .st
         .propose_shielding(
             &GreedyInputSelector::new(),
-            &single_output_change_strategy(StandardFeeRule::Zip317, None, ShieldedPool::Orchard),
+            &single_output_change_strategy(StandardFeeRule::Zip317, None, pool),
             Zatoshis::const_from_u64(10_000),
             &[taddr],
             wallet.account,
@@ -1248,7 +1276,7 @@ fn input_scope_and_index(
 fn software_device(usk: &UnifiedSpendingKey, shaped: Pczt) -> SoftwareDevice {
     SoftwareDevice {
         identity_key: device_public_key(),
-        version: (3, 9, 3),
+        version: MIN_LEDGER_APP_VERSION,
         usk: usk.clone(),
         shaped,
         fail_at: None,
@@ -1266,7 +1294,7 @@ fn drive(
     let mut statuses = Vec::new();
     let mut announcements = 0;
     loop {
-        if session.pending_user_action().is_some() && !session.is_past_review() {
+        if next_step_announces_review(session) {
             announcements += 1;
         }
         let apdu = match session.next_step() {
@@ -1299,7 +1327,7 @@ fn a_ledger_account_signs_an_orchard_transfer_that_combines_with_the_proven_pczt
     let pczt = orchard_transfer_pczt(&mut wallet, 200_000);
     let bytes = pczt.clone().serialize().expect("serializes");
     let identity = device_identity().to_string();
-    let firmware = firmware_version_reply((3, 9, 3));
+    let firmware = firmware_version_reply(MIN_LEDGER_APP_VERSION);
 
     let mut prepared = new_sign_session(
         wallet.st.wallet(),
@@ -1340,7 +1368,7 @@ fn a_ledger_account_signs_a_shielding_transaction() {
     let pczt = shielding_pczt(&mut wallet);
     let bytes = pczt.clone().serialize().expect("serializes");
     let identity = device_identity().to_string();
-    let firmware = firmware_version_reply((3, 9, 3));
+    let firmware = firmware_version_reply(MIN_LEDGER_APP_VERSION);
 
     let mut prepared = new_sign_session(
         wallet.st.wallet(),
@@ -1365,28 +1393,73 @@ fn a_ledger_account_signs_a_shielding_transaction() {
         .expect("the combined PCZT carries what the Spend Finalizer needs");
 }
 
+/// The SDK's floor is Zcash app v3.12.0, the first that accepts the NU8 branch, and it is the
+/// engine's firmware pin.
 #[test]
-fn a_session_is_refused_for_an_app_that_predates_pczt_signing() {
+fn the_oldest_app_the_sdk_signs_with_is_3_12_0() {
+    assert_eq!(MIN_LEDGER_APP_VERSION, (3, 12, 0));
+    assert_eq!(MIN_LEDGER_APP_VERSION, FIRMWARE_PIN);
+}
+
+/// Pairing reads `supportsPczt` from the firmware version reply and refuses the app when it is
+/// false, so an app below v3.12.0 is refused at pairing; v3.12.0 and any newer app pass.
+#[test]
+fn pairing_refuses_an_app_older_than_3_12_0() {
+    for version in [
+        (3, 3, 0),
+        (3, 9, 3),
+        (3, 10, 0),
+        (3, 11, 1),
+        (3, 11, 2),
+        (3, 11, 3),
+    ] {
+        let caps = pairing::device_caps(&firmware_version_reply(version)).expect("caps");
+        assert!(!app_can_sign(&caps), "app {version:?} is accepted");
+    }
+    for version in [(3, 12, 0), (3, 12, 1), (3, 13, 0), (4, 0, 0)] {
+        let caps = pairing::device_caps(&firmware_version_reply(version)).expect("caps");
+        assert!(app_can_sign(&caps), "app {version:?} is refused");
+    }
+}
+
+/// Signing refuses an app below v3.12.0 before any device I/O, as `AppTooOld`, whose reason names
+/// the version the user has to update to.
+#[test]
+fn a_session_is_refused_for_an_app_older_than_3_12_0() {
     let mut wallet = ledger_wallet();
     let bytes = orchard_transfer_pczt(&mut wallet, 100_000)
         .serialize()
         .expect("serializes");
     let identity = device_identity().to_string();
-    let firmware = firmware_version_reply((3, 3, 0));
-    let err = new_sign_session(
-        wallet.st.wallet(),
-        request(&wallet, &bytes, &identity, &firmware),
-    )
-    .err()
-    .expect("refused");
-    assert_eq!(err.kind, Kind::AppTooOld);
+    for version in [
+        (3, 3, 0),
+        (3, 9, 3),
+        (3, 10, 0),
+        (3, 11, 1),
+        (3, 11, 2),
+        (3, 11, 3),
+    ] {
+        let firmware = firmware_version_reply(version);
+        let err = new_sign_session(
+            wallet.st.wallet(),
+            request(&wallet, &bytes, &identity, &firmware),
+        )
+        .err()
+        .unwrap_or_else(|| panic!("app {version:?} is accepted"));
+        assert_eq!(err.kind, Kind::AppTooOld, "app {version:?}");
+        let reason = err.reason.expect("a reason");
+        assert!(
+            reason.contains("older than v3.12.0"),
+            "app {version:?}: {reason}"
+        );
+    }
 }
 
-/// Ledger apps up to the engine's firmware pin get a session, and so do apps newer than it: those
-/// are held to the strictest bounds every known app honours instead of being refused as an unknown
-/// version.
+/// Apps from v3.12.0 get a session, and so do apps newer than the engine's firmware pin: those
+/// are held to `DeviceBounds::MOST_RESTRICTIVE`, the strictest bounds every known app honours,
+/// instead of being refused as an unknown version.
 #[test]
-fn a_session_is_built_for_an_app_newer_than_the_engines_firmware_pin() {
+fn a_session_is_built_for_3_12_0_and_for_an_app_newer_than_the_firmware_pin() {
     let mut wallet = ledger_wallet();
     let bytes = orchard_transfer_pczt(&mut wallet, 100_000)
         .serialize()
@@ -1394,12 +1467,10 @@ fn a_session_is_built_for_an_app_newer_than_the_engines_firmware_pin() {
     let identity = device_identity().to_string();
     let (major, minor, patch) = FIRMWARE_PIN;
     for version in [
-        (3, 10, 0),
-        (3, 11, 0),
-        (3, 11, 1),
-        FIRMWARE_PIN,
+        MIN_LEDGER_APP_VERSION,
         (major, minor, patch + 1),
         (major, minor + 1, 0),
+        (major + 1, 0, 0),
     ] {
         let firmware = firmware_version_reply(version);
         let result = new_sign_session(
@@ -1421,7 +1492,7 @@ fn a_session_is_built_for_an_app_newer_than_the_engines_firmware_pin() {
 #[test]
 fn a_session_is_built_only_for_a_ledger_tagged_account() {
     let identity = device_identity().to_string();
-    let firmware = firmware_version_reply((3, 9, 3));
+    let firmware = firmware_version_reply(MIN_LEDGER_APP_VERSION);
 
     for tag in ["ledger", "Ledger"] {
         let mut wallet = tagged_wallet(Some(tag));
@@ -1511,7 +1582,7 @@ fn a_session_is_refused_for_a_pczt_the_device_cannot_sign() {
         .expect("serializes");
 
     let identity = device_identity().to_string();
-    let firmware = firmware_version_reply((3, 9, 3));
+    let firmware = firmware_version_reply(MIN_LEDGER_APP_VERSION);
     let err = new_sign_session(
         wallet.st.wallet(),
         request(&wallet, &bytes, &identity, &firmware),
@@ -1533,7 +1604,7 @@ fn a_different_device_is_refused_before_the_transaction_is_streamed() {
         .serialize()
         .expect("serializes");
     let identity = device_identity().to_string();
-    let firmware = firmware_version_reply((3, 9, 3));
+    let firmware = firmware_version_reply(MIN_LEDGER_APP_VERSION);
     let mut prepared = new_sign_session(
         wallet.st.wallet(),
         request(&wallet, &bytes, &identity, &firmware),
@@ -1558,7 +1629,7 @@ fn a_rejected_review_is_restartable_and_a_refused_frame_is_resent() {
         .serialize()
         .expect("serializes");
     let identity = device_identity().to_string();
-    let firmware = firmware_version_reply((3, 9, 3));
+    let firmware = firmware_version_reply(MIN_LEDGER_APP_VERSION);
 
     // 0x6901 on the header packet (exchange 2), then success.
     let mut prepared = new_sign_session(
@@ -1634,7 +1705,7 @@ fn proven_and_ledger_signed_pczts_extract_to_a_stored_transaction() {
     let pczt = orchard_transfer_pczt(&mut wallet, 200_000);
     let bytes = pczt.clone().serialize().expect("serializes");
     let identity = device_identity().to_string();
-    let firmware = firmware_version_reply((3, 9, 3));
+    let firmware = firmware_version_reply(MIN_LEDGER_APP_VERSION);
 
     let mut prepared = new_sign_session(
         wallet.st.wallet(),
@@ -1785,9 +1856,8 @@ fn a_sibling_above_the_highest_declarable_index_is_refused() {
 }
 
 /// A transaction paying another account of the device builds a session when that account is
-/// declared, both for an app that reads the destination-account extension and for one that
-/// predates it (the session leaves the extension out), and a sibling that cannot be loaded stops
-/// the session before it is built.
+/// declared, for every app the SDK signs with (all of them read the destination-account
+/// extension), and a sibling that cannot be loaded stops the session before it is built.
 #[test]
 fn a_session_declares_a_sibling_the_transaction_pays() {
     let mut wallet = ledger_wallet();
@@ -1809,11 +1879,8 @@ fn a_session_declares_a_sibling_the_transaction_pays() {
     let identity = device_identity().to_string();
     let siblings = [sibling(first, 1)];
 
-    for version in [
-        MIN_VERSION_USER_ADDRESS,
-        MIN_VERSION_SPLIT_CHANGE,
-        MIN_VERSION_MEMO_HASH_FIX,
-    ] {
+    let (major, minor, patch) = FIRMWARE_PIN;
+    for version in [MIN_LEDGER_APP_VERSION, (major, minor, patch + 1)] {
         let firmware = firmware_version_reply(version);
         let result = new_sign_session(
             wallet.st.wallet(),
@@ -1840,4 +1907,161 @@ fn a_session_declares_a_sibling_the_transaction_pays() {
     .err()
     .expect("a sibling without an Orchard key is refused");
     assert_eq!(err.kind, Kind::InvalidInput);
+}
+
+// ---------------------------------------------------------------------------
+// The review signal
+// ---------------------------------------------------------------------------
+
+/// From v3.11.x the device asks to check another account an output pays
+/// (`UserAction::CheckAccount`) before it derives that account's keys, mid-stream. That wait is
+/// not the transaction review: `announcesReview` is true only on the packet of
+/// `UserAction::ReviewTransaction`, once, after every account check.
+#[test]
+fn an_account_check_does_not_announce_the_review() {
+    let mut wallet = ledger_wallet();
+    let first = import_sibling(&mut wallet, 1, Some("ledger"), true);
+    let recipient = UnifiedSpendingKey::from_seed(
+        wallet.st.network(),
+        &DEVICE_SEED,
+        sibling(first, 1).zip32_account,
+    )
+    .expect("a spending key")
+    .to_unified_full_viewing_key()
+    .default_address(zcash_client_backend::keys::UnifiedAddressRequest::AllAvailableKeys)
+    .expect("an address")
+    .0;
+    let bytes = orchard_transfer_pczt_to(&mut wallet, 100_000, &recipient)
+        .serialize()
+        .expect("serializes");
+    let identity = device_identity().to_string();
+    let firmware = firmware_version_reply(MIN_LEDGER_APP_VERSION);
+    let siblings = [sibling(first, 1)];
+    let mut prepared = new_sign_session(
+        wallet.st.wallet(),
+        SessionRequest {
+            other_accounts: &siblings,
+            ..request(&wallet, &bytes, &identity, &firmware)
+        },
+    )
+    .expect("the session builds");
+    let mut device = software_device(&wallet.usk, prepared.session.shaped_pczt().clone());
+
+    // (pending action, announces review) for every command handed out.
+    let mut seen = Vec::new();
+    let session = &mut prepared.session;
+    loop {
+        let entry = (
+            session.pending_user_action(),
+            next_step_announces_review(session),
+        );
+        let apdu = match session.next_step() {
+            PumpStep::Send(apdu) => apdu,
+            PumpStep::AwaitingReply => panic!("a reply is outstanding"),
+            PumpStep::Done => break,
+        };
+        seen.push(entry);
+        let status = session
+            .process_response(&device.exchange(&apdu))
+            .expect("the device answers");
+        if status == SessionStatus::Complete {
+            break;
+        }
+    }
+
+    let account_checks: Vec<_> = seen
+        .iter()
+        .filter(|(action, _)| matches!(action, Some(UserAction::CheckAccount { .. })))
+        .collect();
+    assert!(
+        !account_checks.is_empty(),
+        "the device is asked to check the sibling account"
+    );
+    assert!(
+        account_checks.iter().all(|(_, announces)| !announces),
+        "an account check announces the review"
+    );
+    let announced: Vec<_> = seen.iter().filter(|(_, announces)| *announces).collect();
+    assert_eq!(announced.len(), 1, "the review is announced once");
+    assert_eq!(announced[0].0, Some(UserAction::ReviewTransaction));
+    let check = seen
+        .iter()
+        .position(|(action, _)| matches!(action, Some(UserAction::CheckAccount { .. })))
+        .expect("an account check");
+    let review = seen
+        .iter()
+        .position(|(_, announces)| *announces)
+        .expect("the review");
+    assert!(check < review, "the account check comes before the review");
+}
+
+// ---------------------------------------------------------------------------
+// NU8
+// ---------------------------------------------------------------------------
+
+/// Under NU8 the wallet builds its transactions for the NU8 consensus branch (`0x42E13092`), and
+/// app v3.12.0 signs them. A shielding transaction into Ironwood (no value enters the Orchard pool
+/// under NU8, as under NU7): the session builds, the device signs the transparent input, and the
+/// signed PCZT combines with the wallet's own and finalizes.
+#[test]
+fn app_3_12_0_signs_a_shielding_transaction_built_for_nu8() {
+    use zcash_protocol::consensus::BranchId;
+
+    let mut wallet = wallet_on(nu8_network(), Some("ledger"));
+    let pczt = shielding_pczt_into(&mut wallet, ShieldedPool::Ironwood);
+    assert_eq!(
+        BranchId::try_from(*pczt.global().consensus_branch_id()),
+        Ok(BranchId::Nu8),
+        "the transaction is built for NU8"
+    );
+    let bytes = pczt.clone().serialize().expect("serializes");
+    let identity = device_identity().to_string();
+    let firmware = firmware_version_reply(MIN_LEDGER_APP_VERSION);
+    let mut prepared = new_sign_session(
+        wallet.st.wallet(),
+        request(&wallet, &bytes, &identity, &firmware),
+    )
+    .unwrap_or_else(|e| panic!("{:?} {:?}", e.kind, e.reason));
+    let mut device = software_device(&wallet.usk, prepared.session.shaped_pczt().clone());
+    drive(&mut prepared, &mut device).expect("the ceremony completes");
+    let outcome = prepared.session.finish().expect("the signature applies");
+    assert_eq!(outcome.transparent_sigs().len(), 1);
+
+    let signed = Pczt::parse(outcome.pczt_with_sigs()).expect("parses");
+    let combined = Combiner::new(vec![pczt, signed])
+        .combine()
+        .expect("the Ledger-signed PCZT combines with the wallet's PCZT");
+    SpendFinalizer::new(combined)
+        .finalize_spends()
+        .expect("the combined PCZT carries what the Spend Finalizer needs");
+}
+
+/// A version above v3.12.0 passes the version floor but is held to
+/// `DeviceBounds::MOST_RESTRICTIVE`, which accepts neither the NU7 nor the NU8 branch: it gets a
+/// session for a NU5 transaction (see
+/// [`a_session_is_built_for_3_12_0_and_for_an_app_newer_than_the_firmware_pin`]), but a
+/// transaction built for NU8 is refused before any device I/O as `TransactionNotSignable`, naming
+/// the branch. Only an app the engine knows signs under NU8; a newer app needs a newer engine pin.
+#[test]
+fn an_app_above_3_12_0_cannot_sign_for_nu8_under_the_strictest_bounds() {
+    let mut wallet = wallet_on(nu8_network(), Some("ledger"));
+    let bytes = shielding_pczt_into(&mut wallet, ShieldedPool::Ironwood)
+        .serialize()
+        .expect("serializes");
+    let identity = device_identity().to_string();
+    let (major, minor, patch) = FIRMWARE_PIN;
+    let firmware = firmware_version_reply((major, minor, patch + 1));
+    let err = new_sign_session(
+        wallet.st.wallet(),
+        request(&wallet, &bytes, &identity, &firmware),
+    )
+    .err()
+    .expect("refused");
+    assert_eq!(err.kind, Kind::TransactionNotSignable);
+    assert!(
+        err.reason
+            .expect("a reason")
+            .contains("consensus branch id 0x42e13092"),
+        "the reason names the NU8 branch"
+    );
 }

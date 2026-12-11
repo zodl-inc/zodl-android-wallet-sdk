@@ -58,7 +58,9 @@ pub(crate) enum Kind {
     /// The device is not running the Zcash app, or runs a version that does not know the
     /// instruction.
     WrongApp = 2,
-    /// The Zcash app on the device predates PCZT signing.
+    /// The Zcash app on the device is older than
+    /// [`MIN_LEDGER_APP_VERSION`](super::session::MIN_LEDGER_APP_VERSION), or predates an
+    /// instruction the transaction needs.
     AppTooOld = 3,
     /// The connected device is not the one the account was paired with, or a key or address
     /// the device answered with is not the one the wallet derives for the account.
@@ -215,10 +217,12 @@ impl LedgerError {
         LedgerError::new(Kind::DeviceMismatch).with_reason(reason)
     }
 
-    /// An app too old to sign PCZTs.
+    /// An app older than [`MIN_LEDGER_APP_VERSION`](super::session::MIN_LEDGER_APP_VERSION).
     pub(crate) fn app_too_old(version: (u8, u8, u8)) -> Self {
+        let (major, minor, patch) = super::session::MIN_LEDGER_APP_VERSION;
         LedgerError::new(Kind::AppTooOld).with_reason(format!(
-            "the Zcash app on the device is v{}.{}.{}, which predates PCZT signing",
+            "the Zcash app on the device is v{}.{}.{}, older than v{major}.{minor}.{patch}, the \
+             oldest this SDK signs with",
             version.0, version.1, version.2
         ))
     }

@@ -113,6 +113,16 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   output yet.
 - `ConsensusBranchId` has a new `NU8` value (`0x42E13092`), so `validateConsensusBranch` recognises NU8 on both
   sides. An exhaustive `when` over `ConsensusBranchId` needs a branch for it.
+- Ledger: the oldest Zcash app the SDK pairs with and signs with is 3.12.0, the first that accepts the NU8 consensus
+  branch (`0x42E13092`). Pairing (`LedgerDevice`) and `Synchronizer.signPcztWithLedger` refuse an older app with
+  `LedgerException.AppTooOld` before a transaction byte is sent; the wallet should ask the user to update the Zcash
+  app on the Ledger in Ledger Live. `LedgerAppVersion.supportsPczt` is false below 3.12.0. An app newer than 3.12.0
+  is accepted and held to the strictest limits every known app honours (`DeviceBounds::MOST_RESTRICTIVE`), which
+  accept neither the NU7 nor the NU8 branch: it signs a transaction built for an earlier branch, and a transaction
+  built for NU8 fails with `LedgerException.TransactionNotSignable` until the SDK's Ledger engine knows that app.
+- The Ledger engine (`pczt_ledger`) comes from zodl-inc/pczt-ledger `057f5f7a` (branch `feature/firmware-3.12.0`):
+  the firmware pin at Zcash app 3.12.0, built against the same librustzcash revision as the rest of the backend. This
+  revision is not released and may move again before it is.
 - `Synchronizer.signPcztWithLedger` supports Zcash app 3.11.2. Apps 3.10.0 to 3.11.2 are held to their own limits
   (for example, shielded change split across several notes) rather than the strictest ones; only an app newer than
   3.11.2 still gets the strictest. On an app from 3.11.0, an output paying a unified address the user entered is
@@ -144,6 +154,9 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in (NU8 too, not only NU7): a possibly sent NU7 transaction waits for the scan to reach the block before NU8, and
   `InterruptedByNetworkUpgrade` reports that upgrade's activation height. A transfer scheduled past a later
   upgrade's activation, and so built for that upgrade's branch, no longer interrupts the run before the upgrade.
+- `LedgerSigningProgress.AwaitingReviewOnDevice` is reported only for the transaction review. From Zcash app 3.11.x
+  the device also waits for the user to check another account of the device that an output pays, mid-stream, and that
+  wait no longer reports the review.
 - Ledger devices running Zcash app 3.10.0 or newer can sign again. A signing session for an app newer than the Ledger
   engine knows is held to the strictest limits every known app honours, instead of being refused.
 

@@ -50,11 +50,13 @@ sealed class LedgerException(
     }
 
     /**
-     * The Zcash app on the device is too old for the request: it predates PCZT signing, or the
-     * Ironwood pool a version 6 transaction needs, or it is older than 3.9.4 and the transaction
-     * carries a memo the device would show as a hash. Thrown only when updating the app is all that
-     * stands in the way, which takes precedence over [OutputNotReviewable]; a transaction that also
-     * breaks another rule gets that rule's exception. The user has to update the app.
+     * The Zcash app on the device is too old for the request. Pairing and signing throw it for any
+     * app older than 3.12.0, the oldest this SDK signs with (the first that accepts the NU8 consensus
+     * branch), before a transaction byte is sent. Signing also throws it when the transaction needs
+     * an instruction the app predates; then it is thrown only when updating the app is all that
+     * stands in the way, which takes precedence over [OutputNotReviewable], and a transaction that
+     * also breaks another rule gets that rule's exception. The user has to update the Zcash app on
+     * the Ledger in Ledger Live.
      */
     class AppTooOld internal constructor(
         override val reason: String?

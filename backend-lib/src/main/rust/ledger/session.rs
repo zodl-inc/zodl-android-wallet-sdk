@@ -14,9 +14,9 @@ use pczt::{
 };
 use pczt_ledger::{
     Network as LedgerNetwork,
-    limits::DeviceBounds,
+    limits::{DeviceBounds, DeviceCaps, MIN_VERSION_NU8},
     pairing::{self, DeviceIdentity},
-    session::{LedgerSignSession, SessionParams},
+    session::{LedgerSignSession, SessionParams, UserAction},
     shape::{ChangeInfo, HARDENED, TRANSPARENT_INTERNAL_SCOPE, p2pkh_hash},
     viewing::{AccountViewingKeys, OtherAccount, TransparentAccountKey},
 };
@@ -64,8 +64,36 @@ pub(crate) struct SiblingAccount {
 /// Builds a signing session for `request.pczt`, bound to the paired device, from the account's
 /// own keys in `wallet`.
 ///
+/// The oldest Zcash app this SDK pairs with and signs with: v3.12.0, the first that accepts the
+/// NU8 consensus branch id. An older app is refused at pairing and at signing with
+/// [`Kind::AppTooOld`](super::error::Kind::AppTooOld), which the app turns into asking the user to
+/// update the Zcash app in Ledger Live.
+pub(crate) const MIN_LEDGER_APP_VERSION: (u8, u8, u8) = MIN_VERSION_NU8;
+
+/// Whether the app `caps` describes can sign for this SDK: it has the PCZT instructions and is at
+/// least [`MIN_LEDGER_APP_VERSION`]. The one gate for pairing (`supportsPczt`, which the Kotlin
+/// pairing reads) and for building a signing session. An app above the engine's firmware pin
+/// passes; the session holds it to [`DeviceBounds::MOST_RESTRICTIVE`].
+pub(crate) fn app_can_sign(caps: &DeviceCaps) -> bool {
+    caps.pczt() && caps.version() >= MIN_LEDGER_APP_VERSION
+}
+
+/// Whether the command `session` hands out next puts the transaction review on the device's
+/// screen: true exactly for the packet that carries `P2_PCZT_FINISHED`
+/// ([`UserAction::ReviewTransaction`]), and only until it has been handed out, so a `0x6901`
+/// resend of it is the same review. From app v3.11.x the device also waits for the user on
+/// [`UserAction::CheckAccount`], before it derives the keys of another account an output pays;
+/// that is not the review, so it does not count.
+pub(crate) fn next_step_announces_review(session: &LedgerSignSession) -> bool {
+    !session.is_past_review()
+        && matches!(
+            session.pending_user_action(),
+            Some(UserAction::ReviewTransaction)
+        )
+}
+
 /// In order: the stored device identity is parsed; the device's `GET_FIRMWARE_VERSION` reply is
-/// turned into its capabilities, and an app without PCZT support is refused; the account is
+/// turned into its capabilities, and an app older than [`MIN_LEDGER_APP_VERSION`] is refused; the account is
 /// loaded, must be tagged as Ledger-imported ([`is_ledger_key_source`], the same predicate that
 /// gives its proposals a single change output), and its UFVK must carry an Orchard key; the PCZT
 /// is redacted to `SignerView::Full`; transparent inputs the wallet created without a derivation
@@ -84,7 +112,7 @@ where
 
     let caps = pairing::device_caps(request.firmware_version_reply)
         .map_err(|e| LedgerError::from_pairing(&e))?;
-    if !caps.pczt() {
+    if !app_can_sign(&caps) {
         return Err(LedgerError::app_too_old(caps.version()));
     }
 

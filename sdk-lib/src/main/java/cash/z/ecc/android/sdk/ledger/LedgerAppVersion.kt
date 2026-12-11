@@ -6,9 +6,9 @@ package cash.z.ecc.android.sdk.ledger
  * @param major The major version.
  * @param minor The minor version.
  * @param patch The patch version.
- * @param supportsPczt Whether this version can sign PCZTs (Zcash app 3.6.0 or later). Signing a
- *        version 6 transaction additionally needs an app with Ironwood support, which the signing
- *        session checks.
+ * @param supportsPczt Whether this SDK signs with this version: Zcash app 3.12.0 or later, the first
+ *        that accepts the NU8 consensus branch. Pairing refuses an older app with
+ *        [cash.z.ecc.android.sdk.exception.LedgerException.AppTooOld].
  * @param supportsAccountExtension Whether this version can show an output that pays another account
  *        of the same device as that account (Zcash app 3.10.0 or later); see [LedgerSiblingAccount].
  * @param supportsUserAddressExtension Whether this version can show the whole unified address the
