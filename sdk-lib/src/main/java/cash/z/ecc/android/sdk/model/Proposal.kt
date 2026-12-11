@@ -80,6 +80,10 @@ class Proposal(
      *
      * It counts whole notes spent, so for a partial move it includes the value that comes back as [changeAmount];
      * the net moved is [totalPaymentAmount].
+     *
+     * With a proposal built by core (Rust) this returns whole-note values. For a partial shielded move it is larger
+     * than the amount the user picked, by the change. A Review screen that must show the picked amount should show
+     * the requested amount, or subtract [changeAmount] only when the change returns to the same pool.
      */
     fun amountDrawnFrom(pool: TransactionPool): Zatoshi =
         Zatoshi(

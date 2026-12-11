@@ -1363,14 +1363,16 @@ class SdkSynchronizer private constructor(
         transparentReceiver: String?
     ): Proposal? = txManager.proposeShielding(account, shieldingThreshold, memo, transparentReceiver)
 
+    /**
+     * RUST-PQ(sign): a proposal from proposePqMigration is submitted through here, unchanged. Core must sign PQ
+     * inputs (Bonsai, librustzcash#3433) and finish the PQ output (#3435). Expected: the same `Flow` of
+     * `TransactionSubmitResult` as any other proposal, one `Success` for the single migration transaction.
+     */
     @Throws(
         TransactionEncoderException.AnchorNotFoundException::class,
         TransactionEncoderException.TransactionNotCreatedException::class,
         TransactionEncoderException.TransactionNotFoundException::class
     )
-    // RUST-PQ(sign): a proposal from proposePqMigration is submitted through here, unchanged. Core must sign PQ
-    // inputs (Bonsai, librustzcash#3433) and finish the PQ output (#3435). Expected: the same `Flow` of
-    // `TransactionSubmitResult` as any other proposal, one `Success` for the single migration transaction.
     override suspend fun createProposedTransactions(
         proposal: Proposal,
         usk: UnifiedSpendingKey,

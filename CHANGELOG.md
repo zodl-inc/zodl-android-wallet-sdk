@@ -26,6 +26,10 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - `TransactionPool` has a new `PQ_TRANSPARENT` value, so an exhaustive `when` over it needs a branch.
+- `Synchronizer.proposePqMigration`'s default now throws `TransactionEncoderException.PqMigrationNotActiveException`
+  instead of `UnsupportedOperationException`.
+- `PqMockSynchronizer.getPqTransparentAddress` returns the wrapped synchronizer's address when it has one; the mock's
+  proposals pay that address.
 
 ## [8.3.0] - 2026-12-08
 

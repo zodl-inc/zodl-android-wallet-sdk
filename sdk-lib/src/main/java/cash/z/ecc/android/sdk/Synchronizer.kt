@@ -502,10 +502,7 @@ interface Synchronizer {
     suspend fun proposePqMigration(
         account: Account,
         sources: Map<TransactionPool, PqDraw>
-    ): Proposal =
-        throw UnsupportedOperationException(
-            "proposePqMigration is unavailable for this Synchronizer implementation."
-        )
+    ): Proposal = throw TransactionEncoderException.PqMigrationNotActiveException
 
     /**
      * Creates a signed Coinbase Onramp buy session request for an external transparent address of

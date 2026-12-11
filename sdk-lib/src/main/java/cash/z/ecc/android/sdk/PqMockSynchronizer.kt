@@ -48,6 +48,9 @@ import java.util.concurrent.atomic.AtomicInteger
  * their pools at once, arrive as `pqTransparent.pending` and become `pqTransparent.spendable` after
  * [confirmationDelayMillis]. Nothing reaches the chain.
  *
+ * The mock recognises its proposals by object identity, because [Proposal] has no `equals`/`hashCode`: callers must
+ * pass back the same instance [proposePqMigration] returned.
+ *
  * RUST-PQ(mock): the whole class goes away once `SdkSynchronizer` implements the PQ members on core. Each place that
  * pretends to be core carries its own RUST-PQ marker.
  */
@@ -150,22 +153,27 @@ class PqMockSynchronizer(
 
     /**
      * RUST-PQ(address): core returns the account's real PQ address here (see `SdkSynchronizer`).
-     * Expected: a `tu...` unified address with only the PQ P2SH receiver; the mock returns a fixed string.
+     * Expected: a `tu...` unified address with only the PQ P2SH receiver. The mock returns [inner]'s address when it
+     * has one, so a real address from core is never masked, and the fixed mock address otherwise.
      */
-    override suspend fun getPqTransparentAddress(account: Account): String? = pqAddress
+    override suspend fun getPqTransparentAddress(account: Account): String? =
+        inner.getPqTransparentAddress(account) ?: pqAddress
 
     /**
      * RUST-PQ(proposal): core builds the real proposal here (see `SdkSynchronizer`). Expected: the same shape the
      * synthetic one has, but with real note-level inputs, a ZIP 317 fee that grows with the number of inputs
      * (a PQ input is expensive, see the `proposal` row of docs/pq-core-dependencies.md) and, for a partial shielded
      * move, change back to Ironwood.
+     *
+     * The proposal pays the address [getPqTransparentAddress] resolves. The balance is read fresh from [inner], not
+     * from the cached [walletBalances] value, which can lag right after a start or sync.
      */
     override suspend fun proposePqMigration(
         account: Account,
         sources: Map<TransactionPool, PqDraw>
     ): Proposal {
-        val address = pqAddress ?: throw TransactionEncoderException.PqMigrationNotActiveException
-        // Fresh from the wallet, not from the cached `walletBalances` value, which can lag right after a start or sync.
+        val address =
+            getPqTransparentAddress(account) ?: throw TransactionEncoderException.PqMigrationNotActiveException
         val balance =
             overlay(inner.walletBalances.value, state.value)?.get(account.accountUuid)
                 ?: throw TransactionEncoderException.ProposalSyncRequiredException(
@@ -207,11 +215,14 @@ class PqMockSynchronizer(
         return listOf(CreatedTransaction(txId = txId, raw = FirstClassByteArray(MOCK_RAW), expiryHeight = null))
     }
 
+    /**
+     * Submits a transaction from [createMock]. When [failNextSubmit] is armed it fails once and keeps the proposal and
+     * the transaction, so a retry works like it does against a real server.
+     */
     private suspend fun submitMock(transaction: CreatedTransaction): TransactionSubmitResult {
         delay(submitDelayMillis)
         val pending = requireNotNull(created[transaction.txId]) { "Not a transaction of the PQ mock" }
         if (failNextSubmit) {
-            // The proposal and the transaction stay, so a retry works like it does against a real server.
             failNextSubmit = false
             return TransactionSubmitResult.Failure(
                 txId = transaction.txId,
