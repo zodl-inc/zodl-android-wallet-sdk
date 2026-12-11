@@ -120,7 +120,7 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is accepted and held to the strictest limits every known app honours (`DeviceBounds::MOST_RESTRICTIVE`); whether
   it accepts the NU7 and NU8 branches follows from its version, so it signs a transaction built for NU8 as 3.12.0
   does.
-- The Ledger engine (`pczt_ledger`) comes from zodl-inc/pczt-ledger `b59b764a` (branch `feature/firmware-3.12.0`):
+- The Ledger engine (`pczt_ledger`) comes from zodl-inc/pczt-ledger `74bed962` (branch `feature/firmware-3.12.0`):
   the firmware pin at Zcash app 3.12.0, built against the same librustzcash revision as the rest of the backend. This
   revision is not released and may move again before it is. With it, `Synchronizer.signPcztWithLedger` refuses a
   transaction that moves value into the Orchard pool under NU6.3, NU7 or NU8, which close the pool to deposits, with
