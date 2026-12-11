@@ -1156,19 +1156,21 @@ interface OrchardMigrationSdk {
     /**
      * The zatoshi value below which a remaining post-migration Orchard balance counts as dust
      * (as opposed to a residual too large to ignore) — e.g. for the Migration Complete screen's
-     * "is the leftover balance negligible" gate. `2 * MARGINAL_FEE` (10,000 zatoshi / 0.0001 ZEC
-     * as of this writing) per Kris Nuttycombe's migratable-total algorithm — see
-     * `migration_dust_threshold_zatoshi()` in `migration.rs`. Not a bare literal: it tracks
-     * `MARGINAL_FEE`, so it moves automatically if ZIP-317's marginal fee ever changes. Not derived
-     * from any wallet/account state — callers should still call this rather than hardcode the
-     * value, so the app and the Rust engine can't drift apart on what counts as dust.
+     * "is the leftover balance negligible" gate. `2 * MARGINAL_FEE` per Kris Nuttycombe's
+     * migratable-total algorithm — see `migration_dust_threshold_zatoshi()` in `migration.rs`.
+     * `MARGINAL_FEE` is the ZIP 317 marginal fee in effect at the block after the wallet's chain
+     * tip: the threshold is 10,000 zatoshi before the fee reduction of ZIP 2009 and 2,000 zatoshi
+     * from it. Not derived from account state. The call reads the chain tip from the wallet
+     * database and fails while the wallet has none. Callers should call this rather than hardcode
+     * the value, so the app and the Rust engine can't drift apart on what counts as dust.
      */
     suspend fun migrationDustThresholdZatoshi(): Long
 
     /**
      * Kris Nuttycombe's per-note "is the leftover balance actually worth prompting to migrate"
      * total: `sum(value - MARGINAL_FEE)` over every spendable Orchard note whose value exceeds
-     * `MARGINAL_FEE` — notes at or below `MARGINAL_FEE` cost more to spend than they're worth, so
+     * `MARGINAL_FEE` (the ZIP 317 marginal fee in effect at the block after the wallet's chain
+     * tip) — notes at or below `MARGINAL_FEE` cost more to spend than they're worth, so
      * this is "how much the user would actually receive if they migrated everything right now",
      * not the raw aggregate Orchard balance. Compare against [migrationDustThresholdZatoshi]
      * (already `2 * MARGINAL_FEE`) rather than a raw wallet-balance total.

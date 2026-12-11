@@ -32,10 +32,10 @@ use zcash_client_sqlite::{
     },
 };
 use zcash_keys::address::{Address, UnifiedAddress};
-use zcash_primitives::{block::BlockHash, transaction::fees::zip317::GRACE_ACTIONS};
-// The fixed ZIP 317 fee is kept until the move to height-based fees (ZIP 2009) is decided.
-#[allow(deprecated)]
-use zcash_primitives::transaction::fees::zip317::{MARGINAL_FEE, MINIMUM_FEE};
+use zcash_primitives::{
+    block::BlockHash,
+    transaction::fees::zip317::{self, GRACE_ACTIONS},
+};
 use zcash_protocol::{
     consensus::BlockHeight, local_consensus::LocalNetwork, memo::MemoBytes, value::Zatoshis,
 };
@@ -51,23 +51,25 @@ pub(crate) type TestProposal = Proposal<StandardFeeRule, ReceivedNoteId>;
 /// The value of each note [`funded_wallet`] receives.
 pub(crate) const NOTE_VALUE: u64 = 100_000;
 
-/// The ZIP 317 marginal fee per logical action ([`MARGINAL_FEE`]).
+/// A height on the test networks. They never activate NU7, so the fee reduction of ZIP 2009
+/// does not apply on them and the ZIP 317 fees are the same at every height.
+fn any_test_network_height() -> BlockHeight {
+    BlockHeight::from_u32(1)
+}
+
+/// The ZIP 317 marginal fee per logical action on the test networks ([`zip317::marginal_fee`]).
 ///
 /// This is also the dust threshold `zcash_client_backend`'s ZIP 317 change strategy uses: a note
 /// whose value does not exceed the marginal fee costs at least as much to spend as it carries.
-// The fixed ZIP 317 fee is kept until the move to height-based fees (ZIP 2009) is decided.
-#[allow(deprecated)]
 pub(crate) fn marginal_fee() -> u64 {
-    MARGINAL_FEE.into_u64()
+    zip317::marginal_fee(&ironwood_active_network(), any_test_network_height()).into_u64()
 }
 
 /// The ZIP 317 fee of a single-transaction send-max whose inputs and output all fit in the
-/// [`GRACE_ACTIONS`] minimum of one Orchard-family bundle ([`MINIMUM_FEE`], the marginal fee
-/// times the grace actions).
+/// [`GRACE_ACTIONS`] minimum of one Orchard-family bundle ([`zip317::minimum_fee`], the marginal
+/// fee times the grace actions).
 fn minimum_fee() -> u64 {
-    // The fixed ZIP 317 fee is kept until the move to height-based fees (ZIP 2009) is decided.
-    #[allow(deprecated)]
-    let fee = MINIMUM_FEE.into_u64();
+    let fee = zip317::minimum_fee(&ironwood_active_network(), any_test_network_height()).into_u64();
     debug_assert_eq!(fee, marginal_fee() * GRACE_ACTIONS as u64);
     fee
 }

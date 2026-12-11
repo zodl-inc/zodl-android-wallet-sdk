@@ -253,7 +253,10 @@ internal class TypesafeMigrationBackendImpl(
         account: AccountUuid
     ): JniTransferProposal? = rustBackend().pendingTransferProposal(dbDataPath, network.id, account.value)
 
-    override suspend fun migrationDustThresholdZatoshi(): Long = rustBackend().migrationDustThresholdZatoshi()
+    override suspend fun migrationDustThresholdZatoshi(
+        dbDataPath: String,
+        network: ZcashNetwork
+    ): Long = rustBackend().migrationDustThresholdZatoshi(dbDataPath, network.id)
 
     override suspend fun migratableOrchardTotal(
         dbDataPath: String,
