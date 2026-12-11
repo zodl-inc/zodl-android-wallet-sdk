@@ -3924,10 +3924,17 @@ fn branch_id_for_height(network_id: jint, height: jlong) -> anyhow::Result<jlong
     Ok(branch_id.into())
 }
 
+/// What `activationHeight` returns for an upgrade with no activation height on the network.
+/// `RustBackend.networkUpgradeActivationHeight` in backend-lib turns it into `null`.
+const NO_ACTIVATION_HEIGHT: jlong = -1;
+
+/// The code of `NetworkUpgrade.Nu8` in sdk-lib (`cash.z.ecc.android.sdk.internal.NetworkUpgrade`).
+const NU8_UPGRADE_CODE: jint = 8;
+
 /// The activation height of the network upgrade `upgrade` (see [`parse_network_upgrade`]) on
-/// the network `network_id`, as `zcash_protocol`'s consensus parameters give it, or `-1` when
-/// the upgrade has no activation height on that network. Throws for an unknown network or
-/// upgrade.
+/// the network `network_id`, as `zcash_protocol`'s consensus parameters give it, or
+/// [`NO_ACTIVATION_HEIGHT`] when the upgrade has no activation height on that network. Throws
+/// for an unknown network or upgrade.
 #[unsafe(no_mangle)]
 pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_activationHeight<'local>(
     mut env: JNIEnv<'local>,
@@ -3948,14 +3955,26 @@ fn activation_height(network_id: jint, upgrade: jint) -> anyhow::Result<jlong> {
     let upgrade = parse_network_upgrade(upgrade)?;
     Ok(network
         .activation_height(upgrade)
-        .map_or(-1, |height| i64::from(u32::from(height))))
+        .map_or(NO_ACTIVATION_HEIGHT, |height| i64::from(u32::from(height))))
 }
 
+/// The network upgrade code that [`parse_network_upgrade`] does not recognize.
+#[derive(Debug)]
+struct UnknownNetworkUpgrade(jint);
+
+impl std::fmt::Display for UnknownNetworkUpgrade {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Network upgrade not recognized: {}", self.0)
+    }
+}
+
+impl std::error::Error for UnknownNetworkUpgrade {}
+
 /// Must match the `code` of `cash.z.ecc.android.sdk.internal.NetworkUpgrade` in sdk-lib.
-fn parse_network_upgrade(value: jint) -> anyhow::Result<NetworkUpgrade> {
+fn parse_network_upgrade(value: jint) -> Result<NetworkUpgrade, UnknownNetworkUpgrade> {
     match value {
-        8 => Ok(NetworkUpgrade::Nu8),
-        _ => Err(anyhow!("Network upgrade not recognized: {value}")),
+        NU8_UPGRADE_CODE => Ok(NetworkUpgrade::Nu8),
+        _ => Err(UnknownNetworkUpgrade(value)),
     }
 }
 
