@@ -36,7 +36,6 @@ use pczt::{
 use transparent::{
     address::{Script, TransparentAddress},
     bundle::{OutPoint, TxOut},
-    keys::TransparentKeyScope,
 };
 use zcash_address::{
     ToAddress, ZcashAddress,
@@ -82,6 +81,7 @@ use zcash_client_sqlite::{
     util::SystemClock,
     wallet::init::{WalletMigrationError, init_wallet_db},
 };
+use zcash_keys::keys::transparent::TransparentKeyScope;
 use zcash_primitives::{
     block::BlockHash,
     merkle_tree::HashSer,
@@ -1312,7 +1312,7 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_getTransp
             tracing::info_span!("RustBackend.getTransparentReceiverForUnifiedAddress").entered();
         let (network, ua) = parse_ua(env, ua)?;
 
-        if let Some(taddr) = ua.transparent() {
+        if let Some(taddr) = ua.transparent().and_then(|receiver| receiver.legacy()) {
             let taddr = match taddr {
                 TransparentAddress::PublicKeyHash(data) => {
                     ZcashAddress::from_transparent_p2pkh(network, *data)
@@ -2198,6 +2198,7 @@ fn encode_scan_range<'a>(
         ScanPriority::OpenAdjacent => 30,
         ScanPriority::FoundNote => 40,
         ScanPriority::ChainTip => 50,
+        ScanPriority::Anchor => 55,
         ScanPriority::Verify => 60,
     };
     env.new_object(
@@ -5964,7 +5965,7 @@ mod tests {
             .wallet()
             .conn()
             .query_row(
-                "SELECT witness_stabilized FROM orchard_received_notes",
+                "SELECT witness_settled_height IS NOT NULL FROM orchard_received_notes",
                 [],
                 |row| row.get(0),
             )
@@ -6055,6 +6056,7 @@ mod tests {
             .expect("the account has a default address");
         let taddr = *address
             .transparent()
+            .and_then(|receiver| receiver.legacy())
             .expect("the fixture account has a transparent receiver");
         let height = st
             .wallet()
@@ -6225,7 +6227,7 @@ mod tests {
             .build();
         let receiver_address = {
             let fvk = orchard::keys::FullViewingKey::from(
-                receiver.test_account().unwrap().usk().orchard(),
+                receiver.test_account().unwrap().usk().orchard().unwrap(),
             );
             Address::from(
                 UnifiedAddress::from_receivers(

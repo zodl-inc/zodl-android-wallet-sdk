@@ -24,6 +24,8 @@ fn standard_fee_for_orchard_actions(orchard_actions: usize) -> u64 {
         .into_u64()
 }
 
+// The fixed ZIP 317 fee is kept until the move to height-based fees (ZIP 2009) is decided.
+#[allow(deprecated)]
 #[test]
 fn the_marginal_fee_is_the_zip_317_value() {
     assert_eq!(marginal_fee_zatoshis(), zip317::MARGINAL_FEE.into_u64());

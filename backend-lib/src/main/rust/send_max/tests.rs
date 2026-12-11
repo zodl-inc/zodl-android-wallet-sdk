@@ -29,6 +29,8 @@ use zcash_client_sqlite::{
     },
 };
 use zcash_keys::address::{Address, UnifiedAddress};
+// The fixed ZIP 317 fee is kept until the move to height-based fees (ZIP 2009) is decided.
+#[allow(deprecated)]
 use zcash_primitives::{
     block::BlockHash,
     transaction::fees::zip317::{GRACE_ACTIONS, MARGINAL_FEE, MINIMUM_FEE},
@@ -52,6 +54,8 @@ pub(crate) const NOTE_VALUE: u64 = 100_000;
 ///
 /// This is also the dust threshold `zcash_client_backend`'s ZIP 317 change strategy uses: a note
 /// whose value does not exceed the marginal fee costs at least as much to spend as it carries.
+// The fixed ZIP 317 fee is kept until the move to height-based fees (ZIP 2009) is decided.
+#[allow(deprecated)]
 pub(crate) fn marginal_fee() -> u64 {
     MARGINAL_FEE.into_u64()
 }
@@ -60,6 +64,8 @@ pub(crate) fn marginal_fee() -> u64 {
 /// [`GRACE_ACTIONS`] minimum of one Orchard-family bundle ([`MINIMUM_FEE`], the marginal fee
 /// times the grace actions).
 fn minimum_fee() -> u64 {
+    // The fixed ZIP 317 fee is kept until the move to height-based fees (ZIP 2009) is decided.
+    #[allow(deprecated)]
     let fee = MINIMUM_FEE.into_u64();
     debug_assert_eq!(fee, marginal_fee() * GRACE_ACTIONS as u64);
     fee
@@ -104,12 +110,12 @@ pub(crate) fn unscanned_wallet(network: LocalNetwork) -> TestWallet {
 /// Mines a block paying `note` to the wallet's own account, returning the block's height.
 pub(crate) fn receive(st: &mut TestWallet, note: Received) -> BlockHeight {
     let usk = st.test_account().unwrap().usk().clone();
-    let orchard_fvk = || orchard::keys::FullViewingKey::from(usk.orchard());
+    let orchard_fvk = || orchard::keys::FullViewingKey::from(usk.orchard().unwrap());
     let value = |v| Zatoshis::const_from_u64(v);
     let external = AddressType::DefaultExternal;
     match note {
         Received::Sapling(v) => {
-            let fvk = usk.sapling().to_diversifiable_full_viewing_key();
+            let fvk = usk.sapling().unwrap().to_diversifiable_full_viewing_key();
             st.generate_next_block(&fvk, external, value(v)).0
         }
         Received::Orchard(v) => st.generate_next_block(&orchard_fvk(), external, value(v)).0,
@@ -687,7 +693,8 @@ pub(crate) fn wallet_with_too_many_notes_on(network: LocalNetwork) -> TestWallet
 /// [`small_note_value`]: more than the marginal fee it costs to spend.
 pub(crate) fn wallet_with_orchard_notes_on(network: LocalNetwork, count: usize) -> TestWallet {
     let mut st = unscanned_wallet(network);
-    let fvk = orchard::keys::FullViewingKey::from(st.test_account().unwrap().usk().orchard());
+    let fvk =
+        orchard::keys::FullViewingKey::from(st.test_account().unwrap().usk().orchard().unwrap());
     let output = FakeCompactOutput::new(
         fvk,
         AddressType::DefaultExternal,

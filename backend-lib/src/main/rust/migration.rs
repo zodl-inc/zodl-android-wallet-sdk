@@ -54,6 +54,8 @@ use zcash_client_backend::keys::UnifiedSpendingKey;
 use zcash_client_backend::wallet::{LockOwner, OutputRef};
 use zcash_client_sqlite::AccountUuid;
 use zcash_client_sqlite::util::SystemClock;
+// The fixed ZIP 317 fee is kept until the move to height-based fees (ZIP 2009) is decided.
+#[allow(deprecated)]
 use zcash_primitives::transaction::fees::zip317::MARGINAL_FEE;
 use zcash_protocol::consensus::{
     BlockHeight, Network, NetworkConstants, Parameters, target_time_between,
@@ -65,9 +67,9 @@ use zcash_protocol::{PoolType, ShieldedPool};
 use zcash_pool_migration::wallet::{WalletMigrationProver, WalletProveError};
 use zcash_pool_migration::{
     engine::{
-        self, MigrationCrypto, MigrationPlan, MigrationState, MigrationTransaction,
-        MigrationTransferId, MigrationTxKind, MigrationTxState, PoolMigrationRead,
-        PoolMigrationWrite, ProveError, RunSizing,
+        self, MigrationPlan, MigrationState, MigrationTransaction, MigrationTransferId,
+        MigrationTxKind, MigrationTxState, PoolMigrationRead, PoolMigrationWrite, ProveError,
+        RunSizing,
     },
     preparation::{PrepInput, PreparationPlan, default_portfolio},
     satisfiability::{
@@ -121,6 +123,8 @@ const JNI_KEYSTONE_BATCH_SIGNED_PCZTS: &str =
 /// A plain fn, not a `const`, only because [`Zatoshis::into_u64`] (which `u64::from(MARGINAL_FEE)`
 /// goes through) isn't a `const fn` — this is still fixed/deterministic, just recomputed (cheaply)
 /// on every read instead of baked in at compile time.
+// The fixed ZIP 317 fee is kept until the move to height-based fees (ZIP 2009) is decided.
+#[allow(deprecated)]
 fn migration_dust_threshold_zatoshi() -> u64 {
     u64::from(MARGINAL_FEE) * 2
 }
@@ -1529,7 +1533,8 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_
                     network,
                     target,
                     backend,
-                    usk.orchard(),
+                    usk.orchard()
+                        .ok_or_else(|| anyhow!("spending key has no Orchard component"))?,
                     migration_plan,
                     rng,
                     ReplanThreshold::DEFAULT,
@@ -2253,7 +2258,8 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_
                     network,
                     target,
                     backend,
-                    usk.orchard(),
+                    usk.orchard()
+                        .ok_or_else(|| anyhow!("spending key has no Orchard component"))?,
                     migration_plan,
                     rng,
                     ReplanThreshold::DEFAULT,
@@ -3774,6 +3780,8 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_
             )
             .map_err(|e| anyhow!("Error reading migratable Orchard total: {}", e))?;
 
+        // The fixed ZIP 317 fee is kept until the move to height-based fees (ZIP 2009) is decided.
+        #[allow(deprecated)]
         let marginal_fee = u64::from(MARGINAL_FEE);
         let total: u64 = received
             .orchard()
@@ -4538,7 +4546,7 @@ mod live_wallet_signing_tests {
                 &network,
                 target,
                 &mut backend,
-                usk.orchard(),
+                usk.orchard().expect("an Orchard key"),
                 &migration_plan,
                 &mut rng,
                 ReplanThreshold::DEFAULT,
@@ -4723,7 +4731,7 @@ mod live_wallet_signing_tests {
         // signed-but-unproven PCZT, still missing its witness/anchor — the same shape
         // `storeSignedNoteSplitPcztNative` receives back from Kotlin after a real Keystone round
         // trip.
-        let ask = orchard::keys::SpendAuthorizingKey::from(usk.orchard());
+        let ask = orchard::keys::SpendAuthorizingKey::from(usk.orchard().expect("an Orchard key"));
         let unsigned_pczt =
             pczt::Pczt::parse(&unsigned_split_bytes).expect("parse unsigned split pczt");
         let signed_pczt = zcash_pool_migration::build::sign_pczt(system_rng(), unsigned_pczt, &ask)
@@ -5582,6 +5590,7 @@ mod next_due_transfer_tests {
             None,
             vec![[id as u8; 32]],
             None,
+            None, // orchard_change
         )
     }
 
@@ -5605,6 +5614,7 @@ mod next_due_transfer_tests {
             None,
             vec![[id as u8; 32]],
             None,
+            None, // orchard_change
         )
     }
 
@@ -5707,6 +5717,7 @@ mod next_due_transfer_tests {
             None,
             vec![[1u8; 32]],
             None,
+            None, // orchard_change
         );
         let mut signed_state = make_state(MigrationStatus::InProgress, vec![signed_tx]);
         assert!(
@@ -5875,6 +5886,8 @@ mod next_due_transfer_tests {
     impl PoolMigrationRead for InMemoryStore {
         type Error = anyhow::Error;
 
+        type Crossing = zcash_pool_migration::pools::crossing::OrchardToIronwood;
+
         fn get_migration(&self) -> Result<Option<MigrationState>, Self::Error> {
             Ok(Some(self.state.clone()))
         }
@@ -6042,6 +6055,7 @@ mod next_due_transfer_delegation_tests {
             Some(unsatisfiable),
             vec![[id as u8; 32]],
             None,
+            None, // orchard_change
         )
     }
 
@@ -6385,6 +6399,7 @@ mod record_transfer_result_tests {
             None,
             vec![[id as u8; 32]],
             None,
+            None, // orchard_change
         )
     }
 
@@ -6972,6 +6987,7 @@ mod late_dependency_anchor_tests {
             None,
             vec![[id as u8; 32]],
             None,
+            None, // orchard_change
         )
     }
 
@@ -6999,6 +7015,7 @@ mod late_dependency_anchor_tests {
             None,
             vec![[id as u8; 32]],
             None,
+            None, // orchard_change
         )
     }
 
@@ -7345,6 +7362,8 @@ struct NoOpPoolMigrationStore;
 impl PoolMigrationRead for NoOpPoolMigrationStore {
     type Error = EngineError;
 
+    type Crossing = zcash_pool_migration::pools::crossing::OrchardToIronwood;
+
     fn get_migration(&self) -> Result<Option<MigrationState>, Self::Error> {
         Ok(None)
     }
@@ -7555,6 +7574,7 @@ mod state_machine_trace_tests {
                         None,   // unsatisfiable
                         vec![], // spend_nullifiers
                         None,   // broadcast_failure_at
+                        None,   // orchard_change
                     )
                 })
                 .collect();
@@ -8084,6 +8104,7 @@ mod state_machine_trace_tests {
             )),
             vec![], // spend_nullifiers
             None,   // broadcast_failure_at
+            None,   // orchard_change
         );
 
         let mut state = MigrationState::from_parts(
@@ -8589,6 +8610,7 @@ mod wallet_rewind_tests {
             None,
             vec![[7u8; 32]],
             None,
+            None, // orchard_change
         );
         MigrationState::from_parts(
             MigrationStatus::InProgress,

@@ -26,6 +26,12 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - `TransactionPool` has a new `PQ_TRANSPARENT` value, so an exhaustive `when` over it needs a branch.
+- The Rust backend builds on the unreleased librustzcash NU8 pre-release generation (librustzcash `15e2d9cb`:
+  `zcash_protocol` 0.12.0-pre.0, `zcash_keys` 0.18.0-pre.0, `orchard` 0.17.0-pre.0, `sapling-crypto` 0.10.0-pre.0),
+  with `zodl-slipstream` 0.8.0, `pczt_ledger` and `zcash_voting` taken from their NU8 branches by
+  `[patch.crates-io]` git revisions. This state must not be released.
+- Scan ranges can carry the new `Anchor` priority (55, between `ChainTip` and `Verify`) for the unscanned blocks of
+  the chain-tip pruning window.
 
 ## [8.3.0] - 2026-12-08
 

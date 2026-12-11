@@ -9,6 +9,8 @@ use crate::utils::{catch_unwind, exception::unwrap_exc_or};
 mod tests;
 
 /// The ZIP 317 marginal fee, in zatoshis: the fee per logical action.
+// The fixed ZIP 317 fee is kept until the move to height-based fees (ZIP 2009) is decided.
+#[allow(deprecated)]
 pub(crate) fn marginal_fee_zatoshis() -> u64 {
     zip317::MARGINAL_FEE.into_u64()
 }

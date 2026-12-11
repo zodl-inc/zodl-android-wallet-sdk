@@ -1791,8 +1791,8 @@ dependencies = [
 
 [[package]]
 name = "equihash"
-version = "0.3.0"
-source = "git+https://github.com/zcash/librustzcash?rev=9a3ffd33a8cd05be03d3fddceeeb571cb3208b61#9a3ffd33a8cd05be03d3fddceeeb571cb3208b61"
+version = "0.3.1"
+source = "git+https://github.com/zcash/librustzcash?rev=15e2d9cbcd865dfd14b7b76c5256d70e565afbcc#15e2d9cbcd865dfd14b7b76c5256d70e565afbcc"
 dependencies = [
  "blake2b_simd",
  "corez",
@@ -1838,7 +1838,7 @@ dependencies = [
 [[package]]
 name = "f4jumble"
 version = "0.1.2"
-source = "git+https://github.com/zcash/librustzcash?rev=9a3ffd33a8cd05be03d3fddceeeb571cb3208b61#9a3ffd33a8cd05be03d3fddceeeb571cb3208b61"
+source = "git+https://github.com/zcash/librustzcash?rev=15e2d9cbcd865dfd14b7b76c5256d70e565afbcc#15e2d9cbcd865dfd14b7b76c5256d70e565afbcc"
 dependencies = [
  "blake2b_simd",
 ]
@@ -2814,9 +2814,9 @@ dependencies = [
 
 [[package]]
 name = "incrementalmerkletree"
-version = "0.9.0"
+version = "0.9.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c3b0c166f7f34e02988f84a7bed22be9707b1569acc6aeb3afaf34152d0e0400"
+checksum = "2a3219af97e23b350fa88ac560a9820cf718c008aa0eeb12d31a0eaeb9465e23"
 dependencies = [
  "either",
  "proptest",
@@ -2830,7 +2830,7 @@ version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e9109f51a90d7533a645acef89934a07893e2516dd7d7c250459643c7150d10f"
 dependencies = [
- "incrementalmerkletree 0.9.0",
+ "incrementalmerkletree 0.9.2",
  "proptest",
 ]
 
@@ -3748,9 +3748,9 @@ checksum = "04744f49eae99ab78e0d5c0b603ab218f515ea8cfe5a456d7629ad883a3b6e7d"
 
 [[package]]
 name = "orchard"
-version = "0.16.0"
+version = "0.17.0-pre.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4ae7ceb7b5387bd76cf3c0712f57708795c925cecf097036cedb60b5c3706e8f"
+checksum = "bda3cdbc7c0aacfcfaa4d540f572923f7c4bd38098448a567625f83a373114ca"
 dependencies = [
  "aes 0.9.3",
  "bitvec",
@@ -3764,7 +3764,7 @@ dependencies = [
  "halo2_poseidon",
  "halo2_proofs",
  "hex",
- "incrementalmerkletree 0.9.0",
+ "incrementalmerkletree 0.9.2",
  "lazy_static",
  "memuse",
  "nonempty",
@@ -3772,6 +3772,7 @@ dependencies = [
  "proptest",
  "rand 0.10.3",
  "rand_core 0.10.1",
+ "rayon",
  "reddsa",
  "serde",
  "sinsemilla",
@@ -3956,10 +3957,11 @@ dependencies = [
 [[package]]
 name = "pczt"
 version = "0.10.0"
-source = "git+https://github.com/zcash/librustzcash?rev=9a3ffd33a8cd05be03d3fddceeeb571cb3208b61#9a3ffd33a8cd05be03d3fddceeeb571cb3208b61"
+source = "git+https://github.com/zcash/librustzcash?rev=15e2d9cbcd865dfd14b7b76c5256d70e565afbcc#15e2d9cbcd865dfd14b7b76c5256d70e565afbcc"
 dependencies = [
  "blake2b_simd",
  "bls12_381",
+ "corez",
  "document-features",
  "ff 0.14.0",
  "getset",
@@ -3986,8 +3988,7 @@ dependencies = [
 [[package]]
 name = "pczt_ledger"
 version = "0.1.0-pre.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5adc409f38b5c0d20cf0e16d8b573ecc42c49323149fc7c9840c102109d0a23a"
+source = "git+https://github.com/zodl-inc/pczt-ledger?rev=8b2b44f57fcae0b79947c99bcdf8609755804812#8b2b44f57fcae0b79947c99bcdf8609755804812"
 dependencies = [
  "blake2b_simd",
  "ff 0.14.0",
@@ -3997,6 +3998,7 @@ dependencies = [
  "subtle",
  "zcash_address",
  "zcash_encoding",
+ "zcash_keys",
  "zcash_protocol",
  "zcash_transparent",
  "zeroize",
@@ -5170,9 +5172,9 @@ dependencies = [
 
 [[package]]
 name = "sapling-crypto"
-version = "0.9.0"
+version = "0.10.0-pre.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4a2cbdcfeef20006adf72699cd466f21fe349674277cc05d3fc9b7302db7b182"
+checksum = "3117b546649dc350affdc2a694daedb52807618dbbc78bc258f07faaaa94df9b"
 dependencies = [
  "aes 0.9.3",
  "bellman",
@@ -5188,13 +5190,14 @@ dependencies = [
  "groth16",
  "group 0.14.0",
  "hex",
- "incrementalmerkletree 0.9.0",
+ "incrementalmerkletree 0.9.2",
  "jubjub",
  "lazy_static",
  "memuse",
  "proptest",
  "rand 0.10.3",
  "rand_core 0.10.1",
+ "rayon",
  "redjubjub",
  "subtle",
  "tracing",
@@ -5605,13 +5608,13 @@ dependencies = [
 
 [[package]]
 name = "shardtree"
-version = "0.8.0"
+version = "0.8.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "211c5ae6ff1fda9efe2cd8b90737744b3b3989f98740319284946bf110b862ed"
+checksum = "3022d2cb3e0713a5573eb846ff3314590e137f3b3ed55003a97f09d6ef6b149c"
 dependencies = [
  "bitflags 2.13.1",
  "either",
- "incrementalmerkletree 0.9.0",
+ "incrementalmerkletree 0.9.2",
  "tracing",
 ]
 
@@ -5660,9 +5663,9 @@ checksum = "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea"
 
 [[package]]
 name = "sinsemilla"
-version = "0.2.0"
+version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "72744738b764bb3bb7bb5dcf71b62d19c2de8a09f850a7388f6088f244037299"
+checksum = "ae8be47763e68830322a21f6f79ed3f69910f7613d190844f054425c5740615d"
 dependencies = [
  "group 0.14.0",
  "pasta_curves",
@@ -7842,8 +7845,7 @@ checksum = "6a02e4885ed3bc0f2de90ea6dd45ebcbb66dacffe03547fadbb0eeae2770887d"
 [[package]]
 name = "vote-commitment-tree"
 version = "0.8.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "92e48a22097f7675c4bfea3815d0c9b050f5f9d5044650e54d57fc49a7254557"
+source = "git+https://github.com/zodl-inc/zcash_voting?rev=23f3e09c30914837857062519571273d939651e0#23f3e09c30914837857062519571273d939651e0"
 dependencies = [
  "imt-tree",
  "incrementalmerkletree 0.8.2",
@@ -7854,8 +7856,7 @@ dependencies = [
 [[package]]
 name = "vote-commitment-tree-client"
 version = "0.10.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8a5272d046d27a827e1a5c1641209c33944bb1d2d30caf62281b7197465bd0ed"
+source = "git+https://github.com/zodl-inc/zcash_voting?rev=23f3e09c30914837857062519571273d939651e0#23f3e09c30914837857062519571273d939651e0"
 dependencies = [
  "base64",
  "hex",
@@ -7869,8 +7870,7 @@ dependencies = [
 [[package]]
 name = "voting-circuits"
 version = "0.14.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a1c88ee79ee1dc06daa89ffdb7a0db92aa7e0da8c4337dc24b83156a4a362bfa"
+source = "git+https://github.com/zodl-inc/voting-circuits?rev=60cafc3137db6a2fa527aa1e491cdc27c37ac15d#60cafc3137db6a2fa527aa1e491cdc27c37ac15d"
 dependencies = [
  "blake2b_simd",
  "itertools 0.14.0",
@@ -7881,13 +7881,12 @@ dependencies = [
 [[package]]
 name = "voting-crypto-deps"
 version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "22e0f4e392a7c2f5ff79dbcfe4aca3eed58ffaf3cd7e84c700d1ac62d707f984"
+source = "git+https://github.com/zodl-inc/voting-circuits?rev=60cafc3137db6a2fa527aa1e491cdc27c37ac15d#60cafc3137db6a2fa527aa1e491cdc27c37ac15d"
 dependencies = [
  "halo2_gadgets",
  "halo2_poseidon",
  "halo2_proofs",
- "incrementalmerkletree 0.9.0",
+ "incrementalmerkletree 0.9.2",
  "orchard",
  "pasta_curves",
  "rand 0.10.3",
@@ -8572,8 +8571,7 @@ dependencies = [
 [[package]]
 name = "zakura-wallet-lib"
 version = "0.1.0-rc9.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "947e8c57f2ee59a24efb2dd3e19b2361a9bd7a38fc2ee0f877605c5467c99130"
+source = "git+https://github.com/zodl-inc/zakura-wallet-libraries?rev=38d3d9ddf02c07377c183b6446b9bc29e8e8dff3#38d3d9ddf02c07377c183b6446b9bc29e8e8dff3"
 dependencies = [
  "orchard",
  "pczt",
@@ -8603,7 +8601,7 @@ dependencies = [
  "hex",
  "http",
  "http-body-util",
- "incrementalmerkletree 0.9.0",
+ "incrementalmerkletree 0.9.2",
  "jni",
  "jubjub",
  "libc",
@@ -8629,7 +8627,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
- "shardtree 0.8.0",
+ "shardtree 0.8.2",
  "tokio",
  "tonic 0.14.6",
  "tor-rtcompat",
@@ -8661,8 +8659,8 @@ dependencies = [
 
 [[package]]
 name = "zcash_address"
-version = "0.14.0"
-source = "git+https://github.com/zcash/librustzcash?rev=9a3ffd33a8cd05be03d3fddceeeb571cb3208b61#9a3ffd33a8cd05be03d3fddceeeb571cb3208b61"
+version = "0.15.0-pre.0"
+source = "git+https://github.com/zcash/librustzcash?rev=15e2d9cbcd865dfd14b7b76c5256d70e565afbcc#15e2d9cbcd865dfd14b7b76c5256d70e565afbcc"
 dependencies = [
  "bech32",
  "bs58",
@@ -8675,7 +8673,7 @@ dependencies = [
 [[package]]
 name = "zcash_client_backend"
 version = "0.25.0"
-source = "git+https://github.com/zcash/librustzcash?rev=9a3ffd33a8cd05be03d3fddceeeb571cb3208b61#9a3ffd33a8cd05be03d3fddceeeb571cb3208b61"
+source = "git+https://github.com/zcash/librustzcash?rev=15e2d9cbcd865dfd14b7b76c5256d70e565afbcc#15e2d9cbcd865dfd14b7b76c5256d70e565afbcc"
 dependencies = [
  "ambassador",
  "arti-client",
@@ -8697,7 +8695,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
- "incrementalmerkletree 0.9.0",
+ "incrementalmerkletree 0.9.2",
  "jubjub",
  "memuse",
  "nonempty",
@@ -8718,7 +8716,7 @@ dependencies = [
  "secrecy",
  "serde",
  "serde_json",
- "shardtree 0.8.0",
+ "shardtree 0.8.2",
  "subtle",
  "time",
  "tokio",
@@ -8748,7 +8746,7 @@ dependencies = [
 [[package]]
 name = "zcash_client_sqlite"
 version = "0.23.0"
-source = "git+https://github.com/zcash/librustzcash?rev=9a3ffd33a8cd05be03d3fddceeeb571cb3208b61#9a3ffd33a8cd05be03d3fddceeeb571cb3208b61"
+source = "git+https://github.com/zcash/librustzcash?rev=15e2d9cbcd865dfd14b7b76c5256d70e565afbcc#15e2d9cbcd865dfd14b7b76c5256d70e565afbcc"
 dependencies = [
  "ambassador",
  "bip32",
@@ -8758,7 +8756,7 @@ dependencies = [
  "document-features",
  "group 0.14.0",
  "hex",
- "incrementalmerkletree 0.9.0",
+ "incrementalmerkletree 0.9.2",
  "jubjub",
  "maybe-rayon",
  "nonempty",
@@ -8778,7 +8776,7 @@ dependencies = [
  "secp256k1 0.33.1",
  "secrecy",
  "serde",
- "shardtree 0.8.0",
+ "shardtree 0.8.2",
  "static_assertions",
  "subtle",
  "tempfile",
@@ -8799,8 +8797,8 @@ dependencies = [
 
 [[package]]
 name = "zcash_encoding"
-version = "0.5.0"
-source = "git+https://github.com/zcash/librustzcash?rev=9a3ffd33a8cd05be03d3fddceeeb571cb3208b61#9a3ffd33a8cd05be03d3fddceeeb571cb3208b61"
+version = "0.6.0-pre.0"
+source = "git+https://github.com/zcash/librustzcash?rev=15e2d9cbcd865dfd14b7b76c5256d70e565afbcc#15e2d9cbcd865dfd14b7b76c5256d70e565afbcc"
 dependencies = [
  "corez",
  "hex",
@@ -8809,8 +8807,8 @@ dependencies = [
 
 [[package]]
 name = "zcash_keys"
-version = "0.17.0"
-source = "git+https://github.com/zcash/librustzcash?rev=9a3ffd33a8cd05be03d3fddceeeb571cb3208b61#9a3ffd33a8cd05be03d3fddceeeb571cb3208b61"
+version = "0.18.0-pre.0"
+source = "git+https://github.com/zcash/librustzcash?rev=15e2d9cbcd865dfd14b7b76c5256d70e565afbcc#15e2d9cbcd865dfd14b7b76c5256d70e565afbcc"
 dependencies = [
  "bech32",
  "bip32",
@@ -8827,12 +8825,15 @@ dependencies = [
  "proptest",
  "rand_core 0.10.1",
  "sapling-crypto",
+ "secp256k1 0.33.1",
  "secrecy",
  "subtle",
  "tracing",
  "zcash_address",
  "zcash_encoding",
  "zcash_protocol",
+ "zcash_script",
+ "zcash_spec",
  "zcash_transparent",
  "zip32",
 ]
@@ -8853,17 +8854,17 @@ dependencies = [
 [[package]]
 name = "zcash_pool_migration"
 version = "0.2.0"
-source = "git+https://github.com/zcash/librustzcash?rev=9a3ffd33a8cd05be03d3fddceeeb571cb3208b61#9a3ffd33a8cd05be03d3fddceeeb571cb3208b61"
+source = "git+https://github.com/zcash/librustzcash?rev=15e2d9cbcd865dfd14b7b76c5256d70e565afbcc#15e2d9cbcd865dfd14b7b76c5256d70e565afbcc"
 dependencies = [
  "blake2b_simd",
  "corez",
  "getset",
- "incrementalmerkletree 0.9.0",
+ "incrementalmerkletree 0.9.2",
  "libm",
  "orchard",
  "pczt",
  "rand_core 0.10.1",
- "shardtree 0.8.0",
+ "shardtree 0.8.2",
  "zcash_client_backend",
  "zcash_keys",
  "zcash_primitives",
@@ -8873,8 +8874,8 @@ dependencies = [
 
 [[package]]
 name = "zcash_primitives"
-version = "0.31.0"
-source = "git+https://github.com/zcash/librustzcash?rev=9a3ffd33a8cd05be03d3fddceeeb571cb3208b61#9a3ffd33a8cd05be03d3fddceeeb571cb3208b61"
+version = "0.32.0-pre.0"
+source = "git+https://github.com/zcash/librustzcash?rev=15e2d9cbcd865dfd14b7b76c5256d70e565afbcc#15e2d9cbcd865dfd14b7b76c5256d70e565afbcc"
 dependencies = [
  "blake2b_simd",
  "corez",
@@ -8882,7 +8883,7 @@ dependencies = [
  "equihash",
  "ff 0.14.0",
  "hex",
- "incrementalmerkletree 0.9.0",
+ "incrementalmerkletree 0.9.2",
  "jubjub",
  "memuse",
  "nonempty",
@@ -8902,8 +8903,8 @@ dependencies = [
 
 [[package]]
 name = "zcash_proofs"
-version = "0.31.0"
-source = "git+https://github.com/zcash/librustzcash?rev=9a3ffd33a8cd05be03d3fddceeeb571cb3208b61#9a3ffd33a8cd05be03d3fddceeeb571cb3208b61"
+version = "0.32.0-pre.0"
+source = "git+https://github.com/zcash/librustzcash?rev=15e2d9cbcd865dfd14b7b76c5256d70e565afbcc#15e2d9cbcd865dfd14b7b76c5256d70e565afbcc"
 dependencies = [
  "bellman",
  "blake2b_simd",
@@ -8920,18 +8921,17 @@ dependencies = [
  "tracing",
  "wagyu-zcash-parameters",
  "xdg",
- "zcash_primitives",
 ]
 
 [[package]]
 name = "zcash_protocol"
-version = "0.11.0"
-source = "git+https://github.com/zcash/librustzcash?rev=9a3ffd33a8cd05be03d3fddceeeb571cb3208b61#9a3ffd33a8cd05be03d3fddceeeb571cb3208b61"
+version = "0.12.0-pre.0"
+source = "git+https://github.com/zcash/librustzcash?rev=15e2d9cbcd865dfd14b7b76c5256d70e565afbcc#15e2d9cbcd865dfd14b7b76c5256d70e565afbcc"
 dependencies = [
  "corez",
  "document-features",
  "hex",
- "incrementalmerkletree 0.9.0",
+ "incrementalmerkletree 0.9.2",
  "incrementalmerkletree-testing",
  "memuse",
  "proptest",
@@ -8940,12 +8940,13 @@ dependencies = [
 
 [[package]]
 name = "zcash_script"
-version = "0.6.0"
+version = "0.7.0-pre.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "10106859d08a2a4119af8a0fa8db72afe35647768b562f94b7a2124adad41275"
+checksum = "cbb9c1b21c594ca1515cb3e52a8f41eea7f6da7e0b7709f2ed0a3bc0046d079e"
 dependencies = [
  "bip32",
  "bitflags 2.13.1",
+ "blake2b_simd",
  "bounded-vec",
  "hex",
  "ripemd 0.1.3",
@@ -8966,33 +8967,25 @@ dependencies = [
 
 [[package]]
 name = "zcash_transparent"
-version = "0.11.0"
-source = "git+https://github.com/zcash/librustzcash?rev=9a3ffd33a8cd05be03d3fddceeeb571cb3208b61#9a3ffd33a8cd05be03d3fddceeeb571cb3208b61"
+version = "0.13.0-pre.0"
+source = "git+https://github.com/zcash/librustzcash?rev=15e2d9cbcd865dfd14b7b76c5256d70e565afbcc#15e2d9cbcd865dfd14b7b76c5256d70e565afbcc"
 dependencies = [
  "bip32",
- "bs58",
  "corez",
  "document-features",
  "getset",
  "hex",
- "nonempty",
  "proptest",
  "ripemd 0.1.3",
  "secp256k1 0.33.1",
  "sha2 0.10.9",
- "subtle",
- "zcash_encoding",
- "zcash_protocol",
  "zcash_script",
- "zcash_spec",
- "zip32",
 ]
 
 [[package]]
 name = "zcash_voting"
 version = "5.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7236863e4595fd9be1234ffe6329148974003ce93298fa7b9e2c8176218445b7"
+source = "git+https://github.com/zodl-inc/zcash_voting?rev=23f3e09c30914837857062519571273d939651e0#23f3e09c30914837857062519571273d939651e0"
 dependencies = [
  "anyhow",
  "base64",
@@ -9146,7 +9139,7 @@ dependencies = [
 [[package]]
 name = "zip321"
 version = "0.10.0"
-source = "git+https://github.com/zcash/librustzcash?rev=9a3ffd33a8cd05be03d3fddceeeb571cb3208b61#9a3ffd33a8cd05be03d3fddceeeb571cb3208b61"
+source = "git+https://github.com/zcash/librustzcash?rev=15e2d9cbcd865dfd14b7b76c5256d70e565afbcc#15e2d9cbcd865dfd14b7b76c5256d70e565afbcc"
 dependencies = [
  "base64",
  "nom",
@@ -9184,9 +9177,8 @@ dependencies = [
 
 [[package]]
 name = "zodl-slipstream"
-version = "0.7.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d0f6099b372517ca2d2021ddb51ab708b174207023333b52e6fbfc139ce2909c"
+version = "0.8.0"
+source = "git+ssh://git@github.com/zodl-inc/slipstream-internal.git?rev=43cef40682af2c472e3fea991f35ec074cfd7ca1#43cef40682af2c472e3fea991f35ec074cfd7ca1"
 dependencies = [
  "arti-client",
  "bytes",
@@ -9198,7 +9190,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
- "incrementalmerkletree 0.9.0",
+ "incrementalmerkletree 0.9.2",
  "libc",
  "orchard",
  "pasta_curves",
@@ -9211,7 +9203,7 @@ dependencies = [
  "schemerz",
  "schemerz-rusqlite",
  "secrecy",
- "shardtree 0.8.0",
+ "shardtree 0.8.2",
  "sinsemilla",
  "socket2 0.6.5",
  "thiserror 2.0.20",
