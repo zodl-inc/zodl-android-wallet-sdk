@@ -21,14 +21,17 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import org.mockito.Mockito
 import org.mockito.Mockito.mock
 import org.mockito.Mockito.`when`
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class PqMockSynchronizerTest {
@@ -60,6 +63,41 @@ class PqMockSynchronizerTest {
         runTest {
             val mock = PqMockSynchronizer(inner, backgroundScope)
             assertEquals(PqMockSynchronizer.MOCK_PQ_ADDRESS, mock.getPqTransparentAddress(account))
+        }
+
+    @Test
+    fun the_address_of_the_wrapped_synchronizer_wins_and_the_proposal_pays_it() =
+        runTest {
+            val real = "tu1pqrealaddress"
+            `when`(inner.getPqTransparentAddress(account)).thenReturn(real)
+            val mock = PqMockSynchronizer(inner, backgroundScope)
+
+            assertEquals(real, mock.getPqTransparentAddress(account))
+            val proposal = mock.proposePqMigration(account, mapOf(TransactionPool.TRANSPARENT to PqDraw.All))
+            val encoded = String(proposal.toByteArray(), Charsets.ISO_8859_1)
+            assertTrue(encoded.contains("zcash:$real?"))
+            assertFalse(encoded.contains(PqMockSynchronizer.MOCK_PQ_ADDRESS))
+        }
+
+    @Test
+    fun without_any_address_the_migration_is_not_active() =
+        runTest {
+            val mock = PqMockSynchronizer(inner, backgroundScope, pqAddress = null)
+
+            assertNull(mock.getPqTransparentAddress(account))
+            assertFailsWith<TransactionEncoderException.PqMigrationNotActiveException> {
+                mock.proposePqMigration(account, mapOf(TransactionPool.TRANSPARENT to PqDraw.All))
+            }
+        }
+
+    @Test
+    fun the_default_of_the_synchronizer_interface_reports_the_migration_as_not_active() =
+        runTest {
+            val synchronizer = mock(Synchronizer::class.java, Mockito.CALLS_REAL_METHODS)
+
+            assertFailsWith<TransactionEncoderException.PqMigrationNotActiveException> {
+                synchronizer.proposePqMigration(account, mapOf(TransactionPool.TRANSPARENT to PqDraw.All))
+            }
         }
 
     @Test

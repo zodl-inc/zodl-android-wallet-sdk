@@ -60,10 +60,11 @@ sealed class WalletAddress(
         address: String
     ) : WalletAddress(address) {
         companion object {
-            suspend fun new(address: String): PqTransparent {
-                // Pending core support: validate through the Rust backend once core supports PQ transparent addresses
-                return PqTransparent(address)
-            }
+            /**
+             * Wraps [address] without validation. Pending core support: validate through the Rust backend once core
+             * supports PQ transparent addresses.
+             */
+            suspend fun new(address: String): PqTransparent = PqTransparent(address)
         }
     }
 

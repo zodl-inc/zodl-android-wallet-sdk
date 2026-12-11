@@ -14,8 +14,10 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `proposePqMigration(account, sources)`, which moves funds of an account to its own PQ transparent address in one
   transaction. `sources` maps each pool to `PqDraw.All` or `PqDraw.Amount`; submit the returned `Proposal` with
   `createProposedTransactions` (no hardware-wallet path). Both have defaults, so other `Synchronizer`
-  implementations keep compiling. Core cannot build PQ transactions yet: `SdkSynchronizer` returns no address and
-  throws `PqMigrationNotActiveException`; `PqMockSynchronizer` stands in for development. `docs/pq-core-dependencies.md` lists what core must deliver.
+  implementations keep compiling; the default of `proposePqMigration` throws
+  `TransactionEncoderException.PqMigrationNotActiveException`. Core cannot build PQ transactions yet:
+  `SdkSynchronizer` returns no address and throws `PqMigrationNotActiveException`; `PqMockSynchronizer` stands in for
+  development and uses the wrapped synchronizer's PQ address when there is one. `docs/pq-core-dependencies.md` lists what core must deliver.
 - `AccountBalance.pqTransparent` (`PqTransparentBalance`), `TransactionOverview.pqTransparentReceived`,
   `Proposal.amountDrawnFrom(pool)` and `Proposal.changeAmount()`. The new constructor parameters default, so existing
   calls keep compiling.
