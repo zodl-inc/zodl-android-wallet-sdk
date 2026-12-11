@@ -117,7 +117,17 @@ class LedgerDeviceIntegrationTest {
             assertEquals(pairing.binding.deviceIdentity, ledger.deviceIdentity())
             val identity = pairing.binding.deviceIdentity
             assertEquals(identity, LedgerDeviceIdentity.new(identity.encoding))
-            assertEquals(LedgerAppVersion(3, 12, 0, supportsPczt = true), pairing.appVersion)
+            assertEquals(
+                LedgerAppVersion(
+                    3,
+                    12,
+                    0,
+                    supportsPczt = true,
+                    supportsAccountExtension = true,
+                    supportsUserAddressExtension = true
+                ),
+                pairing.appVersion
+            )
             assertFalse(pairing.binding.toString().contains("tpk0-"))
             // The export request waits on the user; the continuations do not.
             assertNull(device.timeouts[2])
