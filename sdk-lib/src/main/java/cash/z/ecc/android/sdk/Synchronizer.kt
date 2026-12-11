@@ -484,7 +484,8 @@ interface Synchronizer {
      * membership with `containsKey`. [TransactionPool.TRANSPARENT] only accepts [PqDraw.All] (it always moves in
      * full), [TransactionPool.PQ_TRANSPARENT] is never a source. The fee comes out of what arrives, so any amount up to
      * a pool's spendable balance in [AccountBalance] is valid and the app does no fee math: read the fee from
-     * [Proposal.totalFeeRequired] and the per-pool draw from [Proposal.amountDrawnFrom].
+     * [Proposal.totalFeeRequired] and the per-pool draw from [Proposal.amountDrawnFrom] (whole notes; see its KDoc for
+     * a partial move).
      *
      * Submit with [createProposedTransactions]. Hardware wallets (Keystone, Ledger) and view-only accounts have no PQ
      * migration.

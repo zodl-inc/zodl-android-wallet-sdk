@@ -1364,8 +1364,9 @@ class SdkSynchronizer private constructor(
     ): Proposal? = txManager.proposeShielding(account, shieldingThreshold, memo, transparentReceiver)
 
     /**
-     * RUST-PQ(sign): a proposal from proposePqMigration is submitted through here, unchanged. Core must sign PQ
-     * inputs (Bonsai, librustzcash#3433) and finish the PQ output (#3435). Expected: the same `Flow` of
+     * RUST-PQ(sign): a proposal from proposePqMigration is submitted through here, unchanged. PQ input signing exists
+     * at the primitives level (librustzcash #3556, #3558 merged); core's wallet layer must still sign PQ inputs and
+     * produce the PQ output (librustzcash #3435 open). Expected: the same `Flow` of
      * `TransactionSubmitResult` as any other proposal, one `Success` for the single migration transaction.
      */
     @Throws(

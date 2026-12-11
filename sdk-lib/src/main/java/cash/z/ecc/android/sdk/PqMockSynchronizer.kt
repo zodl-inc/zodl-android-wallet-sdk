@@ -42,11 +42,11 @@ import java.util.concurrent.atomic.AtomicInteger
 /**
  * A [Synchronizer] that fakes the post-quantum transparent migration on top of a real one, until core can do it.
  *
- * Everything not related to PQ goes to [inner]. For PQ it answers [getPqTransparentAddress] with a fixed address,
- * builds a synthetic [Proposal] in [proposePqMigration], intercepts [createProposedTransactions] for the proposals it
- * minted, and overlays [walletBalances] and [allTransactions] with the effect of the fake move: the drawn funds leave
- * their pools at once, arrive as `pqTransparent.pending` and become `pqTransparent.spendable` after
- * [confirmationDelayMillis]. Nothing reaches the chain.
+ * Everything not related to PQ goes to [inner]. For PQ it answers [getPqTransparentAddress] with [inner]'s address
+ * when there is one and a fixed address otherwise, builds a synthetic [Proposal] in [proposePqMigration], intercepts
+ * [createProposedTransactions] for the proposals it minted, and overlays [walletBalances] and [allTransactions] with
+ * the effect of the fake move: the drawn funds leave their pools at once, arrive as `pqTransparent.pending` and become
+ * `pqTransparent.spendable` after [confirmationDelayMillis]. Nothing reaches the chain.
  *
  * The mock recognises its proposals by object identity, because [Proposal] has no `equals`/`hashCode`: callers must
  * pass back the same instance [proposePqMigration] returned.
@@ -154,7 +154,8 @@ class PqMockSynchronizer(
     /**
      * RUST-PQ(address): core returns the account's real PQ address here (see `SdkSynchronizer`).
      * Expected: a `tu...` unified address with only the PQ P2SH receiver. The mock returns [inner]'s address when it
-     * has one, so a real address from core is never masked, and the fixed mock address otherwise.
+     * has one, and the fixed mock address otherwise. Only the address passes through: proposing and submitting stay
+     * faked even then.
      */
     override suspend fun getPqTransparentAddress(account: Account): String? =
         inner.getPqTransparentAddress(account) ?: pqAddress
