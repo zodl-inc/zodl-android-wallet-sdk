@@ -5,6 +5,7 @@ import cash.z.ecc.android.sdk.internal.ext.ADDITIONAL_CHANGE_OUTPUT_REQUIRED
 import cash.z.ecc.android.sdk.internal.ext.BLOCK_HEIGHT_DISCONTINUITY
 import cash.z.ecc.android.sdk.internal.ext.INSUFFICIENT_BALANCE
 import cash.z.ecc.android.sdk.internal.ext.PREV_HASH_MISMATCH
+import cash.z.ecc.android.sdk.internal.ext.SCAN_CONTINUITY_PREFIX
 import cash.z.ecc.android.sdk.internal.ext.TREE_SIZE_MISMATCH
 import cash.z.ecc.android.sdk.internal.ext.indicatesInsufficientFunds
 import cash.z.ecc.android.sdk.internal.ext.isScanContinuityError
@@ -31,10 +32,34 @@ class ExceptionExtTest {
     }
 
     @Test
+    fun is_scan_continuity_error_when_marked_by_rust() {
+        assertTrue {
+            RuntimeException(
+                "$SCAN_CONTINUITY_PREFIX Rust error while scanning blocks (limit 100): The block at height 20 " +
+                    "has hash 0102 but the wallet recorded 0304"
+            ).isScanContinuityError()
+        }
+        assertTrue {
+            RuntimeException(
+                "$SCAN_CONTINUITY_PREFIX Rust error while scanning blocks (limit 100): The Orchard note " +
+                    "commitment tree rejected the batch starting at height 20"
+            ).isScanContinuityError()
+        }
+    }
+
+    @Test
     fun is_not_scan_continuity_error() {
         assertFalse { RuntimeException("Text").isScanContinuityError() }
         assertFalse { RuntimeException("").isScanContinuityError() }
         assertFalse { RuntimeException(PREV_HASH_MISMATCH.drop(1)).isScanContinuityError() }
+        assertFalse { RuntimeException().isScanContinuityError() }
+        assertFalse {
+            RuntimeException("Rust error while scanning blocks (limit 100): $SCAN_CONTINUITY_PREFIX")
+                .isScanContinuityError()
+        }
+        assertFalse {
+            RuntimeException("Rust error while scanning blocks (limit 100): missing block").isScanContinuityError()
+        }
     }
 
     @Test

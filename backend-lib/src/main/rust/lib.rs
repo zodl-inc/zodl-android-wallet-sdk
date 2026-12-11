@@ -1558,33 +1558,56 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_getTotalT
         let addr = utils::java_string_to_rust(env, &address)?;
         let taddr = TransparentAddress::decode(&network, &addr)?;
 
-        let min_confirmations = NonZeroU32::MIN;
-
-        let (target, _) = db_data
-            .get_target_and_anchor_heights(min_confirmations)
-            .map_err(|e| anyhow!("Error while fetching target height: {}", e))?
-            .context("Target height not available; scan required.")?;
-
-        let amount = db_data
-            .get_spendable_transparent_outputs(
-                &taddr,
-                target,
-                wallet::ConfirmationsPolicy::MIN,
-                CoinbaseFilter::AllTransparentOutputs,
-                // Balance display, not a spend selection — show the true total regardless of any
-                // lock another in-flight proposal might hold, matching pre-locking behavior.
-                LockFilter::Unfiltered,
-            )
-            .map_err(|e| anyhow!("Error while fetching verified balance: {}", e))?
-            .iter()
-            .map(|utxo| utxo.txout().value())
-            .sum::<Option<Zatoshis>>()
-            .ok_or_else(|| anyhow!("Balance overflowed MAX_MONEY"))?;
+        let amount = total_transparent_balance(&db_data, &taddr)?;
 
         Ok(ZatBalance::from(amount).into())
     });
 
     unwrap_exc_or(&mut env, res, -1)
+}
+
+/// The height a transparent balance or a shielding proposal reads transparent outputs at: the
+/// block after the chain tip.
+///
+/// The wallet's `get_target_and_anchor_heights` also resolves an anchor, and returns nothing until
+/// every block from the newest checkpoint up to the policy depth is scanned. Transparent reads
+/// never use the anchor, so asking for it would fail them while the scan trails the tip, which is
+/// the everyday case. This takes the same chain tip plus one that the wallet uses for its target,
+/// so whenever an anchor exists the target is unchanged.
+fn transparent_target_height<DbT>(db: &DbT) -> anyhow::Result<wallet::TargetHeight>
+where
+    DbT: WalletRead,
+    <DbT as WalletRead>::Error: std::fmt::Display,
+{
+    db.chain_height()
+        .map_err(|e| anyhow!("Error while fetching chain height: {}", e))?
+        .map(|tip| wallet::TargetHeight::from(tip + 1))
+        .context("Target height not available; scan required.")
+}
+
+/// The total of the transparent outputs received at `taddr`, whether or not they are confirmed or
+/// locked by an in-flight proposal: the body of `getTotalTransparentBalance`.
+fn total_transparent_balance<DbT>(db: &DbT, taddr: &TransparentAddress) -> anyhow::Result<Zatoshis>
+where
+    DbT: WalletRead + InputSource<Error = <DbT as WalletRead>::Error>,
+    <DbT as WalletRead>::Error: std::fmt::Display,
+{
+    let target = transparent_target_height(db)?;
+
+    db.get_spendable_transparent_outputs(
+        taddr,
+        target,
+        wallet::ConfirmationsPolicy::MIN,
+        CoinbaseFilter::AllTransparentOutputs,
+        // Balance display, not a spend selection — show the true total regardless of any
+        // lock another in-flight proposal might hold, matching pre-locking behavior.
+        LockFilter::Unfiltered,
+    )
+    .map_err(|e| anyhow!("Error while fetching verified balance: {}", e))?
+    .iter()
+    .map(|utxo| utxo.txout().value())
+    .sum::<Option<Zatoshis>>()
+    .ok_or_else(|| anyhow!("Balance overflowed MAX_MONEY"))
 }
 
 #[unsafe(no_mangle)]
@@ -2285,14 +2308,144 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_scanBlock
             limit,
         ) {
             Ok(scan_summary) => Ok(encode_scan_summary(env, scan_summary)?.into_raw()),
-            Err(e) => Err(anyhow!(
-                "Rust error while scanning blocks (limit {:?}): {}",
-                limit,
-                e
-            )),
+            Err(e) => Err(scan_blocks_error(limit, e)),
         }
     });
     unwrap_exc_or(&mut env, res, ptr::null_mut())
+}
+
+/// The stable marker at the very start of a `scanBlocks` failure that the Kotlin
+/// `CompactBlockProcessor` reads as "rewind and rescan" (`isScanContinuityError` in
+/// `ExceptionExt.kt`).
+///
+/// Kotlin cannot classify a scan failure from its text without drifting from upstream, which
+/// already knows which `ScanError` variants are continuity failures, so the classification is made
+/// here, by `ScanError::is_continuity_error`, and carried as this prefix.
+const SCAN_CONTINUITY_PREFIX: &str = "SCAN_CONTINUITY";
+
+/// Builds the error `scanBlocks` reports, marking continuity failures with
+/// [`SCAN_CONTINUITY_PREFIX`]. Every other failure keeps its text.
+fn scan_blocks_error<E: std::fmt::Display, B: std::fmt::Display>(
+    limit: usize,
+    e: zcash_client_backend::data_api::chain::error::Error<E, B>,
+) -> anyhow::Error {
+    use zcash_client_backend::data_api::chain::error::Error as ChainError;
+
+    match e {
+        ChainError::Scan(ref scan_error) if scan_error.is_continuity_error() => anyhow!(
+            "{SCAN_CONTINUITY_PREFIX}: Rust error while scanning blocks (limit {limit:?}): {e}"
+        ),
+        e => anyhow!("Rust error while scanning blocks (limit {limit:?}): {e}"),
+    }
+}
+
+#[cfg(test)]
+mod scan_blocks_error_tests {
+    use incrementalmerkletree::{Address, Level};
+    use zcash_client_backend::{data_api::chain::error::Error as ChainError, scanning::ScanError};
+    use zcash_primitives::block::BlockHash;
+    use zcash_protocol::{ShieldedPool, TxId, consensus::BlockHeight};
+
+    use super::{SCAN_CONTINUITY_PREFIX, scan_blocks_error};
+
+    /// Kotlin rewinds the scan on a continuity failure and surfaces every other scan failure, so
+    /// the prefix that tells them apart must follow upstream's own classification exactly,
+    /// including the block-hash mismatch and the commitment-tree conflict upstream added. A wallet
+    /// or block-source error is never a continuity failure, whatever its text says.
+    #[test]
+    fn only_continuity_scan_errors_carry_the_continuity_prefix() {
+        let at_height = BlockHeight::from_u32(20);
+        let scan_errors = vec![
+            ScanError::PrevHashMismatch { at_height },
+            ScanError::BlockHashMismatch {
+                at_height,
+                stored: BlockHash([1; 32]),
+                scanned: BlockHash([2; 32]),
+            },
+            ScanError::CommitmentTreeConflict {
+                pool: ShieldedPool::Orchard,
+                at_height,
+                address: Address::from_parts(Level::from(3), 0),
+            },
+            ScanError::BlockHeightDiscontinuity {
+                prev_height: at_height,
+                new_height: BlockHeight::from_u32(22),
+            },
+            ScanError::TreeSizeMismatch {
+                protocol: ShieldedPool::Sapling,
+                at_height,
+                given: 5,
+                computed: 6,
+            },
+            ScanError::TreeSizeUnknown {
+                protocol: ShieldedPool::Orchard,
+                at_height,
+            },
+            ScanError::TreeSizeInvalid {
+                protocol: ShieldedPool::Orchard,
+                at_height,
+            },
+            ScanError::TreeSizeOverflow {
+                protocol: ShieldedPool::Sapling,
+                at_height,
+            },
+            ScanError::EncodingInvalid {
+                at_height,
+                txid: TxId::from_bytes([0; 32]),
+                pool_type: ShieldedPool::Sapling,
+                index: 0,
+            },
+            ScanError::TransparentPrevoutInvalid {
+                at_height,
+                txid: TxId::from_bytes([0; 32]),
+                index: 0,
+            },
+        ];
+
+        let mut continuity_count = 0;
+        for scan_error in scan_errors {
+            let is_continuity = scan_error.is_continuity_error();
+            continuity_count += usize::from(is_continuity);
+            let message =
+                scan_blocks_error(100, ChainError::<String, String>::Scan(scan_error)).to_string();
+            assert_eq!(
+                message.starts_with(&format!("{SCAN_CONTINUITY_PREFIX}: ")),
+                is_continuity,
+                "unexpected classification of {message}",
+            );
+            assert!(message.contains("Rust error while scanning blocks (limit 100): "));
+        }
+        assert_eq!(continuity_count, 5);
+
+        let wallet = scan_blocks_error(
+            100,
+            ChainError::<String, String>::Wallet(
+                "The parent hash of proposed block does not correspond".to_string(),
+            ),
+        );
+        assert!(!wallet.to_string().starts_with(SCAN_CONTINUITY_PREFIX));
+        let source = scan_blocks_error(
+            100,
+            ChainError::<String, String>::BlockSource("missing block".to_string()),
+        );
+        assert!(!source.to_string().starts_with(SCAN_CONTINUITY_PREFIX));
+    }
+
+    /// A failure that is not a continuity failure keeps exactly the text it always had.
+    #[test]
+    fn a_non_continuity_failure_keeps_its_text() {
+        let source = scan_blocks_error(
+            7,
+            ChainError::<String, String>::BlockSource("missing block".to_string()),
+        );
+        assert_eq!(
+            source.to_string(),
+            format!(
+                "Rust error while scanning blocks (limit 7): {}",
+                ChainError::<String, String>::BlockSource("missing block".to_string())
+            )
+        );
+    }
 }
 
 const TRANSACTION_STATUS_FILTER: &str =
@@ -2979,23 +3132,18 @@ where
         },
     }?;
 
+    // The target is the block after the chain tip, which includes unconfirmed funds. It needs no
+    // anchor, so a call with nothing to shield returns no proposal while the scan trails the tip.
+    // Upstream `propose_shielding` still refuses when there are funds to shield and no anchor.
+    let target_height = transparent_target_height(db_data)?;
     let account_receivers = db_data
-        .get_target_and_anchor_heights(NonZeroU32::MIN)
-        .map_err(|e| anyhow!("Error while fetching anchor height: {}", e))
-        .and_then(|opt| {
-            opt.map(|(target, _)| target)
-                .ok_or_else(|| anyhow!("height not available; scan required."))
-        })
-        .and_then(|target_height| {
-            db_data
-                .get_transparent_balances(account_uuid, target_height, confirmations_policy)
-                .map_err(|e| {
-                    anyhow!(
-                        "Error while fetching transparent balances for {:?}: {}",
-                        account_uuid,
-                        e,
-                    )
-                })
+        .get_transparent_balances(account_uuid, target_height, confirmations_policy)
+        .map_err(|e| {
+            anyhow!(
+                "Error while fetching transparent balances for {:?}: {}",
+                account_uuid,
+                e,
+            )
         })?;
 
     let from_addrs: Vec<TransparentAddress> = match transparent_receiver {
@@ -6181,6 +6329,117 @@ mod tests {
             "an untagged account's shielding proposal must still split change into multiple \
              notes; got {change_outputs}"
         );
+    }
+
+    /// How far [`wallet_without_anchor`]'s chain tip lies above its account's birthday.
+    const BLOCKS_ABOVE_BIRTHDAY: u32 = 50;
+
+    /// A wallet that knows its chain tip, [`BLOCKS_ABOVE_BIRTHDAY`] blocks above its account's
+    /// birthday, and has scanned nothing, so it has no anchor: the state of every wallet whose
+    /// scan trails the tip. Returns the wallet, its account and its chain tip.
+    fn wallet_without_anchor() -> (ProposalTestWallet, AccountUuid, BlockHeight) {
+        let mut st = send_max::tests::unscanned_wallet(TestBuilder::<(), ()>::DEFAULT_NETWORK);
+        let account = st.test_account().expect("the test account").id();
+        let tip = st
+            .test_account()
+            .expect("the test account")
+            .birthday()
+            .height()
+            + BLOCKS_ABOVE_BIRTHDAY;
+        st.wallet_mut()
+            .update_chain_tip(tip)
+            .expect("the chain tip updates");
+        assert!(
+            st.wallet()
+                .get_target_and_anchor_heights(NonZeroU32::MIN)
+                .expect("the heights are readable")
+                .is_none(),
+            "precondition: with nothing scanned the wallet has no anchor"
+        );
+        (st, account, tip)
+    }
+
+    /// A transparent read targets the block after the chain tip, which needs no anchor.
+    #[test]
+    fn the_transparent_target_is_the_block_after_the_tip_without_an_anchor() {
+        let (st, _, tip) = wallet_without_anchor();
+        let target = transparent_target_height(st.wallet()).expect("the tip alone gives a target");
+        assert_eq!(BlockHeight::from(target), tip + 1);
+    }
+
+    /// Whenever the wallet has an anchor, the transparent target is the very target the wallet
+    /// itself reports with it, so nothing changes for a wallet that has caught up.
+    #[test]
+    fn the_transparent_target_matches_the_wallet_target_when_an_anchor_exists() {
+        let (st, _) = stably_funded_fixture(None, 100_000_000);
+        let (wallet_target, _) = st
+            .wallet()
+            .get_target_and_anchor_heights(NonZeroU32::MIN)
+            .expect("the heights are readable")
+            .expect("a wallet scanned to its tip has an anchor");
+        let target = transparent_target_height(st.wallet()).expect("the tip gives a target");
+        assert_eq!(target, wallet_target);
+    }
+
+    /// A wallet that has not learned its chain tip still has no target, as before.
+    #[test]
+    fn the_transparent_target_needs_a_chain_tip() {
+        let conn = rusqlite::Connection::open_in_memory().expect("opens an in-memory database");
+        rusqlite::vtab::array::load_module(&conn).expect("loads the SQLite array module");
+        let mut db = WalletDb::from_connection(conn, TestNetwork, SystemClock, system_rng());
+        init_wallet_db(&mut db, None).expect("initializes the wallet schema");
+        assert!(
+            db.chain_height()
+                .expect("the chain height is readable")
+                .is_none(),
+            "precondition: an empty wallet knows no chain tip"
+        );
+
+        assert!(transparent_target_height(&db).is_err());
+    }
+
+    /// `getTotalTransparentBalance` counts a received output while the scan trails the tip.
+    #[test]
+    fn the_total_transparent_balance_needs_no_anchor() {
+        let (mut st, account, _) = wallet_without_anchor();
+        let address = st
+            .wallet()
+            .get_last_generated_address_matching(account, UnifiedAddressRequest::AllAvailableKeys)
+            .expect("the account's addresses are readable")
+            .expect("the account has a default address");
+        let taddr = *address
+            .transparent()
+            .and_then(|receiver| receiver.legacy())
+            .expect("the test account has a transparent receiver");
+
+        assert_eq!(
+            total_transparent_balance(st.wallet(), &taddr).expect("no anchor is needed"),
+            Zatoshis::ZERO
+        );
+
+        receive_transparent_funds(&mut st, account, 150_000);
+        assert_eq!(
+            total_transparent_balance(st.wallet(), &taddr).expect("no anchor is needed"),
+            Zatoshis::const_from_u64(150_000)
+        );
+    }
+
+    /// Shielding with nothing to shield returns no proposal while the scan trails the tip, rather
+    /// than failing for want of an anchor.
+    #[test]
+    fn shielding_nothing_proposes_nothing_without_an_anchor() {
+        let (mut st, account, _) = wallet_without_anchor();
+        let network = *st.network();
+        let proposal = propose_shielding_inner(
+            st.wallet_mut(),
+            &network,
+            account,
+            Zatoshis::const_from_u64(100_000),
+            None,
+            None,
+        )
+        .unwrap_or_else(|e| panic!("nothing to shield is not an error: {e:#}"));
+        assert!(proposal.is_none());
     }
 
     /// A transaction the wallet never stored, such as one `decrypt_and_store_transaction` skipped

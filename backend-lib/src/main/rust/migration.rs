@@ -485,12 +485,15 @@ mod decode_tip_height_tests {
 /// necessarily checkpointed (confirmed live: `root_at_checkpoint_id` returned `None` for a raw
 /// `tip - 1` guess). Used as the anchor for preparation transactions, whose `anchor_boundary()` is
 /// `None` (see `try_prove`'s doc comment).
-fn natural_anchor_height(wallet: &Wallet) -> anyhow::Result<BlockHeight> {
-    wallet
+///
+/// `Ok(None)` means the wallet has no anchor yet: it has not scanned, or its scan trails the chain
+/// tip, as upstream resolves an anchor only once every block up to the policy depth is scanned.
+/// That is the transient "sync first" state, not an error. A failed lookup is still an `Err`.
+fn natural_anchor_height(wallet: &Wallet) -> anyhow::Result<Option<BlockHeight>> {
+    Ok(wallet
         .get_target_and_anchor_heights(std::num::NonZeroU32::MIN)
         .map_err(|e| anyhow!("Error fetching anchor height: {}", e))?
-        .map(|(_, anchor)| anchor)
-        .ok_or_else(|| anyhow!("wallet has no anchor height yet; scan required"))
+        .map(|(_, anchor)| anchor))
 }
 
 /// Computes a fresh preview plan WITHOUT caching it — the read-only building block shared by
@@ -675,6 +678,63 @@ fn commit_or_reuse<R: CryptoRng>(
     let result = sign(network, target, &mut backend, &migration_plan, rng)?;
     crate::migration_plan_cache::clear(account);
     Ok(result)
+}
+
+/// The JVM class thrown when committing a migration plan fails with upstream's
+/// `CommitError::StalePlan`. The `(String)` constructor signature is part of the JNI contract with
+/// the Kotlin class.
+const STALE_PLAN_EXCEPTION_CLASS: &str =
+    "cash/z/ecc/android/sdk/internal/jni/MigrationStalePlanException";
+
+/// A commit refused with upstream's `CommitError::StalePlan`: the plan no longer matches the
+/// wallet's notes, the fee in effect at the commit height (as across the ZIP 2009 fee reduction)
+/// or the build height, so it must be proposed again. Nothing was built, signed or stored.
+#[derive(Debug)]
+struct StalePlan {
+    context: &'static str,
+}
+
+impl std::fmt::Display for StalePlan {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{}: StalePlan (the plan no longer matches the wallet, the fee schedule or the build \
+             height and must be re-planned)",
+            self.context
+        )
+    }
+}
+
+impl std::error::Error for StalePlan {}
+
+/// Converts a failed commit into the error a commit entry point reports: a [`StalePlan`] for
+/// `CommitError::StalePlan`, which [`throw_if_plan_stale`] raises as its own JVM exception, and
+/// the same `"{context}: {error:?}"` text as before for every other failure.
+fn commit_error<E: std::fmt::Debug>(
+    context: &'static str,
+    error: engine::CommitError<E>,
+) -> anyhow::Error {
+    match error {
+        engine::CommitError::StalePlan => anyhow::Error::new(StalePlan { context }),
+        error => anyhow!("{}: {:?}", context, error),
+    }
+}
+
+/// Raises `MigrationStalePlanException` on the JVM when `error` is a [`StalePlan`], so that Kotlin
+/// can tell a stale plan apart without matching message text. Every other error is left to the
+/// generic exception path; `utils::exception::throw_object` owns the pending-exception contract.
+fn throw_if_plan_stale(env: &mut JNIEnv, error: &anyhow::Error) {
+    if let Some(stale) = error.downcast_ref::<StalePlan>() {
+        let description = stale.to_string();
+        crate::utils::exception::throw_object(env, STALE_PLAN_EXCEPTION_CLASS, |env| {
+            let message = env.new_string(&description)?;
+            env.new_object(
+                STALE_PLAN_EXCEPTION_CLASS,
+                "(Ljava/lang/String;)V",
+                &[JValue::Object(&message)],
+            )
+        });
+    }
 }
 
 fn encode_migration_progress<'a>(
@@ -1314,7 +1374,8 @@ fn is_prove_ready(
 /// Returns `Ok(true)` if proved (`state` now has this transaction `Proved`, with the proven PCZT
 /// replacing the stored one), `Ok(false)` if its witness/anchor isn't resolvable yet — the funding
 /// note hasn't been observed as spendable yet, or its checkpoint hasn't been reached or was pruned
-/// (`WalletProveError::UnknownSpentNote`/`AnchorNotFound`/`WitnessNotFound`) — this is the ordinary
+/// (`WalletProveError::UnknownSpentNote`/`AnchorNotFound`/`WitnessNotFound`), or, for a
+/// preparation, the wallet has no natural anchor yet (see `natural_anchor_height`) — this is the ordinary
 /// transient "not ready yet" condition, not a failure, matching the old stopgap's `Ok(None)`
 /// contract. Any other error is propagated.
 ///
@@ -1333,9 +1394,21 @@ fn try_prove(
     kind: MigrationTxKind,
     store_conn: &mut Connection,
 ) -> anyhow::Result<bool> {
+    // A preparation with no anchor yet (a wallet before its first scan, or one whose scan trails
+    // the chain tip) is not provable yet, the same transient lane as a transfer whose anchor is
+    // not scanned: leave it `Signed` and let a later sweep retry it.
     let anchor = match kind {
         MigrationTxKind::Transfer { .. } => None,
-        MigrationTxKind::Preparation { .. } => Some(natural_anchor_height(wallet)?),
+        MigrationTxKind::Preparation { .. } => match natural_anchor_height(wallet)? {
+            Some(anchor) => Some(anchor),
+            None => {
+                tracing::debug!(
+                    "MIGRATION_DIAG try_prove: {:?} not yet provable (the wallet has no anchor yet)",
+                    id
+                );
+                return Ok(false);
+            }
+        },
     };
     let params = *wallet.params();
     // The tip the wallet has actually observed and can witness at, which is what bounds the
@@ -1536,10 +1609,11 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_
                     rng,
                     ReplanThreshold::DEFAULT,
                 )
-                .map_err(|e| anyhow!("Error committing migration: {:?}", e))?;
+                .map_err(|e| commit_error("Error committing migration", e))?;
                 Ok((state, Vec::new()))
             },
-        )?;
+        )
+        .inspect_err(|e| throw_if_plan_stale(env, e))?;
         let split_id = state
             .transactions()
             .iter()
@@ -2260,10 +2334,11 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_
                     rng,
                     ReplanThreshold::DEFAULT,
                 )
-                .map_err(|e| anyhow!("Error committing migration schedule: {:?}", e))?;
+                .map_err(|e| commit_error("Error committing migration schedule", e))?;
                 Ok((state, Vec::new()))
             },
-        )?;
+        )
+        .inspect_err(|e| throw_if_plan_stale(env, e))?;
         // MIGRATION_DIAG: dump the committed schedule with the REAL drawn anchor boundaries
         // (the proposal's `anchorHeight` shown to the app is only a duration-display reference —
         // the per-transfer bucket boundaries exist first here, post-commit).
@@ -3851,13 +3926,14 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_
                     rng,
                     ReplanThreshold::DEFAULT,
                 )
-                .map_err(|e| anyhow!("Error building unsigned migration PCZTs: {:?}", e))?;
+                .map_err(|e| commit_error("Error building unsigned migration PCZTs", e))?;
                 Ok((
                     state,
                     unsigned.into_iter().map(|tx| tx.into_parts()).collect(),
                 ))
             },
-        )?;
+        )
+        .inspect_err(|e| throw_if_plan_stale(env, e))?;
         let split_id = state
             .transactions()
             .iter()
@@ -3989,13 +4065,14 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_
                     rng,
                     ReplanThreshold::DEFAULT,
                 )
-                .map_err(|e| anyhow!("Error building unsigned migration PCZTs: {:?}", e))?;
+                .map_err(|e| commit_error("Error building unsigned migration PCZTs", e))?;
                 Ok((
                     state,
                     unsigned.into_iter().map(|tx| tx.into_parts()).collect(),
                 ))
             },
-        )?;
+        )
+        .inspect_err(|e| throw_if_plan_stale(env, e))?;
         let transfer_ids: std::collections::HashSet<MigrationTransferId> = state
             .transactions()
             .iter()
@@ -4084,13 +4161,14 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_
                     rng,
                     ReplanThreshold::DEFAULT,
                 )
-                .map_err(|e| anyhow!("Error building unsigned migration PCZTs: {:?}", e))?;
+                .map_err(|e| commit_error("Error building unsigned migration PCZTs", e))?;
                 Ok((
                     state,
                     unsigned.into_iter().map(|tx| tx.into_parts()).collect(),
                 ))
             },
-        )?;
+        )
+        .inspect_err(|e| throw_if_plan_stale(env, e))?;
         let prep_kinds: std::collections::HashMap<MigrationTransferId, (usize, usize)> = state
             .transactions()
             .iter()
@@ -8732,6 +8810,184 @@ mod wallet_rewind_tests {
             MigrationStatus::InProgress,
             "a demotion that leaves the migration's only transaction unmined must also revert \
              `Complete` back to `InProgress`"
+        );
+    }
+}
+
+/// A preparation proves against the wallet's natural anchor, which upstream resolves only once
+/// every block up to the policy depth is scanned. A wallet without one yet (no scan, or a scan
+/// that trails the chain tip) is the everyday state, so proving defers rather than failing.
+#[cfg(test)]
+mod preparation_anchor_deferral_tests {
+    use super::*;
+    use secrecy::SecretVec;
+    use zcash_client_backend::data_api::chain::ChainState;
+    use zcash_client_backend::data_api::{AccountBirthday, WalletWrite};
+    use zcash_pool_migration::engine::MigrationStatus;
+    use zcash_primitives::block::BlockHash;
+
+    /// A testnet height past NU5 activation, so the account holds Orchard.
+    const BIRTHDAY: u32 = 2_000_000;
+
+    /// A wallet database file that is removed, with its journal files, when dropped.
+    struct TempWalletFile(std::path::PathBuf);
+
+    impl Drop for TempWalletFile {
+        fn drop(&mut self) {
+            for suffix in ["", "-wal", "-shm", "-journal"] {
+                let mut path = self.0.clone().into_os_string();
+                path.push(suffix);
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+
+    /// A testnet wallet with one account that knows its chain tip, 50 blocks above the account's
+    /// birthday, and has scanned nothing, so it has no anchor.
+    fn wallet_without_anchor() -> (
+        TempWalletFile,
+        Wallet,
+        Connection,
+        AccountUuid,
+        UnifiedSpendingKey,
+    ) {
+        let network = Network::TestNetwork;
+        let file = TempWalletFile(std::env::temp_dir().join(format!(
+            "migration_no_anchor_{}_{}.sqlite3",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("system time after epoch")
+                .as_nanos()
+        )));
+        let (account, usk) = {
+            let mut db = zcash_client_sqlite::WalletDb::for_path(
+                &file.0,
+                network,
+                SystemClock,
+                system_rng(),
+            )
+            .expect("the wallet database opens");
+            zcash_client_sqlite::wallet::init::init_wallet_db(&mut db, None)
+                .expect("the wallet schema initializes");
+            let birthday = AccountBirthday::from_parts(
+                ChainState::empty(BlockHeight::from_u32(BIRTHDAY - 1), BlockHash([0; 32])),
+                None,
+            );
+            let (account, usk) = db
+                .create_account(
+                    "no-anchor",
+                    &SecretVec::new(vec![0x51; 32]),
+                    &birthday,
+                    None,
+                )
+                .expect("the account is created");
+            db.update_chain_tip(BlockHeight::from_u32(BIRTHDAY + 50))
+                .expect("the chain tip updates");
+            (account, usk)
+        };
+        let (wallet, store_conn) =
+            open_at(system_rng(), &file.0, network).expect("the wallet opens for migration");
+        (file, wallet, store_conn, account, usk)
+    }
+
+    fn signed_preparation() -> MigrationTransaction {
+        MigrationTransaction::from_parts(
+            MigrationTransferId::new(0),
+            MigrationTxKind::Preparation { layer: 0, index: 0 },
+            vec![0u8; 32],
+            vec![],
+            BlockHeight::from_u32(BIRTHDAY + 40),
+            BlockHeight::from_u32(BIRTHDAY + 80),
+            None,
+            zcash_protocol::TxId::from_bytes([0; 32]),
+            MigrationTxState::Signed,
+            None,
+            None,
+            vec![[0; 32]],
+            None,
+            None,
+        )
+    }
+
+    #[test]
+    fn a_wallet_whose_scan_trails_the_tip_has_no_natural_anchor() {
+        let (_file, wallet, _store_conn, _account, _usk) = wallet_without_anchor();
+
+        assert_eq!(
+            natural_anchor_height(&wallet).expect("the anchor lookup succeeds"),
+            None
+        );
+    }
+
+    #[test]
+    fn proving_a_preparation_defers_while_the_wallet_has_no_anchor() {
+        let (_file, mut wallet, mut store_conn, account, usk) = wallet_without_anchor();
+        let fvk = orchard::keys::FullViewingKey::from(usk.orchard().expect("an Orchard key"));
+        let mut state = super::next_due_transfer_tests::make_state(
+            MigrationStatus::InProgress,
+            vec![signed_preparation()],
+        );
+
+        let proved = try_prove(
+            system_rng(),
+            &mut system_rng(),
+            &mut wallet,
+            account,
+            fvk,
+            &mut state,
+            MigrationTransferId::new(0),
+            MigrationTxKind::Preparation { layer: 0, index: 0 },
+            &mut store_conn,
+        )
+        .expect("a preparation without an anchor is deferred, not an error");
+
+        assert!(!proved, "the preparation must not report as proved");
+        assert!(
+            matches!(state.transactions()[0].state(), MigrationTxState::Signed),
+            "the preparation must stay Signed for a later sweep"
+        );
+    }
+}
+
+/// A stale plan crosses the JNI boundary as its own exception, so it must reach the JNI entry
+/// points as a [`StalePlan`] rather than as plain text.
+#[cfg(test)]
+mod stale_plan_tests {
+    use super::*;
+
+    #[test]
+    fn a_stale_plan_is_typed() {
+        let error = commit_error(
+            "Error committing migration schedule",
+            engine::CommitError::<String>::StalePlan,
+        );
+
+        let stale = error
+            .downcast_ref::<StalePlan>()
+            .expect("a stale plan is a StalePlan");
+        assert_eq!(stale.context, "Error committing migration schedule");
+        assert!(
+            error
+                .to_string()
+                .starts_with("Error committing migration schedule: StalePlan")
+        );
+    }
+
+    #[test]
+    fn every_other_commit_failure_keeps_its_text() {
+        let error = commit_error(
+            "Error committing migration",
+            engine::CommitError::<String>::NoMigrationInProgress,
+        );
+
+        assert!(error.downcast_ref::<StalePlan>().is_none());
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "Error committing migration: {:?}",
+                engine::CommitError::<String>::NoMigrationInProgress
+            )
         );
     }
 }

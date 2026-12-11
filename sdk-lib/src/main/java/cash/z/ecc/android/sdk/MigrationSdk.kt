@@ -426,6 +426,15 @@ class MigrationPausedUntilNetworkUpgradeException(
 class MigrationWalletTipUnavailableException :
     IllegalStateException("Scheduled migration needs the wallet's chain tip, which is not known yet; sync first")
 
+/**
+ * A previewed migration plan could not be committed because it is stale: it no longer matches the wallet's notes,
+ * the fee in effect at the commit height (as across the ZIP 2009 fee reduction), or the build height. Nothing was
+ * built, signed or stored. Propose the migration again and confirm the new plan with the user.
+ */
+class MigrationPlanStaleException(
+    cause: Throwable? = null
+) : IllegalStateException("The migration plan is stale; propose the migration again", cause)
+
 /** The kind of step [MigrationPeek] predicts — [MigrationAdvanceStep]'s variants without a transaction id. */
 enum class MigrationStepKind {
     PROVE,
@@ -704,6 +713,8 @@ interface OrchardMigrationSdk {
      * signs the split transaction — sdk-lib never stores or derives a spending key itself, it only
      * ever receives one per-call from the caller, the same boundary
      * [Synchronizer.createProposedTransactions] already establishes for ordinary sends.
+     *
+     * @throws MigrationPlanStaleException when the plan [proposal] identifies is stale; propose again.
      */
     suspend fun submitNoteSplit(proposal: NoteSplitProposal, usk: UnifiedSpendingKey): TransferResult
 
@@ -715,6 +726,8 @@ interface OrchardMigrationSdk {
      * spending key. Nothing is broadcast; pass the device's returned signature to
      * [storeSignedNoteSplitPczt]. Throws if [proposal]'s plan has been superseded by a later
      * propose/prepare call (see [NoteSplitProposal.proposalHandle]).
+     *
+     * @throws MigrationPlanStaleException when the plan [proposal] identifies is stale; propose again.
      */
     suspend fun createUnsignedNoteSplitPczt(proposal: NoteSplitProposal): Pczt
 
@@ -734,6 +747,8 @@ interface OrchardMigrationSdk {
      * Self-funding transfers (the common case) use the same sign-now/prove-later
      * placeholder-witness scheme [signAndStoreMigrationSchedule] does — callers do not need to
      * wait for the note-split to confirm on-chain before calling this either.
+     *
+     * @throws MigrationPlanStaleException when the plan [schedule] identifies is stale; propose again.
      */
     suspend fun createUnsignedTransferPczts(schedule: MigrationSchedule): List<Pair<Long, Pczt>>
 
@@ -745,6 +760,8 @@ interface OrchardMigrationSdk {
      * returns only the first layer-0 split (the immediate-broadcast special case) — preparations
      * beyond it come from here and their signed results go back through the kind-agnostic
      * [storeSignedSchedulePczts]. Same proposal-handle contract as [createUnsignedTransferPczts].
+     *
+     * @throws MigrationPlanStaleException when the plan [schedule] identifies is stale; propose again.
      */
     suspend fun createUnsignedPreparationPczts(schedule: MigrationSchedule): List<UnsignedPreparationPczt>
 
@@ -883,6 +900,8 @@ interface OrchardMigrationSdk {
      * schedule's display fields are never echoed back. The native side signs exactly the cached
      * plan the handle identifies, and throws if a later propose/prepare call superseded it (in
      * which case re-propose and show the user the new schedule before retrying).
+     *
+     * @throws MigrationPlanStaleException when the plan [schedule] identifies is stale; propose again.
      */
     suspend fun signAndStoreMigrationSchedule(schedule: MigrationSchedule, usk: UnifiedSpendingKey)
 

@@ -1,6 +1,8 @@
 package cash.z.ecc.android.sdk.internal
 
+import cash.z.ecc.android.sdk.MigrationPlanStaleException
 import cash.z.ecc.android.sdk.internal.jni.MigrationRustBackend
+import cash.z.ecc.android.sdk.internal.jni.MigrationStalePlanException
 import cash.z.ecc.android.sdk.internal.model.migration.JniDueTransferResult
 import cash.z.ecc.android.sdk.internal.model.migration.JniKeystoneBatchDecodeResult
 import cash.z.ecc.android.sdk.internal.model.migration.JniKeystoneBatchSignedPczts
@@ -112,7 +114,9 @@ internal class TypesafeMigrationBackendImpl(
         proposalHandle: Long,
         usk: ByteArray
     ): JniPreparedTransfer =
-        rustBackend().signNoteSplit(dbDataPath, network.id, account.value, proposalHandle, usk)
+        rethrowingStalePlan {
+            rustBackend().signNoteSplit(dbDataPath, network.id, account.value, proposalHandle, usk)
+        }
 
     override suspend fun extractBroadcastTx(
         dbDataPath: String,
@@ -174,7 +178,9 @@ internal class TypesafeMigrationBackendImpl(
         account: AccountUuid,
         proposalHandle: Long,
         usk: ByteArray
-    ) = rustBackend().signAndStoreMigrationSchedule(dbDataPath, network.id, account.value, proposalHandle, usk)
+    ) = rethrowingStalePlan {
+        rustBackend().signAndStoreMigrationSchedule(dbDataPath, network.id, account.value, proposalHandle, usk)
+    }
 
     override suspend fun finalizeReadyTransfers(
         dbDataPath: String,
@@ -260,7 +266,10 @@ internal class TypesafeMigrationBackendImpl(
         network: ZcashNetwork,
         account: AccountUuid,
         proposalHandle: Long
-    ): ByteArray = rustBackend().createUnsignedNoteSplitPczt(dbDataPath, network.id, account.value, proposalHandle)
+    ): ByteArray =
+        rethrowingStalePlan {
+            rustBackend().createUnsignedNoteSplitPczt(dbDataPath, network.id, account.value, proposalHandle)
+        }
 
     override suspend fun storeSignedNoteSplitPczt(
         dbDataPath: String,
@@ -276,7 +285,9 @@ internal class TypesafeMigrationBackendImpl(
         account: AccountUuid,
         proposalHandle: Long
     ): Array<JniUnsignedTransferPczt> =
-        rustBackend().createUnsignedTransferPczts(dbDataPath, network.id, account.value, proposalHandle)
+        rethrowingStalePlan {
+            rustBackend().createUnsignedTransferPczts(dbDataPath, network.id, account.value, proposalHandle)
+        }
 
     override suspend fun createUnsignedPreparationPczts(
         dbDataPath: String,
@@ -284,7 +295,9 @@ internal class TypesafeMigrationBackendImpl(
         account: AccountUuid,
         proposalHandle: Long
     ): List<JniUnsignedPreparationPczt> =
-        rustBackend().createUnsignedPreparationPczts(dbDataPath, network.id, account.value, proposalHandle)
+        rethrowingStalePlan {
+            rustBackend().createUnsignedPreparationPczts(dbDataPath, network.id, account.value, proposalHandle)
+        }
 
     override suspend fun storeSignedSchedulePczts(
         dbDataPath: String,
@@ -318,3 +331,15 @@ internal class TypesafeMigrationBackendImpl(
 
     private suspend fun rustBackend() = rustBackendLazy.getInstance(Unit)
 }
+
+/**
+ * Runs [block], a native call that commits a previewed migration plan, and rethrows the native
+ * [MigrationStalePlanException] it raises for a stale plan as the public [MigrationPlanStaleException]. Every other
+ * failure propagates unchanged.
+ */
+internal inline fun <T> rethrowingStalePlan(block: () -> T): T =
+    try {
+        block()
+    } catch (e: MigrationStalePlanException) {
+        throw MigrationPlanStaleException(e)
+    }

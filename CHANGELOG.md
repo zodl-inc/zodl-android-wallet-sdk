@@ -23,6 +23,10 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `Proposal.usesPqTransparentInputs()` and `Synchronizer.supportsPqSpending`: hooks for the warning before a payment spends PQ transparent funds. Both report "no" until core can spend those funds.
 - `TransactionEncoderException.PqMigration*Exception` for the typed failures of a PQ migration proposal.
 - `WalletAddress.PqTransparent` wraps an encoded post-quantum transparent address (not validated yet).
+- `MigrationPlanStaleException`: committing a previewed Orchard to Ironwood migration plan that no longer matches the
+  wallet's notes, the fee in effect at the commit height (as across the ZIP 2009 fee reduction) or the build height
+  throws it from `submitNoteSplit`, `signAndStoreMigrationSchedule`, `createUnsignedNoteSplitPczt`,
+  `createUnsignedTransferPczts` and `createUnsignedPreparationPczts`. Nothing is signed or stored; propose again.
 
 ### Changed
 - `TransactionPool` has a new `PQ_TRANSPARENT` value, so an exhaustive `when` over it needs a branch.
@@ -39,6 +43,16 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   height-based fees is decided.
 - Migration transfers can now return Orchard change (upstream `orchard_change`), which adds one zero-value spend to
   sign on Keystone.
+- Syncing rewinds and rescans on every scan continuity failure upstream reports, now including a block whose hash
+  differs from the one the wallet recorded and a batch that conflicts with the wallet's note commitment tree. The
+  Rust layer marks these failures with a `SCAN_CONTINUITY:` prefix; the older message texts are still recognised.
+- Upstream resolves an anchor only once every block up to the confirmation depth is scanned. The total transparent
+  balance and shielding no longer need one: the balance reads at the block after the chain tip, and shielding with
+  nothing to shield returns no proposal instead of failing. Proving a migration preparation transaction while the
+  wallet has no anchor yet is deferred to a later sweep instead of failing.
+- Send Max to a unified address whose only receiver is post-quantum is refused up front with
+  `TransactionEncoderException.ProposalUnsupportedRecipientException`, as upstream cannot build a post-quantum
+  output yet.
 
 ## [8.3.0] - 2026-12-08
 
