@@ -72,8 +72,8 @@ internal fun consensusBranchIdForHeight(
 
 /**
  * Whether a transaction was built for another consensus era than the block at [targetHeight]: its consensus branch
- * ID differs from the one the consensus rules give for [targetHeight] ([branchIdForHeight], by default the Rust
- * layer's [consensusBranchIdForHeight] on [network]). Every network upgrade changes the branch ID, so a transaction
+ * ID differs from the one the consensus rules give for [targetHeight] ([branchIdForHeight], in production the Rust
+ * layer's [consensusBranchIdForHeight]). Every network upgrade changes the branch ID, so a transaction
  * built on one side of an activation height is invalid on the other, and it stays invalid whatever its expiry height
  * says. A migration schedule is signed up front, so one that is still running when an upgrade activates contains such
  * transactions, and a send signed just before an activation and submitted just after it is one too. Submitting one
@@ -85,9 +85,8 @@ internal fun consensusBranchIdForHeight(
  */
 internal fun isBuiltForOtherConsensusEra(
     rawTx: ByteArray,
-    network: ZcashNetwork,
     targetHeight: BlockHeight,
-    branchIdForHeight: (BlockHeight) -> Long? = { consensusBranchIdForHeight(network, it) },
+    branchIdForHeight: (BlockHeight) -> Long?,
 ): Boolean {
     val branchId = rawTransactionBranchId(rawTx)
     val targetBranchId = branchId?.let { branchIdForHeight(targetHeight) }

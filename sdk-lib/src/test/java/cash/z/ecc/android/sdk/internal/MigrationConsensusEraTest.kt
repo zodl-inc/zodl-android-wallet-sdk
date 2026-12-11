@@ -50,7 +50,7 @@ class MigrationConsensusEraTest {
         tx: ByteArray,
         network: ZcashNetwork,
         target: Long
-    ) = isBuiltForOtherConsensusEra(tx, network, BlockHeight.new(target), consensusBranchIdTable(network))
+    ) = isBuiltForOtherConsensusEra(tx, BlockHeight.new(target), consensusBranchIdTable(network))
 
     @Test
     fun pre_nu7_transaction_is_stale_from_the_activation_height() {
@@ -111,7 +111,7 @@ class MigrationConsensusEraTest {
     @Test
     fun an_unreadable_target_branch_never_blocks() {
         val tx = rawTx(ConsensusBranchId.NU6_3.id)
-        assertFalse(isBuiltForOtherConsensusEra(tx, ZcashNetwork.Mainnet, BlockHeight.new(nu7)) { null })
+        assertFalse(isBuiltForOtherConsensusEra(tx, BlockHeight.new(nu7)) { null })
     }
 
     @Test
@@ -120,9 +120,8 @@ class MigrationConsensusEraTest {
         assertFalse(
             isBuiltForOtherConsensusEra(
                 rawTx(ConsensusBranchId.NU7.id),
-                ZcashNetwork.Testnet,
                 BlockHeight.new(TESTNET_NU8_HEIGHT)
-            )
+            ) { consensusBranchIdForHeight(ZcashNetwork.Testnet, it) }
         )
     }
 }

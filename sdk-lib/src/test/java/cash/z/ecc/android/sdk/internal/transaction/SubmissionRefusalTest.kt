@@ -19,6 +19,7 @@ class SubmissionRefusalTest {
     private val nu7 = BlockSpacing.nu7ActivationHeight(ZcashNetwork.Mainnet)!!.value
     private val txId = FirstClassByteArray(ByteArray(32) { it.toByte() })
     private val mainnetBranches = consensusBranchIdTable(ZcashNetwork.Mainnet)
+    private val testnetBranches = consensusBranchIdTable(ZcashNetwork.Testnet)
 
     private fun rawTx(
         branchId: Long,
@@ -32,8 +33,9 @@ class SubmissionRefusalTest {
 
     private fun mainnetRefusal(
         tx: FirstClassByteArray,
-        serverHeight: Response<BlockHeightUnsafe>
-    ) = submissionRefusal(tx, txId, ZcashNetwork.Mainnet, serverHeight, branchIdForHeight = mainnetBranches)
+        serverHeight: Response<BlockHeightUnsafe>,
+        walletTip: Long? = null
+    ) = submissionRefusal(tx, txId, serverHeight, walletTip, mainnetBranches)
 
     private fun height(value: Long): Response<BlockHeightUnsafe> = Response.Success(BlockHeightUnsafe(value))
 
@@ -65,7 +67,7 @@ class SubmissionRefusalTest {
     fun submits_nothing_when_the_server_height_cannot_be_read() {
         val tx = rawTx(ConsensusBranchId.NU6_3.id, nu7 + 40)
         val failure = Response.Failure.Connection<BlockHeightUnsafe>(cause = java.io.IOException("offline"))
-        val refusal = submissionRefusal(tx, txId, ZcashNetwork.Mainnet, failure)
+        val refusal = mainnetRefusal(tx, failure)
         assertNotNull(refusal)
         assertTrue(refusal.grpcError)
     }
@@ -74,57 +76,25 @@ class SubmissionRefusalTest {
     fun judges_the_higher_of_the_server_and_the_wallet_height() {
         val tx = rawTx(ConsensusBranchId.NU6_3.id, nu7 + 40)
         // The server lags, but the wallet has already scanned up to the activation's previous block.
-        val refusal =
-            submissionRefusal(
-                tx,
-                txId,
-                ZcashNetwork.Mainnet,
-                height(nu7 - 10),
-                walletTip = nu7 - 1,
-                branchIdForHeight = mainnetBranches
-            )
+        val refusal = mainnetRefusal(tx, height(nu7 - 10), walletTip = nu7 - 1)
         assertNotNull(refusal)
         assertEquals(SUBMIT_REFUSED_WRONG_BRANCH, refusal.code)
         // A wallet behind the server changes nothing.
-        assertNull(
-            submissionRefusal(
-                tx,
-                txId,
-                ZcashNetwork.Mainnet,
-                height(nu7 - 10),
-                walletTip = nu7 - 500,
-                branchIdForHeight = mainnetBranches
-            )
-        )
+        assertNull(mainnetRefusal(tx, height(nu7 - 10), walletTip = nu7 - 500))
     }
 
     @Test
     fun submits_a_testnet_nu8_transaction_past_the_nu8_activation() {
         val tip = TESTNET_NU8_HEIGHT + 494
         val tx = rawTx(ConsensusBranchId.NU8.id, tip + 40)
-        assertNull(
-            submissionRefusal(
-                tx,
-                txId,
-                ZcashNetwork.Testnet,
-                height(tip),
-                branchIdForHeight = consensusBranchIdTable(ZcashNetwork.Testnet)
-            )
-        )
+        assertNull(submissionRefusal(tx, txId, height(tip), branchIdForHeight = testnetBranches))
     }
 
     @Test
     fun refuses_a_testnet_nu7_transaction_past_the_nu8_activation() {
         val tip = TESTNET_NU8_HEIGHT + 494
         val tx = rawTx(ConsensusBranchId.NU7.id, tip + 40)
-        val refusal =
-            submissionRefusal(
-                tx,
-                txId,
-                ZcashNetwork.Testnet,
-                height(tip),
-                branchIdForHeight = consensusBranchIdTable(ZcashNetwork.Testnet)
-            )
+        val refusal = submissionRefusal(tx, txId, height(tip), branchIdForHeight = testnetBranches)
         assertNotNull(refusal)
         assertEquals(SUBMIT_REFUSED_WRONG_BRANCH, refusal.code)
     }

@@ -75,7 +75,7 @@ class OrchardMigrationSdkImplTest {
         /** A chain tip past the testnet NU7 activation (4,465,026): the migration gate is open. */
         const val POST_NU7_TIP = 4_500_000L
 
-        /** Past the testnet NU8 activation (4,726,000). */
+        /** Past the testnet NU8 activation ([TESTNET_NU8_HEIGHT]). */
         const val POST_NU8_TIP = 4_730_000L
 
         /** Well before the activation: scheduled migration is paused, the immediate lane is open. */
@@ -1398,9 +1398,9 @@ class OrchardMigrationSdkImplTest {
         runBlocking {
             val backend = FakeTypesafeMigrationBackend(nextStepResult = longArrayOf(3L, 4L))
             backend.upgradeVerdictResult = 1
-            backend.upgradeVerdictActivation = 4_726_000L
+            backend.upgradeVerdictActivation = TESTNET_NU8_HEIGHT
             assertEquals(
-                MigrationAdvanceStep.InterruptedByNetworkUpgrade(4_726_000L),
+                MigrationAdvanceStep.InterruptedByNetworkUpgrade(TESTNET_NU8_HEIGHT),
                 gatedSdk(POST_NU8_TIP, backend).nextStep()?.step
             )
         }
@@ -1803,7 +1803,7 @@ class OrchardMigrationSdkImplTest {
         }
 
         var upgradeVerdictResult = 0
-        var upgradeVerdictActivation = 4_465_026L
+        var upgradeVerdictActivation = TESTNET_NU7_HEIGHT
         var upgradeVerdictCallCount = 0
 
         override suspend fun migrationUpgradeVerdict(

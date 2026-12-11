@@ -983,7 +983,7 @@ internal class OrchardMigrationSdkImpl(
             return BroadcastPreparation.Settled(TransferAttemptOutcome.NothingDue)
         }
         val nextHeight = BlockHeight.new(walletTip + 1)
-        val refusal = checkSubmittable(rawTx, network, nextHeight, branchIdForHeight)
+        val refusal = checkSubmittable(rawTx, nextHeight, branchIdForHeight)
         if (refusal != null) {
             Twig.warn {
                 "MIGRATION_DIAG OrchardMigrationSdk: transfer ${prepared.id} cannot be mined at $nextHeight " +
@@ -1222,7 +1222,7 @@ internal class OrchardMigrationSdkImpl(
             when (verdict.getOrNull(0)?.toInt()) {
                 VERDICT_INTERRUPTED -> {
                     MigrationAdvanceStep.InterruptedByNetworkUpgrade(
-                        verdict.getOrNull(1)?.takeIf { it >= nu7 } ?: nu7
+                        (verdict.getOrNull(1) ?: 0L).coerceAtLeast(nu7)
                     )
                 }
 

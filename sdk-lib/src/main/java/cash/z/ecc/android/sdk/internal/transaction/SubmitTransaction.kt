@@ -48,7 +48,10 @@ internal suspend fun CombinedWalletClient.submitTransaction(
                 serviceMode = sdkFlags ifTor ServiceMode.Group("submit-${txId.byteArray.toHexReversed()}")
             )
         }
-    val refusal = submissionRefusal(rawTransaction, txId, network, serverHeight, walletTip())
+    val refusal =
+        submissionRefusal(rawTransaction, txId, serverHeight, walletTip()) {
+            consensusBranchIdForHeight(network, it)
+        }
     return when {
         refusal == null -> {
             submitUnchecked(rawTransaction, txId, sdkFlags)
@@ -78,19 +81,17 @@ internal suspend fun CombinedWalletClient.submitTransaction(
  * the wallet cannot make an old-branch transaction look valid. The consensus branch of that height comes
  * from [branchIdForHeight].
  */
-@Suppress("LongParameterList")
 internal fun submissionRefusal(
     rawTransaction: FirstClassByteArray,
     txId: FirstClassByteArray,
-    network: ZcashNetwork,
     serverHeight: Response<BlockHeightUnsafe>,
     walletTip: Long? = null,
-    branchIdForHeight: (BlockHeight) -> Long? = { consensusBranchIdForHeight(network, it) },
+    branchIdForHeight: (BlockHeight) -> Long?,
 ): TransactionSubmitResult.Failure? =
     when (serverHeight) {
         is Response.Success -> {
             val next = BlockHeight.new(maxOf(serverHeight.result.value, walletTip ?: 0L) + 1)
-            when (checkSubmittable(rawTransaction.byteArray, network, next, branchIdForHeight)) {
+            when (checkSubmittable(rawTransaction.byteArray, next, branchIdForHeight)) {
                 SubmissionRefusal.WRONG_BRANCH -> {
                     refused(txId, SUBMIT_REFUSED_WRONG_BRANCH, "Built for another consensus branch than block $next")
                 }

@@ -56,13 +56,12 @@ internal enum class SubmissionRefusal {
  */
 internal fun checkSubmittable(
     rawTx: ByteArray,
-    network: ZcashNetwork,
     nextHeight: BlockHeight,
-    branchIdForHeight: (BlockHeight) -> Long? = { consensusBranchIdForHeight(network, it) },
+    branchIdForHeight: (BlockHeight) -> Long?,
 ): SubmissionRefusal? {
     val expiryHeight = rawTransactionExpiryHeight(rawTx)
     return when {
-        isBuiltForOtherConsensusEra(rawTx, network, nextHeight, branchIdForHeight) -> {
+        isBuiltForOtherConsensusEra(rawTx, nextHeight, branchIdForHeight) -> {
             SubmissionRefusal.WRONG_BRANCH
         }
 

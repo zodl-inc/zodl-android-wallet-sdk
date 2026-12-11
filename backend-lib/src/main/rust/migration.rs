@@ -3179,6 +3179,13 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_
     unwrap_exc_or(&mut env, res, ptr::null_mut())
 }
 
+/// A new Java `long[]` holding `values`, as the raw handle a JNI export returns.
+fn long_array(env: &mut JNIEnv, values: &[i64]) -> anyhow::Result<jlongArray> {
+    let arr = env.new_long_array(values.len() as i32)?;
+    env.set_long_array_region(&arr, 0, values)?;
+    Ok(arr.into_raw())
+}
+
 /// Reads the two `blocks`-table samples the measured-block-rate estimator needs — the latest
 /// scanned block and the block `window_blocks` below it — via THIS crate's BUNDLED SQLite
 /// (rusqlite), returning `[latest_height, latest_time, older_height, older_time]` (all epoch
@@ -3249,9 +3256,7 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_
                 }
             }
         };
-        let arr = env.new_long_array(out.len() as i32)?;
-        env.set_long_array_region(&arr, 0, &out)?;
-        Ok(arr.into_raw())
+        long_array(env, &out)
     });
     unwrap_exc_or(&mut env, res, std::ptr::null_mut())
 }
@@ -3387,9 +3392,7 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_
             .map_err(|e| anyhow!("migration-summary mmap disable: {}", e))?;
 
         let out = migration_summary(&conn);
-        let arr = env.new_long_array(out.len() as i32)?;
-        env.set_long_array_region(&arr, 0, &out)?;
-        Ok(arr.into_raw())
+        long_array(env, &out)
     });
     unwrap_exc_or(&mut env, res, std::ptr::null_mut())
 }
@@ -3757,9 +3760,7 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_
             }
         };
         let out = [i64::from(verdict.code()), verdict.activation_height()];
-        let arr = env.new_long_array(out.len() as i32)?;
-        env.set_long_array_region(&arr, 0, &out)?;
-        Ok(arr.into_raw())
+        long_array(env, &out)
     });
     unwrap_exc_or(&mut env, res, std::ptr::null_mut())
 }
@@ -5654,10 +5655,7 @@ mod next_due_transfer_tests {
         MigrationTransaction::from_parts(
             MigrationTransferId::new(id),
             MigrationTxKind::Transfer { crossing: 0 },
-            Some(zcash_pool_migration::engine::BuiltTransaction::from_parts(
-                vec![0u8; 32],
-                zcash_protocol::TxId::from_bytes([id as u8; 32]),
-            )), // dummy pczt
+            dummy_built(zcash_protocol::TxId::from_bytes([id as u8; 32])),
             vec![], // no deps
             BlockHeight::from_u32(scheduled),
             BlockHeight::from_u32(expiry),
@@ -5681,10 +5679,7 @@ mod next_due_transfer_tests {
         MigrationTransaction::from_parts(
             MigrationTransferId::new(id),
             MigrationTxKind::Preparation { layer: 0, index: 0 },
-            Some(zcash_pool_migration::engine::BuiltTransaction::from_parts(
-                vec![0u8; 32],
-                zcash_protocol::TxId::from_bytes([id as u8; 32]),
-            )), // dummy pczt
+            dummy_built(zcash_protocol::TxId::from_bytes([id as u8; 32])),
             vec![], // no deps
             BlockHeight::from_u32(scheduled),
             BlockHeight::from_u32(expiry),
@@ -5787,10 +5782,7 @@ mod next_due_transfer_tests {
         let signed_tx = MigrationTransaction::from_parts(
             MigrationTransferId::new(1),
             MigrationTxKind::Transfer { crossing: 0 },
-            Some(zcash_pool_migration::engine::BuiltTransaction::from_parts(
-                vec![0u8; 32],
-                zcash_protocol::TxId::from_bytes([1u8; 32]),
-            )), // dummy pczt
+            dummy_built(zcash_protocol::TxId::from_bytes([1u8; 32])),
             vec![], // no deps
             BlockHeight::from_u32(scheduled),
             BlockHeight::from_u32(3000),
@@ -6128,10 +6120,7 @@ mod next_due_transfer_delegation_tests {
         MigrationTransaction::from_parts(
             MigrationTransferId::new(id),
             MigrationTxKind::Transfer { crossing: 0 },
-            Some(zcash_pool_migration::engine::BuiltTransaction::from_parts(
-                vec![0u8; 32],
-                zcash_protocol::TxId::from_bytes([id as u8; 32]),
-            )), // dummy pczt
+            dummy_built(zcash_protocol::TxId::from_bytes([id as u8; 32])),
             vec![], // no deps
             BlockHeight::from_u32(scheduled),
             BlockHeight::from_u32(expiry),
@@ -6475,10 +6464,7 @@ mod record_transfer_result_tests {
         MigrationTransaction::from_parts(
             MigrationTransferId::new(id),
             MigrationTxKind::Transfer { crossing: 0 },
-            Some(zcash_pool_migration::engine::BuiltTransaction::from_parts(
-                vec![0u8; 32],
-                zcash_protocol::TxId::from_bytes([id as u8; 32]),
-            )),
+            dummy_built(zcash_protocol::TxId::from_bytes([id as u8; 32])),
             vec![],
             BlockHeight::from_u32(scheduled),
             BlockHeight::from_u32(expiry),
@@ -7066,10 +7052,7 @@ mod late_dependency_anchor_tests {
         MigrationTransaction::from_parts(
             MigrationTransferId::new(id),
             MigrationTxKind::Preparation { layer: 0, index: 0 },
-            Some(zcash_pool_migration::engine::BuiltTransaction::from_parts(
-                vec![0u8; 32],
-                zcash_protocol::TxId::from_bytes([id as u8; 32]),
-            )),
+            dummy_built(zcash_protocol::TxId::from_bytes([id as u8; 32])),
             vec![],
             BlockHeight::from_u32(ANCHOR - 100),
             BlockHeight::from_u32(0), // never expires
@@ -7094,10 +7077,7 @@ mod late_dependency_anchor_tests {
         MigrationTransaction::from_parts(
             MigrationTransferId::new(id),
             MigrationTxKind::Transfer { crossing: 0 },
-            Some(zcash_pool_migration::engine::BuiltTransaction::from_parts(
-                vec![0u8; 32],
-                zcash_protocol::TxId::from_bytes([id as u8; 32]),
-            )),
+            dummy_built(zcash_protocol::TxId::from_bytes([id as u8; 32])),
             depends_on
                 .into_iter()
                 .map(MigrationTransferId::new)
@@ -7450,6 +7430,18 @@ mod reanchor_healing_tests {
 /// Modelled on `zcash_pool_migration::satisfiability::advance_tests::TestStore`'s default arm (a
 /// private, in-crate-only fixture there), minus the configurable answer table this file's tests
 /// don't need.
+/// A built transaction for test fixtures: placeholder PCZT bytes under `txid`, never proved,
+/// broadcast or read as PCZT bytes.
+#[cfg(test)]
+fn dummy_built(
+    txid: zcash_protocol::TxId,
+) -> Option<zcash_pool_migration::engine::BuiltTransaction> {
+    Some(zcash_pool_migration::engine::BuiltTransaction::from_parts(
+        vec![0u8; 32],
+        txid,
+    ))
+}
+
 #[cfg(test)]
 #[derive(Default)]
 struct NoOpPoolMigrationStore;
@@ -7545,7 +7537,7 @@ mod state_machine_trace_tests {
     };
     use zcash_protocol::consensus::BlockHeight;
 
-    use super::NoOpPoolMigrationStore;
+    use super::{NoOpPoolMigrationStore, dummy_built};
 
     const EXPIRY: u32 = 4_285_440;
     const BUCKET: u32 = 12;
@@ -7656,10 +7648,7 @@ mod state_machine_trace_tests {
                     MigrationTransaction::from_parts(
                         MigrationTransferId::new(s.id),
                         s.kind,
-                        Some(zcash_pool_migration::engine::BuiltTransaction::from_parts(
-                            vec![0u8; 32],
-                            zcash_protocol::TxId::from_bytes([s.id as u8; 32]),
-                        )),
+                        dummy_built(zcash_protocol::TxId::from_bytes([s.id as u8; 32])),
                         s.deps
                             .iter()
                             .map(|d| MigrationTransferId::new(*d))
@@ -8189,10 +8178,7 @@ mod state_machine_trace_tests {
         let unsatisfiable_transfer = MigrationTransaction::from_parts(
             MigrationTransferId::new(0),
             MigrationTxKind::Transfer { crossing: 0 },
-            Some(zcash_pool_migration::engine::BuiltTransaction::from_parts(
-                vec![0u8; 32],
-                zcash_protocol::TxId::from_bytes([9; 32]),
-            )),
+            dummy_built(zcash_protocol::TxId::from_bytes([9; 32])),
             vec![], // depends_on
             BlockHeight::from_u32(1_000),
             BlockHeight::from_u32(EXPIRY),
@@ -8698,10 +8684,7 @@ mod wallet_rewind_tests {
         let tx = MigrationTransaction::from_parts(
             MigrationTransferId::new(1),
             MigrationTxKind::Transfer { crossing: 0 },
-            Some(zcash_pool_migration::engine::BuiltTransaction::from_parts(
-                vec![0u8; 32],
-                txid,
-            )), // dummy pczt — never proved/broadcast/read as PCZT bytes here
+            dummy_built(txid),
             vec![], // no dependencies
             mined_height,
             mined_height + 100,
@@ -8931,10 +8914,7 @@ mod preparation_anchor_deferral_tests {
         MigrationTransaction::from_parts(
             MigrationTransferId::new(0),
             MigrationTxKind::Preparation { layer: 0, index: 0 },
-            Some(zcash_pool_migration::engine::BuiltTransaction::from_parts(
-                vec![0u8; 32],
-                zcash_protocol::TxId::from_bytes([0; 32]),
-            )),
+            dummy_built(zcash_protocol::TxId::from_bytes([0; 32])),
             vec![],
             BlockHeight::from_u32(BIRTHDAY + 40),
             BlockHeight::from_u32(BIRTHDAY + 80),

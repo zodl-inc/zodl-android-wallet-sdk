@@ -60,7 +60,7 @@ class MigrationUpgradeGateTest {
     @Test
     fun accepts_the_next_heights_branch_unexpired() {
         val tx = rawTx(ConsensusBranchId.NU6_3.id, expiry = nu7 + 100)
-        assertNull(checkSubmittable(tx, ZcashNetwork.Mainnet, BlockHeight.new(nu7 - 2), mainnetBranches))
+        assertNull(checkSubmittable(tx, BlockHeight.new(nu7 - 2), mainnetBranches))
     }
 
     @Test
@@ -69,7 +69,6 @@ class MigrationUpgradeGateTest {
             SubmissionRefusal.WRONG_BRANCH,
             checkSubmittable(
                 rawTx(ConsensusBranchId.NU6_3.id, nu7 + 100),
-                ZcashNetwork.Mainnet,
                 BlockHeight.new(nu7),
                 mainnetBranches
             )
@@ -78,7 +77,6 @@ class MigrationUpgradeGateTest {
             SubmissionRefusal.WRONG_BRANCH,
             checkSubmittable(
                 rawTx(ConsensusBranchId.NU7.id, nu7 + 100),
-                ZcashNetwork.Mainnet,
                 BlockHeight.new(nu7 - 1),
                 mainnetBranches
             )
@@ -91,7 +89,6 @@ class MigrationUpgradeGateTest {
         assertNull(
             checkSubmittable(
                 rawTx(ConsensusBranchId.NU8.id, next.value + 40),
-                ZcashNetwork.Testnet,
                 next,
                 testnetBranches
             )
@@ -100,7 +97,6 @@ class MigrationUpgradeGateTest {
             SubmissionRefusal.WRONG_BRANCH,
             checkSubmittable(
                 rawTx(ConsensusBranchId.NU7.id, next.value + 40),
-                ZcashNetwork.Testnet,
                 next,
                 testnetBranches
             )
@@ -112,7 +108,7 @@ class MigrationUpgradeGateTest {
         val next = BlockHeight.new(nu7 - 100)
 
         fun check(expiry: Long) =
-            checkSubmittable(rawTx(ConsensusBranchId.NU6_3.id, expiry), ZcashNetwork.Mainnet, next, mainnetBranches)
+            checkSubmittable(rawTx(ConsensusBranchId.NU6_3.id, expiry), next, mainnetBranches)
         assertEquals(SubmissionRefusal.EXPIRED, check(next.value - 1))
         assertNull(check(next.value))
         assertNull(check(0L))
