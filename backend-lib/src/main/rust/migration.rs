@@ -1402,8 +1402,9 @@ fn try_prove(
         MigrationTxKind::Preparation { .. } => match natural_anchor_height(wallet)? {
             Some(anchor) => Some(anchor),
             None => {
-                tracing::debug!(
-                    "MIGRATION_DIAG try_prove: {:?} not yet provable (the wallet has no anchor yet)",
+                tracing::info!(
+                    "MIGRATION_DIAG try_prove: {:?} not yet provable (the wallet has no anchor yet; \
+                     its scan has not reached the anchor depth below the chain tip)",
                     id
                 );
                 return Ok(false);
@@ -1529,6 +1530,16 @@ fn finalize_note_split(
     )
     .map_err(|e| anyhow!("Error finalizing note split: {}", e))?;
     if !proved {
+        // A preparation defers when the wallet has no anchor at all; that is a sync condition, not
+        // a property of the funding note, so it gets its own message.
+        if matches!(kind, MigrationTxKind::Preparation { .. })
+            && natural_anchor_height(wallet)?.is_none()
+        {
+            return Err(anyhow!(
+                "Note-split transaction is not yet finalizable — the wallet has no anchor height \
+                 yet; it must finish syncing before the note split can be proved"
+            ));
+        }
         return Err(anyhow!(
             "Note-split transaction is not yet finalizable — its funding note isn't witnessable yet"
         ));
@@ -8946,6 +8957,40 @@ mod preparation_anchor_deferral_tests {
         assert!(
             matches!(state.transactions()[0].state(), MigrationTxState::Signed),
             "the preparation must stay Signed for a later sweep"
+        );
+    }
+
+    #[test]
+    fn finalizing_a_note_split_without_an_anchor_blames_sync_not_the_note() {
+        let (_file, mut wallet, mut store_conn, account, _usk) = wallet_without_anchor();
+        let mut state = super::next_due_transfer_tests::make_state(
+            MigrationStatus::InProgress,
+            vec![signed_preparation()],
+        );
+
+        let err = finalize_note_split(
+            system_rng(),
+            &mut system_rng(),
+            &mut wallet,
+            account,
+            &mut store_conn,
+            &mut state,
+            MigrationTransferId::new(0),
+        )
+        .expect_err("a note split without an anchor cannot be finalized");
+
+        let message = err.to_string();
+        assert!(
+            message.contains("the wallet has no anchor height yet"),
+            "the error must name the missing anchor: {message}"
+        );
+        assert!(
+            !message.contains("funding note isn't witnessable"),
+            "the error must not blame the funding note: {message}"
+        );
+        assert!(
+            matches!(state.transactions()[0].state(), MigrationTxState::Signed),
+            "the note split must stay Signed"
         );
     }
 }

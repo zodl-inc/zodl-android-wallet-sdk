@@ -46,6 +46,9 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Syncing rewinds and rescans on every scan continuity failure upstream reports, now including a block whose hash
   differs from the one the wallet recorded and a batch that conflicts with the wallet's note commitment tree. The
   Rust layer marks these failures with a `SCAN_CONTINUITY:` prefix; the older message texts are still recognised.
+- A scan continuity failure that persists after 10 consecutive rewinds (the last reaching the 100-block maximum
+  reorg depth) is no longer rewound again: sync naps between further attempts and fails with
+  `FailedSynchronizationException` after 5 of them, instead of rewinding in a loop forever.
 - Upstream resolves an anchor only once every block up to the confirmation depth is scanned. The total transparent
   balance and shielding no longer need one: the balance reads at the block after the chain tip, and shielding with
   nothing to shield returns no proposal instead of failing. Proving a migration preparation transaction while the
