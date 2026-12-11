@@ -428,18 +428,14 @@ class CompactBlockProcessor internal constructor(
                             "Failed while processing blocks at height: ${result.failedAtHeight} with continuity " +
                                 "error: ${result.error}"
                         }
-                        if (shouldRewindOnContinuityError(consecutiveChainErrors.get())) {
-                            handleChainError(result.failedAtHeight)
-                        } else {
-                            Twig.error {
+                        if (shouldNapBeforeContinuityRewind(consecutiveChainErrors.get())) {
+                            takeANap(
                                 "Continuity error at height ${result.failedAtHeight} persists after " +
-                                    "$MAX_CONTINUITY_ERROR_REWINDS rewinds; retrying without a rewind"
-                            }
-                            val failed = checkErrorAndFail(result.failedAtHeight, result.error)
-                            if (!failed) {
-                                takeANap("", true)
-                            }
+                                    "$MAX_IMMEDIATE_CONTINUITY_REWINDS immediate rewinds.",
+                                true
+                            )
                         }
+                        handleChainError(result.failedAtHeight)
                     }
 
                     is BlockProcessingResult.SyncFailure -> {
@@ -1258,20 +1254,22 @@ class CompactBlockProcessor internal constructor(
         internal const val REWIND_DISTANCE = 10
 
         /**
-         * The number of consecutive scan continuity errors that are answered by a rewind, with no nap, before the
-         * next synchronization attempt. Each rewind goes [REWIND_DISTANCE] blocks deeper, so the last of them reaches
-         * [MAX_REORG_SIZE] blocks below the failed height, the deepest any reorg can go. A further rewind would only
-         * repeat that one, so an error that persists past it is not a reorg: from then on it takes the bounded
-         * [checkErrorAndFail] path, which naps between attempts and fails the synchronization after [RETRIES] of them.
+         * The number of consecutive scan continuity errors that are answered by a rewind with no nap before the next
+         * synchronization attempt. Each rewind goes [REWIND_DISTANCE] blocks deeper, so the last of them reaches
+         * [MAX_REORG_SIZE] blocks below the failed height, the deepest any reorg can go. An error that persists past
+         * it is not a reorg but most likely bad data from the server, so from then on every rewind is preceded by a
+         * short nap ([POLL_INTERVAL_SHORT], the interval the processor already uses to retry after a
+         * synchronization error) instead of looping without a pause. Continuity errors never fail the
+         * synchronization: it keeps retrying until the server serves consistent data again.
          */
-        internal const val MAX_CONTINUITY_ERROR_REWINDS = MAX_REORG_SIZE / REWIND_DISTANCE
+        internal const val MAX_IMMEDIATE_CONTINUITY_REWINDS = MAX_REORG_SIZE / REWIND_DISTANCE
 
         /**
-         * Whether a scan continuity error is answered by a rewind, given the number of consecutive continuity errors
-         * already answered that way. See [MAX_CONTINUITY_ERROR_REWINDS].
+         * Whether the rewind answering a scan continuity error is preceded by a nap, given the number of consecutive
+         * continuity errors already answered by a rewind. See [MAX_IMMEDIATE_CONTINUITY_REWINDS].
          */
-        internal fun shouldRewindOnContinuityError(consecutiveContinuityRewinds: Int): Boolean =
-            consecutiveContinuityRewinds < MAX_CONTINUITY_ERROR_REWINDS
+        internal fun shouldNapBeforeContinuityRewind(consecutiveContinuityRewinds: Int): Boolean =
+            consecutiveContinuityRewinds >= MAX_IMMEDIATE_CONTINUITY_REWINDS
 
         /**
          * Timeout in milliseconds for restarting the currently running block synchronization.

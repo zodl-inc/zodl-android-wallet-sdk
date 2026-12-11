@@ -69,23 +69,27 @@ class CompactBlockProcessorTest {
     }
 
     @Test
-    fun continuity_errors_rewind_until_the_rewind_reaches_the_maximum_reorg_depth() {
+    fun continuity_errors_rewind_immediately_until_the_rewind_reaches_the_maximum_reorg_depth() {
         assertEquals(
             CompactBlockProcessor.MAX_REORG_SIZE,
-            CompactBlockProcessor.REWIND_DISTANCE * CompactBlockProcessor.MAX_CONTINUITY_ERROR_REWINDS
+            CompactBlockProcessor.REWIND_DISTANCE * CompactBlockProcessor.MAX_IMMEDIATE_CONTINUITY_REWINDS
         )
-        repeat(CompactBlockProcessor.MAX_CONTINUITY_ERROR_REWINDS) { rewindsSoFar ->
-            assertTrue(CompactBlockProcessor.shouldRewindOnContinuityError(rewindsSoFar))
+        repeat(CompactBlockProcessor.MAX_IMMEDIATE_CONTINUITY_REWINDS) { rewindsSoFar ->
+            assertFalse(CompactBlockProcessor.shouldNapBeforeContinuityRewind(rewindsSoFar))
         }
     }
 
     @Test
-    fun continuity_errors_past_the_maximum_reorg_depth_take_the_bounded_failure_path() {
-        assertFalse(
-            CompactBlockProcessor.shouldRewindOnContinuityError(CompactBlockProcessor.MAX_CONTINUITY_ERROR_REWINDS)
+    fun continuity_errors_past_the_maximum_reorg_depth_nap_before_each_rewind() {
+        assertTrue(
+            CompactBlockProcessor.shouldNapBeforeContinuityRewind(
+                CompactBlockProcessor.MAX_IMMEDIATE_CONTINUITY_REWINDS
+            )
         )
-        assertFalse(
-            CompactBlockProcessor.shouldRewindOnContinuityError(CompactBlockProcessor.MAX_CONTINUITY_ERROR_REWINDS + 1)
+        assertTrue(
+            CompactBlockProcessor.shouldNapBeforeContinuityRewind(
+                CompactBlockProcessor.MAX_IMMEDIATE_CONTINUITY_REWINDS + 1
+            )
         )
     }
 

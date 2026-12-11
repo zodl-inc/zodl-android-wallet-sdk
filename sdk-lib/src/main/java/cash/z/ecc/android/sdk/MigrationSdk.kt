@@ -430,10 +430,16 @@ class MigrationWalletTipUnavailableException :
  * A previewed migration plan could not be committed because it is stale: it no longer matches the wallet's notes,
  * the fee in effect at the commit height (as across the ZIP 2009 fee reduction), or the build height. Nothing was
  * built, signed or stored. Propose the migration again and confirm the new plan with the user.
+ *
+ * The message carries the native failure text after a fixed lead-in, so it still contains `StalePlan` for callers
+ * that recognise a stale plan by matching on the message.
  */
 class MigrationPlanStaleException(
     cause: Throwable? = null
-) : IllegalStateException("The migration plan is stale; propose the migration again", cause)
+) : IllegalStateException(
+        "The migration plan is stale; propose the migration again: ${cause?.message ?: "StalePlan"}",
+        cause
+    )
 
 /** The kind of step [MigrationPeek] predicts — [MigrationAdvanceStep]'s variants without a transaction id. */
 enum class MigrationStepKind {

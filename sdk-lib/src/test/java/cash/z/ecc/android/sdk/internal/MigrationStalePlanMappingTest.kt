@@ -6,10 +6,12 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertSame
+import kotlin.test.assertTrue
 
 /**
  * Pins the mapping of the native stale-plan failure of a migration commit onto the public
- * [MigrationPlanStaleException], and that every other failure passes through unchanged.
+ * [MigrationPlanStaleException], that its message still names `StalePlan` for callers matching on it, and that every
+ * other failure passes through unchanged.
  */
 class MigrationStalePlanMappingTest {
     @Test
@@ -22,6 +24,7 @@ class MigrationStalePlanMappingTest {
             }
 
         assertSame(native, thrown.cause)
+        assertTrue(thrown.message.orEmpty().contains("StalePlan"))
     }
 
     @Test
