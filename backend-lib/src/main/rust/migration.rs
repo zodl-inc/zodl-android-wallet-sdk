@@ -3903,6 +3903,31 @@ fn account_zip32_derivation(
     ))
 }
 
+/// The external-signer `sign` strategy for `commit_or_reuse`, shared by every
+/// `createUnsigned*PcztNative` entry point: builds the cached plan's transactions unsigned and
+/// returns each as its id and PCZT bytes, for the caller to filter by kind and hand to Keystone.
+fn build_unsigned_preparation_parts<R: CryptoRng>(
+    network: &Network,
+    target: BlockHeight,
+    backend: &mut Backend<Wallet>,
+    migration_plan: &MigrationPlan,
+    rng: &mut R,
+) -> anyhow::Result<MigrationCommitOutcome> {
+    let (state, unsigned) = engine::build_preparation_unsigned(
+        network,
+        target,
+        backend,
+        migration_plan,
+        rng,
+        ReplanThreshold::DEFAULT,
+    )
+    .map_err(|e| commit_error("Error building unsigned migration PCZTs", e))?;
+    Ok((
+        state,
+        unsigned.into_iter().map(|tx| tx.into_parts()).collect(),
+    ))
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_createUnsignedNoteSplitPcztNative<
     'local,
@@ -3928,21 +3953,7 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_
                 target,
             },
             decode_plan_handle(proposal_handle)?,
-            |network, target, backend, migration_plan, rng| {
-                let (state, unsigned) = engine::build_preparation_unsigned(
-                    network,
-                    target,
-                    backend,
-                    migration_plan,
-                    rng,
-                    ReplanThreshold::DEFAULT,
-                )
-                .map_err(|e| commit_error("Error building unsigned migration PCZTs", e))?;
-                Ok((
-                    state,
-                    unsigned.into_iter().map(|tx| tx.into_parts()).collect(),
-                ))
-            },
+            build_unsigned_preparation_parts,
         )
         .inspect_err(|e| throw_if_plan_stale(env, e))?;
         let split_id = state
@@ -4067,21 +4078,7 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_
                 target,
             },
             decode_plan_handle(proposal_handle)?,
-            |network, target, backend, migration_plan, rng| {
-                let (state, unsigned) = engine::build_preparation_unsigned(
-                    network,
-                    target,
-                    backend,
-                    migration_plan,
-                    rng,
-                    ReplanThreshold::DEFAULT,
-                )
-                .map_err(|e| commit_error("Error building unsigned migration PCZTs", e))?;
-                Ok((
-                    state,
-                    unsigned.into_iter().map(|tx| tx.into_parts()).collect(),
-                ))
-            },
+            build_unsigned_preparation_parts,
         )
         .inspect_err(|e| throw_if_plan_stale(env, e))?;
         let transfer_ids: std::collections::HashSet<MigrationTransferId> = state
@@ -4163,21 +4160,7 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_
                 target,
             },
             decode_plan_handle(proposal_handle)?,
-            |network, target, backend, migration_plan, rng| {
-                let (state, unsigned) = engine::build_preparation_unsigned(
-                    network,
-                    target,
-                    backend,
-                    migration_plan,
-                    rng,
-                    ReplanThreshold::DEFAULT,
-                )
-                .map_err(|e| commit_error("Error building unsigned migration PCZTs", e))?;
-                Ok((
-                    state,
-                    unsigned.into_iter().map(|tx| tx.into_parts()).collect(),
-                ))
-            },
+            build_unsigned_preparation_parts,
         )
         .inspect_err(|e| throw_if_plan_stale(env, e))?;
         let prep_kinds: std::collections::HashMap<MigrationTransferId, (usize, usize)> = state

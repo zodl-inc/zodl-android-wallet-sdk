@@ -67,6 +67,17 @@ internal const val TREE_SIZE_MISMATCH =
 internal const val SCAN_CONTINUITY_PREFIX = "SCAN_CONTINUITY:"
 
 /**
+ * The continuity failure texts matched when a message lacks [SCAN_CONTINUITY_PREFIX], lowercased once for the
+ * case-insensitive comparison in [isScanContinuityError].
+ */
+private val SCAN_CONTINUITY_ERROR_MESSAGES =
+    listOf(
+        PREV_HASH_MISMATCH,
+        BLOCK_HEIGHT_DISCONTINUITY,
+        TREE_SIZE_MISMATCH
+    ).map { it.lowercase() }
+
+/**
  * Check whether this error is the result of a failed continuity while scanning new blocks in the Rust layer.
  *
  * The Rust layer marks every continuity failure with [SCAN_CONTINUITY_PREFIX]. The older message texts are still
@@ -76,14 +87,10 @@ internal const val SCAN_CONTINUITY_PREFIX = "SCAN_CONTINUITY:"
  */
 internal fun Throwable.isScanContinuityError(): Boolean {
     val message = message ?: return false
-    val errorMessages =
-        listOf(
-            PREV_HASH_MISMATCH,
-            BLOCK_HEIGHT_DISCONTINUITY,
-            TREE_SIZE_MISMATCH
-        )
     return message.startsWith(SCAN_CONTINUITY_PREFIX) ||
-        errorMessages.any { message.lowercase().contains(it.lowercase()) }
+        message.lowercase().let { lowercaseMessage ->
+            SCAN_CONTINUITY_ERROR_MESSAGES.any { lowercaseMessage.contains(it) }
+        }
 }
 
 // Note: Do NOT change these texts as they match the ones the proposal machinery of

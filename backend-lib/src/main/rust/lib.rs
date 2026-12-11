@@ -2424,27 +2424,14 @@ mod scan_blocks_error_tests {
             ),
         );
         assert!(!wallet.to_string().starts_with(SCAN_CONTINUITY_PREFIX));
-        let source = scan_blocks_error(
-            100,
-            ChainError::<String, String>::BlockSource("missing block".to_string()),
-        );
-        assert!(!source.to_string().starts_with(SCAN_CONTINUITY_PREFIX));
     }
 
     /// A failure that is not a continuity failure keeps exactly the text it always had.
     #[test]
     fn a_non_continuity_failure_keeps_its_text() {
-        let source = scan_blocks_error(
-            7,
-            ChainError::<String, String>::BlockSource("missing block".to_string()),
-        );
-        assert_eq!(
-            source.to_string(),
-            format!(
-                "Rust error while scanning blocks (limit 7): {}",
-                ChainError::<String, String>::BlockSource("missing block".to_string())
-            )
-        );
+        let source = ChainError::<String, String>::BlockSource("missing block".to_string());
+        let expected = format!("Rust error while scanning blocks (limit 7): {source}");
+        assert_eq!(scan_blocks_error(7, source).to_string(), expected);
     }
 }
 
@@ -6339,13 +6326,9 @@ mod tests {
     /// scan trails the tip. Returns the wallet, its account and its chain tip.
     fn wallet_without_anchor() -> (ProposalTestWallet, AccountUuid, BlockHeight) {
         let mut st = send_max::tests::unscanned_wallet(TestBuilder::<(), ()>::DEFAULT_NETWORK);
-        let account = st.test_account().expect("the test account").id();
-        let tip = st
-            .test_account()
-            .expect("the test account")
-            .birthday()
-            .height()
-            + BLOCKS_ABOVE_BIRTHDAY;
+        let test_account = st.test_account().expect("the test account");
+        let account = test_account.id();
+        let tip = test_account.birthday().height() + BLOCKS_ABOVE_BIRTHDAY;
         st.wallet_mut()
             .update_chain_tip(tip)
             .expect("the chain tip updates");
