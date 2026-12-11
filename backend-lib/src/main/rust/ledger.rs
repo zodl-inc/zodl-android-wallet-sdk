@@ -29,7 +29,7 @@ use std::ptr;
 
 use jni::{
     JNIEnv,
-    objects::{JByteArray, JClass, JObject, JString, JValue},
+    objects::{JByteArray, JClass, JObject, JObjectArray, JString, JValue},
     sys::{JNI_FALSE, JNI_TRUE, jboolean, jbyteArray, jint, jlong, jobject, jobjectArray, jstring},
 };
 use pczt_ledger::{
@@ -58,9 +58,12 @@ mod tests;
 
 use error::{LedgerError, unwrap_or};
 use handles::Registry;
-use session::{PreparedSession, SessionRequest};
+use session::{PreparedSession, SessionRequest, SiblingAccount};
 
 const JNI_APP_VERSION: &str = "cash/z/ecc/android/sdk/internal/model/ledger/JniLedgerAppVersion";
+/// `JniLedgerAppVersion(major: Int, minor: Int, patch: Int, supportsPczt: Boolean,
+/// supportsAccountExtension: Boolean, supportsUserAddressExtension: Boolean)`.
+const JNI_APP_VERSION_CTOR: &str = "(IIIZZZ)V";
 const JNI_UFVK_STEP: &str = "cash/z/ecc/android/sdk/internal/model/ledger/JniLedgerUfvkStep";
 const JNI_SIGN_STEP: &str = "cash/z/ecc/android/sdk/internal/model/ledger/JniLedgerSignStep";
 const JNI_POLICY: &str = "cash/z/ecc/android/sdk/internal/model/ledger/JniLedgerPolicy";
@@ -173,7 +176,9 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_LedgerRustBackend_fir
     unwrap_or(&mut env, res, ptr::null_mut())
 }
 
-/// Parses a `GET_FIRMWARE_VERSION` reply into the app version and whether it signs PCZTs.
+/// Parses a `GET_FIRMWARE_VERSION` reply into the app version, whether it signs PCZTs, and which
+/// output extensions it reads: the destination-account extension (from v3.10.0) and the user
+/// address extension (from v3.11.0).
 #[unsafe(no_mangle)]
 pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_LedgerRustBackend_parseFirmwareVersionNative<
     'local,
@@ -189,12 +194,14 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_LedgerRustBackend_par
         Ok(env
             .new_object(
                 JNI_APP_VERSION,
-                "(IIIZ)V",
+                JNI_APP_VERSION_CTOR,
                 &[
                     JValue::Int(major.into()),
                     JValue::Int(minor.into()),
                     JValue::Int(patch.into()),
                     JValue::Bool(u8::from(caps.pczt())),
+                    JValue::Bool(u8::from(caps.account_extension())),
+                    JValue::Bool(u8::from(caps.user_address_extension())),
                 ],
             )?
             .into_raw())
@@ -641,9 +648,33 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_LedgerRustBackend_ble
 // Signing session
 //
 
+/// Reads a `JniLedgerSiblingAccount[]`: each element's `accountUuid` (`[B`) and
+/// `zip32AccountIndex` (`J`).
+fn sibling_accounts_from_java(
+    env: &mut JNIEnv,
+    siblings: &JObjectArray,
+) -> Result<Vec<SiblingAccount>, LedgerError> {
+    let count = env.get_array_length(siblings)?;
+    (0..count)
+        .map(|i| {
+            let sibling = env.get_object_array_element(siblings, i)?;
+            let account_uuid = JByteArray::from(env.get_field(&sibling, "accountUuid", "[B")?.l()?);
+            let account = crate::account_id_from_jni(env, account_uuid)
+                .map_err(|_| LedgerError::invalid_input("invalid sibling account UUID"))?;
+            let index = env.get_field(&sibling, "zip32AccountIndex", "J")?.j()?;
+            Ok(SiblingAccount {
+                account,
+                zip32_account: zip32_account(index)?,
+            })
+        })
+        .collect()
+}
+
 /// Builds a signing session for `pczt` (as `createPcztFromProposal` returned it) from the
 /// account's own keys, bound to the paired device, and validated against the app version the
-/// device's `GET_FIRMWARE_VERSION` reply names. Free the handle with `signSessionFree`.
+/// device's `GET_FIRMWARE_VERSION` reply names. `sibling_accounts` (a `JniLedgerSiblingAccount[]`)
+/// are the device's other accounts in the wallet, which an output may pay. Free the handle with
+/// `signSessionFree`.
 #[unsafe(no_mangle)]
 pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_LedgerRustBackend_signSessionNewNative<
     'local,
@@ -657,6 +688,7 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_LedgerRustBackend_sig
     device_identity: JString<'local>,
     zip32_account_index: jlong,
     firmware_version_reply: JByteArray<'local>,
+    sibling_accounts: JObjectArray<'local>,
 ) -> jlong {
     let res = catch_unwind(&mut env, |env| {
         let _span = tracing::info_span!("LedgerRustBackend.signSessionNew").entered();
@@ -670,6 +702,7 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_LedgerRustBackend_sig
         let device_identity = java_string_to_rust(env, &device_identity)
             .map_err(|_| LedgerError::internal("a string could not be read"))?;
         let firmware_version_reply = bytes_from_java(env, &firmware_version_reply)?;
+        let sibling_accounts = sibling_accounts_from_java(env, &sibling_accounts)?;
 
         let PreparedSession {
             session,
@@ -683,6 +716,7 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_LedgerRustBackend_sig
                 device_identity: &device_identity,
                 zip32_account: zip32_account(zip32_account_index)?,
                 firmware_version_reply: &firmware_version_reply,
+                other_accounts: &sibling_accounts,
             },
         )?;
         SIGN_SESSIONS.insert(SignSession {

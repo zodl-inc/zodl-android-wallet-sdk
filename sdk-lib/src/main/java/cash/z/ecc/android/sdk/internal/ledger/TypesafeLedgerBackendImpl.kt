@@ -4,10 +4,12 @@ import cash.z.ecc.android.sdk.exception.LedgerException
 import cash.z.ecc.android.sdk.internal.LedgerBackend
 import cash.z.ecc.android.sdk.internal.jni.LedgerRustBackend
 import cash.z.ecc.android.sdk.internal.model.ledger.JniLedgerException
+import cash.z.ecc.android.sdk.internal.model.ledger.JniLedgerSiblingAccount
 import cash.z.ecc.android.sdk.internal.model.ledger.JniLedgerSignStep
 import cash.z.ecc.android.sdk.internal.model.ledger.JniLedgerUfvkStep
 import cash.z.ecc.android.sdk.ledger.LedgerAppVersion
 import cash.z.ecc.android.sdk.ledger.LedgerDeviceIdentity
+import cash.z.ecc.android.sdk.ledger.LedgerSiblingAccount
 import cash.z.ecc.android.sdk.model.AccountUuid
 import cash.z.ecc.android.sdk.model.Pczt
 import cash.z.ecc.android.sdk.model.UnifiedFullViewingKey
@@ -51,7 +53,9 @@ internal class TypesafeLedgerBackendImpl(
                     major = it.major,
                     minor = it.minor,
                     patch = it.patch,
-                    supportsPczt = it.supportsPczt
+                    supportsPczt = it.supportsPczt,
+                    supportsAccountExtension = it.supportsAccountExtension,
+                    supportsUserAddressExtension = it.supportsUserAddressExtension
                 )
             }
         }
@@ -125,7 +129,8 @@ internal class TypesafeLedgerBackendImpl(
         pczt: Pczt,
         deviceIdentity: LedgerDeviceIdentity,
         zip32AccountIndex: Zip32AccountIndex,
-        firmwareVersionReply: ByteArray
+        firmwareVersionReply: ByteArray,
+        siblingAccounts: List<LedgerSiblingAccount>
     ): LedgerSignSession {
         val handle =
             ledgerSuspendCall {
@@ -137,7 +142,15 @@ internal class TypesafeLedgerBackendImpl(
                         pczt = pczt.toByteArray(),
                         deviceIdentity = deviceIdentity.encoding,
                         zip32AccountIndex = zip32AccountIndex.index,
-                        firmwareVersionReply = firmwareVersionReply
+                        firmwareVersionReply = firmwareVersionReply,
+                        siblingAccounts =
+                            siblingAccounts
+                                .map {
+                                    JniLedgerSiblingAccount(
+                                        accountUuid = it.accountUuid.value,
+                                        zip32AccountIndex = it.zip32AccountIndex.index
+                                    )
+                                }.toTypedArray()
                     )
                 }
             }
@@ -384,10 +397,28 @@ internal fun JniLedgerException.toLedgerException(): Exception {
         }
 
         else -> {
-            LedgerException.Internal(this)
+            outputRefusal() ?: LedgerException.Internal(this)
         }
     }
 }
+
+/**
+ * A refusal of one of the transaction's outputs, or `null` when [JniLedgerException.kind] is not one.
+ */
+private fun JniLedgerException.outputRefusal(): LedgerException? =
+    when (kind) {
+        JniLedgerException.KIND_OUTPUT_NOT_REVIEWABLE -> {
+            LedgerException.OutputNotReviewable(reason)
+        }
+
+        JniLedgerException.KIND_USER_ADDRESS_REFUSED -> {
+            LedgerException.UserAddressRefused(reason)
+        }
+
+        else -> {
+            null
+        }
+    }
 
 /**
  * A refusal the engine did not classify further. The engine reports the dashboard's and another

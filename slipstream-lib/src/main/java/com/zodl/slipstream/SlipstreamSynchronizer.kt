@@ -51,6 +51,7 @@ import cash.z.ecc.android.sdk.internal.transaction.submitTransaction
 import cash.z.ecc.android.sdk.internal.transaction.walletTipForSubmission
 import cash.z.ecc.android.sdk.ledger.LedgerAccountBinding
 import cash.z.ecc.android.sdk.ledger.LedgerApduTransport
+import cash.z.ecc.android.sdk.ledger.LedgerSiblingAccount
 import cash.z.ecc.android.sdk.ledger.LedgerSigningProgress
 import cash.z.ecc.android.sdk.model.Account
 import cash.z.ecc.android.sdk.model.AccountCreateSetup
@@ -1344,6 +1345,7 @@ class SlipstreamSynchronizer internal constructor(
         accountUuid: AccountUuid,
         binding: LedgerAccountBinding,
         transport: LedgerApduTransport,
+        siblingAccounts: List<LedgerSiblingAccount>,
         onProgress: ((LedgerSigningProgress) -> Unit)?
     ): Pczt {
         awaitReady()
@@ -1354,7 +1356,8 @@ class SlipstreamSynchronizer internal constructor(
             accountUuid = accountUuid,
             binding = binding,
             transport = transport,
-            onProgress = onProgress
+            onProgress = onProgress,
+            siblingAccounts = siblingAccounts
         )
     }
 

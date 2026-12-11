@@ -37,6 +37,31 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `createUnsignedTransferPczts` and `createUnsignedPreparationPczts`. Nothing is signed or stored; propose again.
   Its message still contains `StalePlan` (the native failure text follows a fixed lead-in), so callers that match
   on the message keep working.
+- `LedgerSiblingAccount(accountUuid, zip32AccountIndex)` (package `cash.z.ecc.android.sdk.ledger`): another account of
+  the same Ledger device in the wallet, passed as `siblingAccounts` to `Synchronizer.signPcztWithLedger`. On Zcash app
+  3.10.0 or later, an output paying one of them is shown on the device as that account rather than as an address. The
+  SDK reads each account's viewing key from the wallet; an account that is not in the wallet, is not tagged
+  `Account.LEDGER_KEY_SOURCE`, has no Orchard key, or has an index above 100 fails the call with
+  `LedgerException.InvalidInput` before any device I/O. The signing account is ignored if listed.
+- `LedgerAppVersion.supportsUserAddressExtension` (Zcash app 3.11.0 or later: the device can show the whole unified
+  address the user entered) and `LedgerAppVersion.supportsAccountExtension` (3.10.0 or later: the device can show an
+  output paying another account of the same device as that account). `LedgerDevice.appVersion()` and
+  `LedgerAccountPairing.appVersion` report them; a wallet can suggest updating the app when the first is false.
+- Coinbase Onramp ("Buy ZEC"), behind the opt-in `@ExperimentalCoinbaseOnrampApi` (package
+  `cash.z.ecc.android.sdk.onramp`). `Synchronizer.createCoinbaseOnrampBuyRequest(account, usk, preset, previous)` takes
+  an external transparent address of the account and signs the gateway's fixed session message with that address's key; it
+  returns an opaque `CoinbaseOnrampBuyRequest` (its `new` and `bodyText` are for `Synchronizer` implementations only,
+  behind `@InternalCoinbaseOnrampApi`). `CoinbaseOnramp(client, aliasHost)` sends it through OHTTP only
+  (`requestBuySession`, returning a `CoinbaseOnrampSession` whose `url` is always under `https://pay.coinbase.com/`)
+  and reads `availability()` (the countries where buying is offered, empty when switched off). Failures are
+  `CoinbaseOnrampException` subclasses; `InvalidSignature` usually means the device clock is off. Passing the
+  account's last request as `previous` uses its address again while it has received no funds, so failed or
+  abandoned attempts take no new address; otherwise a request takes the next transparent address within the gap
+  limit. `OhttpHttpClient.executeForInjectedAlias` (opt-in `@InternalOhttpApi`) sends a request to a gateway alias
+  the app injected at build time, which the client's own host list does not name; only through the gateway. Privacy: the gateway learns the address and the
+  optional preset amount, not the device IP; Coinbase learns the address with the user's identity, IP and payment
+  method, and the bought ZEC arrives transparent. `Synchronizer.createCoinbaseOnrampBuyRequest` has a default
+  implementation that throws `UnsupportedOperationException`, so custom implementations keep compiling.
 
 ### Deprecated
 - `Zip317.marginalFee()` without arguments. It keeps returning 5,000 zatoshi, the marginal fee before ZIP 2009,
@@ -88,6 +113,26 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   output yet.
 - `ConsensusBranchId` has a new `NU8` value (`0x42E13092`), so `validateConsensusBranch` recognises NU8 on both
   sides. An exhaustive `when` over `ConsensusBranchId` needs a branch for it.
+- `Synchronizer.signPcztWithLedger` supports Zcash app 3.11.2. Apps 3.10.0 to 3.11.2 are held to their own limits
+  (for example, shielded change split across several notes) rather than the strictest ones; only an app newer than
+  3.11.2 still gets the strictest. On an app from 3.11.0, an output paying a unified address the user entered is
+  shown on the device as that whole address. Signing now fails before any device I/O when an output records an
+  address the user entered (as `createPcztFromProposal` records the address of each payment) that is not a Zcash
+  address for the network, or does not contain the receiver the output pays, with the new
+  `LedgerException.UserAddressRefused`.
+- `LedgerException` gains the subclasses `UserAddressRefused` and `OutputNotReviewable`: an exhaustive `when` over
+  `LedgerException` stops compiling until both are handled. Neither is restartable, and their `reason` names outputs,
+  never an address. `UserAddressRefused` means the transaction has to be built again. `OutputNotReviewable` means
+  the connected app version cannot review an output: it pays another account of the same device in a way only a
+  newer app can show, carries an output extension the app does not read, or the transaction names more of the
+  device's other accounts than the app accepts. When several rules are broken at once, the exception is chosen in this order:
+  `AppTooOld` (only when updating the app is all that stands in the way), `UserAddressRefused`,
+  `OutputNotReviewable`, `InvalidInput` (an account passed in `siblingAccounts` that is the account being spent), then
+  `TransactionNotSignable`.
+- `Synchronizer.signPcztWithLedger(pczt, accountUuid, binding, transport, siblingAccounts, onProgress)` takes the new
+  `siblingAccounts: List<LedgerSiblingAccount> = emptyList()` before `onProgress`. Calls with named arguments or a
+  trailing `onProgress` lambda compile unchanged; a call passing `onProgress` as the fifth positional argument must
+  name it. Any `Synchronizer` implementation or test fake must add the parameter to its override.
 
 ### Fixed
 - Submitting a transaction checked its consensus branch against the NU7 boundary only. Past the testnet NU8
@@ -99,6 +144,8 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in (NU8 too, not only NU7): a possibly sent NU7 transaction waits for the scan to reach the block before NU8, and
   `InterruptedByNetworkUpgrade` reports that upgrade's activation height. A transfer scheduled past a later
   upgrade's activation, and so built for that upgrade's branch, no longer interrupts the run before the upgrade.
+- Ledger devices running Zcash app 3.10.0 or newer can sign again. A signing session for an app newer than the Ledger
+  engine knows is held to the strictest limits every known app honours, instead of being refused.
 
 ## [8.3.0] - 2026-12-08
 

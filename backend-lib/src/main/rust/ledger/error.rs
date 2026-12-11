@@ -26,7 +26,9 @@ use pczt_ledger::{
     framing::FramingError,
     limits::LimitViolation,
     pairing::{InvalidDeviceIdentity, PairingError},
+    plan::PlanError,
     session::{LedgerViolation, SessionError},
+    viewing::OtherAccountError,
 };
 use tracing::error;
 
@@ -44,7 +46,8 @@ const NO_STATUS_WORD: i32 = -1;
 
 /// The failure kinds. The discriminants are the wire values `JniLedgerException.kind` carries and
 /// are stable: the Kotlin layer maps them one to one, so a value is never reused. They match the
-/// swift SDK's `LedgerErrorKind`, so the two SDKs classify every failure the same way.
+/// swift SDK's `LedgerErrorKind`, so the two SDKs classify every failure the same way; a kind
+/// added on one side takes the same value on the other.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(i32)]
 pub(crate) enum Kind {
@@ -77,6 +80,77 @@ pub(crate) enum Kind {
     InvalidInput = 10,
     /// `0x6901`: the device SDK refused the frame before the app saw it. Resend the same command.
     CmdNotAccepted = 11,
+    /// An output records an address the user entered (its ZIP 374 `user_address`) that is not a
+    /// Zcash address for the transaction's network, or that does not contain the receiver the
+    /// output pays.
+    UserAddressRefused = 12,
+    /// An output cannot be reviewed on the connected app version: it pays another account of the
+    /// device in a way only a newer app can show, carries an output extension the app does not
+    /// read, or the transaction declares more other accounts than the app accepts.
+    OutputNotReviewable = 13,
+}
+
+/// Whether `violation` is the app's age alone: the app predates the instructions the plan needs,
+/// or would hash a displayed memo wrongly (fixed in v3.9.4).
+fn is_app_age(violation: &LedgerViolation) -> bool {
+    matches!(
+        violation,
+        LedgerViolation::Limit(
+            LimitViolation::PcztUnsupported { .. }
+                | LimitViolation::IronwoodUnsupported { .. }
+                | LimitViolation::HashedMemoUnsupported { .. }
+        )
+    )
+}
+
+/// Whether `violation` is an output the connected app version cannot review.
+fn is_output_not_reviewable(violation: &LedgerViolation) -> bool {
+    matches!(
+        violation,
+        LedgerViolation::Limit(
+            LimitViolation::OutputExtensionUnsupported { .. }
+                | LimitViolation::DeclaredOutputUnreadable { .. }
+                | LimitViolation::TooManyDeclaredAccounts { .. }
+        )
+    )
+}
+
+/// The kind of a pre-flight refusal, from the most actionable of its violations, in the order the
+/// swift SDK classifies them:
+///
+/// 1. `AppTooOld` when updating the app is all that stands in the way: at least one violation is
+///    the app's age, and every other is too or is an output the app cannot review.
+/// 2. `UserAddressRefused` when any output's recorded user address is refused.
+/// 3. `OutputNotReviewable` when any output cannot be reviewed on this app version.
+/// 4. `InvalidInput` when an account passed as a sibling is the account being spent.
+/// 5. `TransactionNotSignable` otherwise.
+fn validation_kind(violations: &[LedgerViolation]) -> Kind {
+    let any = |matches: fn(&LedgerViolation) -> bool| violations.iter().any(matches);
+    if any(is_app_age)
+        && violations
+            .iter()
+            .all(|violation| is_app_age(violation) || is_output_not_reviewable(violation))
+    {
+        Kind::AppTooOld
+    } else if any(|violation| {
+        matches!(
+            violation,
+            LedgerViolation::Plan(PlanError::UserAddressRefused { .. })
+        )
+    }) {
+        Kind::UserAddressRefused
+    } else if any(is_output_not_reviewable) {
+        Kind::OutputNotReviewable
+    } else if any(|violation| {
+        matches!(
+            violation,
+            LedgerViolation::Plan(PlanError::DeclaredAccountIsSpent { .. })
+        )
+    }) {
+        Kind::InvalidInput
+    } else {
+        Kind::TransactionNotSignable
+    }
 }
 
 /// A failure, as the Kotlin layer receives it.
@@ -149,6 +223,12 @@ impl LedgerError {
         ))
     }
 
+    /// A sibling account the device does not accept as an output's destination. The engine's
+    /// message names the index only.
+    pub(crate) fn from_other_account(error: &OtherAccountError) -> Self {
+        LedgerError::invalid_input(format!("invalid sibling account: {error}"))
+    }
+
     /// Maps a signing-session failure. `restartable` is the session's own
     /// `LedgerSignSession::is_restartable` after the failure; construction failures pass `false`.
     pub(crate) fn from_session(error: &SessionError, restartable: bool) -> Self {
@@ -156,28 +236,10 @@ impl LedgerError {
             SessionError::Parse(_) => {
                 LedgerError::invalid_input("the transaction bytes are not a PCZT")
             }
-            // A plan refused only because the connected app predates the instructions it needs,
-            // or would hash a displayed memo wrongly (fixed by updating the app to v3.9.4), is
-            // the app's age, not the transaction's shape. Every violation has to be an app-age
-            // one: if any other rule is broken too, updating the app would not make the
-            // transaction signable, so a mixed set stays `TransactionNotSignable`.
-            SessionError::Validation(violations)
-                if !violations.is_empty()
-                    && violations.iter().all(|violation| {
-                        matches!(
-                            violation,
-                            LedgerViolation::Limit(
-                                LimitViolation::PcztUnsupported { .. }
-                                    | LimitViolation::IronwoodUnsupported { .. }
-                                    | LimitViolation::HashedMemoUnsupported { .. }
-                            )
-                        )
-                    }) =>
-            {
-                LedgerError::new(Kind::AppTooOld).with_reason(error.to_string())
+            SessionError::Validation(violations) => {
+                LedgerError::new(validation_kind(violations)).with_reason(error.to_string())
             }
-            SessionError::Validation(_)
-            | SessionError::Shape(_)
+            SessionError::Shape(_)
             | SessionError::AccountMismatch { .. }
             | SessionError::NonCompliantPath { .. }
             | SessionError::TransparentKeyMismatch { .. }

@@ -4,6 +4,7 @@ import cash.z.ecc.android.sdk.exception.LedgerException
 import cash.z.ecc.android.sdk.ledger.LedgerApduTransport
 import cash.z.ecc.android.sdk.ledger.LedgerAppVersion
 import cash.z.ecc.android.sdk.ledger.LedgerDeviceIdentity
+import cash.z.ecc.android.sdk.ledger.LedgerSiblingAccount
 import cash.z.ecc.android.sdk.model.AccountUuid
 import cash.z.ecc.android.sdk.model.Pczt
 import cash.z.ecc.android.sdk.model.UnifiedFullViewingKey
@@ -86,6 +87,9 @@ internal class FakeLedgerBackend(
     var sessionsClosed = 0
     var exportsClosed = 0
     var identityChecks = 0
+
+    /** The sibling accounts each signing session was built with, in order. */
+    val sessionSiblings = mutableListOf<List<LedgerSiblingAccount>>()
 
     override val policy =
         LedgerPolicy(
@@ -233,9 +237,11 @@ internal class FakeLedgerBackend(
         pczt: Pczt,
         deviceIdentity: LedgerDeviceIdentity,
         zip32AccountIndex: Zip32AccountIndex,
-        firmwareVersionReply: ByteArray
+        firmwareVersionReply: ByteArray,
+        siblingAccounts: List<LedgerSiblingAccount>
     ): LedgerSignSession {
         FakeLedgerProtocol.payload(firmwareVersionReply)
+        sessionSiblings.add(siblingAccounts)
         return FakeSignSession(streamPackets) { sessionsClosed++ }
     }
 }
