@@ -156,13 +156,21 @@ fn the_pq_coin_spend_fee_of_a_network_code_is_the_fee_of_that_network() {
     }
 }
 
-/// An unknown network and a height that no block can have are refused with an error, never a fee.
+/// An unknown network and a height that no block can have are refused with an error, never a fee,
+/// by the PQ coin spend fee and by the parsing every fee export shares.
 #[test]
 fn the_pq_coin_spend_fee_of_an_unknown_network_or_height_is_refused() {
+    let marginal_fee = |network_id, height| {
+        fee_for_jni(network_id, height, |network, height| {
+            Ok(marginal_fee_zatoshis(network, height))
+        })
+    };
     for network_id in [-1, 2, jint::MAX] {
         assert!(pq_coin_spend_fee_zatoshis(network_id, 3_590_000).is_err());
+        assert!(marginal_fee(network_id, 3_590_000).is_err());
     }
     for height in [-1, i64::from(u32::MAX) + 1] {
         assert!(pq_coin_spend_fee_zatoshis(1, height).is_err());
+        assert!(marginal_fee(1, height).is_err());
     }
 }

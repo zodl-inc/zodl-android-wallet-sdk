@@ -22,7 +22,7 @@ use transparent::{
 };
 use zcash_primitives::transaction::fees::{FeeRule, transparent::InputView, zip317};
 use zcash_protocol::{
-    consensus::{self, BlockHeight},
+    consensus::{self, BlockHeight, Network},
     value::Zatoshis,
 };
 use zcash_script::script;
@@ -117,14 +117,25 @@ pub(crate) fn pq_coin_spend_fee<P: consensus::Parameters>(
         .map_err(PqCoinSpendFeeError::Fee)
 }
 
+/// The fee `fee` computes for the network `network_id` and the height `target_height`, as the JNI
+/// exports receive them, converted to the JNI return type.
+fn fee_for_jni(
+    network_id: jint,
+    target_height: jlong,
+    fee: impl FnOnce(&Network, BlockHeight) -> anyhow::Result<u64>,
+) -> anyhow::Result<jlong> {
+    let network = crate::parse_network(network_id)?;
+    let target_height = BlockHeight::try_from(target_height)?;
+    // Every ZIP 317 fee is far below `i64::MAX`.
+    Ok(jlong::try_from(fee(&network, target_height)?)?)
+}
+
 /// [`pq_coin_spend_fee`] for the network `network_id` and the height `target_height`, as the JNI
 /// export receives them, in zatoshis.
 fn pq_coin_spend_fee_zatoshis(network_id: jint, target_height: jlong) -> anyhow::Result<jlong> {
-    let network = crate::parse_network(network_id)?;
-    let target_height = BlockHeight::try_from(target_height)?;
-    let fee = pq_coin_spend_fee(&network, target_height)?;
-    // The fee is far below `i64::MAX`.
-    Ok(jlong::try_from(fee.into_u64())?)
+    fee_for_jni(network_id, target_height, |network, target_height| {
+        Ok(pq_coin_spend_fee(network, target_height)?.into_u64())
+    })
 }
 
 /// Returns `zcash_primitives::transaction::fees::zip317::marginal_fee` for the network
@@ -137,13 +148,9 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustZip317_getMargina
     target_height: jlong,
 ) -> jlong {
     let res = catch_unwind(&mut env, |_| {
-        let network = crate::parse_network(network_id)?;
-        let target_height = BlockHeight::try_from(target_height)?;
-        // The marginal fee is far below `i64::MAX`.
-        Ok(jlong::try_from(marginal_fee_zatoshis(
-            &network,
-            target_height,
-        ))?)
+        fee_for_jni(network_id, target_height, |network, target_height| {
+            Ok(marginal_fee_zatoshis(network, target_height))
+        })
     });
     unwrap_exc_or(&mut env, res, 0)
 }
@@ -158,13 +165,9 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustZip317_getMinimum
     target_height: jlong,
 ) -> jlong {
     let res = catch_unwind(&mut env, |_| {
-        let network = crate::parse_network(network_id)?;
-        let target_height = BlockHeight::try_from(target_height)?;
-        // The minimum fee is far below `i64::MAX`.
-        Ok(jlong::try_from(minimum_fee_zatoshis(
-            &network,
-            target_height,
-        ))?)
+        fee_for_jni(network_id, target_height, |network, target_height| {
+            Ok(minimum_fee_zatoshis(network, target_height))
+        })
     });
     unwrap_exc_or(&mut env, res, 0)
 }
