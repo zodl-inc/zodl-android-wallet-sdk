@@ -2,6 +2,7 @@ package cash.z.ecc.android.sdk
 
 import cash.z.ecc.android.sdk.exception.TransactionEncoderException
 import cash.z.ecc.android.sdk.internal.model.ProposalUnsafe
+import cash.z.ecc.android.sdk.internal.nextBlockTargetHeight
 import cash.z.ecc.android.sdk.internal.validatePqSources
 import cash.z.ecc.android.sdk.model.Account
 import cash.z.ecc.android.sdk.model.AccountBalance
@@ -196,7 +197,7 @@ class PqMockSynchronizer(
                     IllegalStateException("Balances are not known yet")
                 )
         val drawn = validatePqSources(sources) { spendableOf(balance, it) }
-        val fee = moveFee(inner.network, redemptionTargetHeight(inner.networkHeight.value, inner.network))
+        val fee = moveFee(inner.network, nextBlockTargetHeight(inner.networkHeight.value, inner.network))
         val total = drawn.values.sumOf { it.value }
         if (total <= fee.value) throw TransactionEncoderException.PqMigrationAmountBelowFeeException
         val received = Zatoshi(total - fee.value)
