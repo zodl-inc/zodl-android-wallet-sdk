@@ -11,6 +11,11 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `Zip317.marginalFee(network, targetHeight)` and `Zip317.minimumFee(network, targetHeight)`: the ZIP 317 marginal
   and minimum fee for a transaction expected to be mined at `targetHeight` on `network`, from librustzcash. For a
   transaction built now, pass the block after the chain tip. They follow the ZIP 2009 fee reduction.
+- `Zip317.pqCoinSpendFee(network, targetHeight)`: the ZIP 317 fee of a transaction that spends one post-quantum
+  transparent coin with a single-key body in full to one transparent address, from librustzcash's own PQ input size
+  and fee rule: 53 logical actions, so 265,000 zatoshi before the ZIP 2009 fee reduction and 53,000 from it. A shielded
+  destination or shielded change costs more and is not priced. It is not gated on NU8 and fails like
+  `Zip317.marginalFee(network, targetHeight)`.
 - `PqMockSynchronizer.reset()` forgets the faked move (balances, pending amount, fake transactions, proposals) so the
   PQ flow can be run again.
 - Post-quantum (PQ) transparent migration on `Synchronizer`: `getPqTransparentAddress(account)` (nullable) and

@@ -33,6 +33,21 @@ object RustZip317 {
         return withContext(Dispatchers.Default) { getMinimumFee(networkId, targetHeight) }
     }
 
+    /**
+     * The ZIP 317 fee in zatoshis of a transaction expected to be mined at [targetHeight] on the network [networkId]
+     * that spends one coin of a post-quantum transparent address with a single-key (Bonsai) body, in full, to one
+     * transparent address. The input size and the fee are librustzcash's. Loads the native library first if needed.
+     * The native call runs on [Dispatchers.Default].
+     */
+    @Throws(RuntimeException::class)
+    suspend fun pqCoinSpendFee(
+        networkId: Int,
+        targetHeight: Long
+    ): Long {
+        RustBackend.loadLibrary()
+        return withContext(Dispatchers.Default) { getPqCoinSpendFee(networkId, targetHeight) }
+    }
+
     @JvmStatic
     @Throws(RuntimeException::class)
     private external fun getMarginalFee(
@@ -43,6 +58,13 @@ object RustZip317 {
     @JvmStatic
     @Throws(RuntimeException::class)
     private external fun getMinimumFee(
+        networkId: Int,
+        targetHeight: Long
+    ): Long
+
+    @JvmStatic
+    @Throws(RuntimeException::class)
+    private external fun getPqCoinSpendFee(
         networkId: Int,
         targetHeight: Long
     ): Long
