@@ -6,6 +6,7 @@ import cash.z.ecc.android.sdk.internal.validatePqSources
 import cash.z.ecc.android.sdk.model.Account
 import cash.z.ecc.android.sdk.model.AccountBalance
 import cash.z.ecc.android.sdk.model.AccountUuid
+import cash.z.ecc.android.sdk.model.BlockHeight
 import cash.z.ecc.android.sdk.model.CreatedTransaction
 import cash.z.ecc.android.sdk.model.FirstClassByteArray
 import cash.z.ecc.android.sdk.model.OvkPolicy
@@ -22,6 +23,8 @@ import cash.z.ecc.android.sdk.model.TransactionSubmitResult
 import cash.z.ecc.android.sdk.model.UnifiedSpendingKey
 import cash.z.ecc.android.sdk.model.WalletBalance
 import cash.z.ecc.android.sdk.model.Zatoshi
+import cash.z.ecc.android.sdk.model.ZcashNetwork
+import cash.z.ecc.android.sdk.model.Zip317
 import cash.z.ecc.android.sdk.model.Zip318Kind
 import co.electriccoin.lightwallet.client.model.LightWalletEndpoint
 import kotlinx.coroutines.CoroutineScope
@@ -63,7 +66,17 @@ class PqMockSynchronizer(
     /** How long a submit takes, so the app's "Moving" screen is visible. */
     private val submitDelayMillis: Long = DEFAULT_SUBMIT_DELAY_MILLIS,
     private val pqAddress: String? = MOCK_PQ_ADDRESS,
-    private val fee: Zatoshi = MOCK_FEE,
+    /**
+     * The fee of a fake move expected to be mined at a height on a network. By default it is
+     * [Zip317.minimumFee], the floor of the ZIP 317 rule a real move is priced by, at the block after the chain tip,
+     * so the fee follows the ZIP 2009 reduction like a real proposal's. The mock does not charge the marginal fee
+     * times the move's logical actions: it knows the drawn pools but not how many notes or coins each one spends,
+     * and the size of a PQ output comes only from core, so it cannot count those actions. The real move costs at
+     * least this much. Tests replace it so that they run without the native library.
+     */
+    private val moveFee: suspend (ZcashNetwork, BlockHeight) -> Zatoshi = { network, targetHeight ->
+        Zip317.minimumFee(network, targetHeight)
+    },
     /**
      * When set, an account whose real transparent balance is below it shows this much instead, so a tester with only
      * shielded funds still sees the Transparent row of Select Funds. The extra amount is as fake as the PQ address.
@@ -167,7 +180,9 @@ class PqMockSynchronizer(
      * move, change back to Ironwood.
      *
      * The proposal pays the address [getPqTransparentAddress] resolves. The balance is read fresh from [inner], not
-     * from the cached [walletBalances] value, which can lag right after a start or sync.
+     * from the cached [walletBalances] value, which can lag right after a start or sync. The fee is [moveFee] at the
+     * block after [inner]'s chain tip, or at the Sapling activation height while the tip is unknown, where the ZIP 317
+     * fees are the highest.
      */
     override suspend fun proposePqMigration(
         account: Account,
@@ -181,6 +196,7 @@ class PqMockSynchronizer(
                     IllegalStateException("Balances are not known yet")
                 )
         val drawn = validatePqSources(sources) { spendableOf(balance, it) }
+        val fee = moveFee(inner.network, redemptionTargetHeight(inner.networkHeight.value, inner.network))
         val total = drawn.values.sumOf { it.value }
         if (total <= fee.value) throw TransactionEncoderException.PqMigrationAmountBelowFeeException
         val received = Zatoshi(total - fee.value)
@@ -423,7 +439,6 @@ class PqMockSynchronizer(
 
     companion object {
         const val MOCK_PQ_ADDRESS = "tu1pqmockaddress0000000000000000000000000000000000000000000000000"
-        val MOCK_FEE = Zatoshi(20_000L)
         private const val DEFAULT_CONFIRMATION_DELAY_MILLIS = 5_000L
         private const val DEFAULT_SUBMIT_DELAY_MILLIS = 2_500L
         private const val TX_ID_SIZE = 32

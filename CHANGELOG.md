@@ -49,6 +49,10 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - `TransactionPool` has a new `PQ_TRANSPARENT` value, so an exhaustive `when` over it needs a branch.
+- `PqMockSynchronizer` prices its fake move with `Zip317.minimumFee` at the block after the wrapped synchronizer's
+  chain tip (the Sapling activation height while the tip is unknown) instead of a fixed 20,000 zatoshi, so the fee
+  follows the ZIP 2009 reduction. Its `fee` constructor parameter is now `moveFee`, a function of the network and the
+  target height, and `PqMockSynchronizer.MOCK_FEE` is removed.
 - The Rust backend builds on the unreleased librustzcash NU8 pre-release generation (librustzcash `5cb957bc`:
   `zcash_protocol` 0.12.0-pre.1, `zcash_keys` 0.18.0-pre.0, `orchard` 0.17.0-pre.0, `sapling-crypto` 0.10.0-pre.0),
   with `zodl-slipstream` 0.8.0 (zodl-inc/slipstream-internal `b4b85426`), `pczt_ledger` (zodl-inc/pczt-ledger
