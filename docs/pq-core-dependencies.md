@@ -11,13 +11,13 @@ git grep -n "RUST-PQ("
 
 | Marker | Where | Core needs | Expected result |
 |---|---|---|---|
-| `address` | `SdkSynchronizer.getPqTransparentAddress` | `UnifiedAddressRequest::PQ_P2SH_ONLY` works for the account's keys (ZIP 273); keys exist for the account (see below). Key derivation is merged (https://github.com/zcash/librustzcash/pull/3567) but blocked on the pin (see "Why the SDK cannot adopt these yet") and on wallet DB storage of PQ keys (https://github.com/zcash/librustzcash/issues/3536) | A unified address (`tu...` on mainnet, `tutest...` on testnet) with only the typecode `0x04` receiver. Always the same. `null` before NU8 |
-| `proposal` | `SdkSynchronizer.proposePqMigration` | PQ output in the wallet layer, now `ProposalNotSupported` for `TransparentReceiver::PqP2sh` in `zcash_client_backend` (https://github.com/zcash/librustzcash/issues/3435); fee-included transfer for a partial amount, so the fee comes out of what arrives (https://github.com/zcash/librustzcash/pull/3185) | One-step `Proposal`: inputs from the chosen pools, one payment to the PQ address, ZIP 317 fee (PQ inputs are sized by bytes, `zcash_primitives/src/transaction/fees/transparent.rs`; an iOS note quotes about 53 fee actions per input, unverified), change back to Ironwood for a partial shielded move |
+| `address` | `SdkSynchronizer.getPqTransparentAddress` | `UnifiedAddressRequest::PQ_P2SH_ONLY` works for the account's keys (ZIP 273); keys exist for the account (see below). Key derivation is merged (https://github.com/zcash/librustzcash/pull/3567) and in the pinned crates behind the `pq-transparent` feature of `zcash_keys`, which the SDK does not enable yet; still blocked on wallet DB storage of PQ keys (https://github.com/zcash/librustzcash/issues/3536) | A unified address (`tu...` on mainnet, `tutest...` on testnet) with only the typecode `0x04` receiver. Always the same. `null` before NU8 |
+| `proposal` | `SdkSynchronizer.proposePqMigration` | PQ output in the wallet layer, now `ProposalNotSupported` for `TransparentReceiver::PqP2sh` in `zcash_client_backend` (https://github.com/zcash/librustzcash/issues/3435); fee-included transfer for a partial amount, so the fee comes out of what arrives (https://github.com/zcash/librustzcash/pull/3185) | One-step `Proposal`: inputs from the chosen pools, one payment to the PQ address, ZIP 317 fee (PQ inputs are sized by bytes, `zcash_primitives/src/transaction/fees/transparent.rs`). `Zip317.pqCoinSpendFee(network, targetHeight)` already prices the cheapest PQ spend from librustzcash's own input size and fee rule: one single-key PQ coin in full to one transparent address is 53 logical actions (53,000 zatoshi from the ZIP 2009 reduction); shielded outputs or change add to that. Change back to Ironwood for a partial shielded move |
 | `sign` | `SdkSynchronizer.createProposedTransactions` | Signing of PQ inputs, Bonsai: merged at the primitives level (https://github.com/zcash/librustzcash/pull/3556, https://github.com/zcash/librustzcash/pull/3558); still needs the wallet layer | One `Success` for the single migration transaction |
 | `balance` | `AccountBalance.pqTransparent` | The wallet tracks PQ P2SH outputs, gap limit (https://github.com/zcash/librustzcash/issues/3446), stores PQ keys, receivers and coins (https://github.com/zcash/librustzcash/issues/3536), and the lightwallet protocol carries them (https://github.com/zcash/lightwallet-protocol/pull/39, https://github.com/zcash/zips/pull/1530) | `spendable` and `pending` of the PQ address; zero before NU8 |
 | `activity` | `TransactionOverview.pqTransparentReceived` | Scan support for PQ outputs, or the SDK recording the txid of its own migration at submit | Amount the transaction paid to our PQ address, `null` otherwise |
 | `pool` | `TransactionPool.PQ_TRANSPARENT` | Core has no PQ pool type and does not track PQ outputs yet (`ReceiverFlags::PQ_P2SH` describes addresses only) | A way to tell a PQ output from a transparent one |
-| `nu8-height` | `ZcashNetwork.nu8ActivationHeight` | ZIP 280 fixes the NU8 height | Mainnet and testnet heights; entry points show once the tip reaches it |
+| `nu8-height` | `ZcashNetwork.nu8ActivationHeight` (no marker left in the code: the height is read from librustzcash) | ZIP 280 fixes the mainnet NU8 height | Testnet is set in the pinned `zcash_protocol` (4,726,000); mainnet is still unset, so the property is null there. Entry points show once the tip reaches it |
 | `single-tx` | `PqMigrationMixedInputsUnsupportedException` | Whether shielded and transparent inputs can share one transaction (open with the core team) | If not, the app must offer two steps |
 | `spend-input` | `ProposalUnsafe.valueDrawnFromPqTransparent` (behind `Proposal.usesPqTransparentInputs`) | `ValuePool::PqTransparent` in `proposal.proto`, set on the PQ inputs of a payment proposal | `Proposal.amountDrawnFrom(PQ_TRANSPARENT)` is the sum of those inputs; the app then warns before a Send, Pay or Swap that uses them (MOB-2986) |
 | `spend` | `Synchronizer.supportsPqSpending` | Spend policy that selects PQ transparent inputs: shielded first, PQ only if shielded is not enough | `true`; Spendable on Send, Pay and Swap then includes `AccountBalance.pqTransparent.spendable` |
@@ -25,7 +25,7 @@ git grep -n "RUST-PQ("
 
 ## Status in librustzcash (upstream main 5cb957bc6f, 2026-12-11)
 
-Merged since this API was written:
+Merged since this API was written, and all in the SDK's pin (see below):
 
 - https://github.com/zcash/librustzcash/pull/3567 "zcash_keys: Derive post-quantum transparent keys under ZIP 333". It is behind the `pq-transparent`
   feature: `SeedPqSigner::new(seed).public_key(origin)` and `pq_receiver(...)`. The ZIP 333 test vectors are still
@@ -50,18 +50,22 @@ Still missing:
 - PCZT support for V7 and PQ: https://github.com/zcash/librustzcash/pull/3462 (open), https://github.com/zcash/librustzcash/pull/3572 (draft), https://github.com/zcash/librustzcash/issues/3532 (open).
 - Light client protocol: https://github.com/zcash/lightwallet-protocol/pull/39 and https://github.com/zcash/zips/pull/1530
   (both open).
-- NU8 activation heights. They are `None` in `zcash_protocol`.
+- The mainnet NU8 activation height. It is `None` in `zcash_protocol`; testnet activates NU8 at 4,726,000
+  (https://github.com/zcash/librustzcash/commit/ec8192916), and `ZcashNetwork.nu8ActivationHeight` reads it from there.
 
-## Why the SDK cannot adopt these yet
+## Where the SDK pin stands
 
-The SDK pins librustzcash at 9a3ffd33a8 (2026-11-16). That commit is not on upstream main; it is 448 commits behind
-5cb957bc6f. The merged PQ code is in the NU8 crate generation (`zcash_keys` 0.18.0-pre, `orchard` 0.17,
-`sapling-crypto` 0.10, see https://github.com/zcash/librustzcash/pull/3525).
+`backend-lib/Cargo.toml` pins every librustzcash crate to upstream main 5cb957bc6f (the merge of
+https://github.com/zcash/librustzcash/pull/3579) through `[patch.crates-io]`, on the NU8 crate generation
+(`zcash_protocol` 0.12.0-pre.1, `zcash_keys` 0.18.0-pre.0, `orchard` 0.17.0-pre.0, `sapling-crypto` 0.10.0-pre.0,
+see https://github.com/zcash/librustzcash/pull/3525). The manifest is the source of truth for the pin; this page can
+go stale. `zodl-slipstream` 0.8.0, `zcash_voting` 5.3.0 and `pczt_ledger` 0.1.0-pre.0 come from their NU8 branches at
+the same librustzcash revision, so the build has one generation of the `zcash_*` crates.
 
-`backend-lib` also depends on `zodl-slipstream` 0.7.0, `zcash_voting` 5.3.0 and `pczt_ledger` 0.1.0-pre.0 from
-crates.io. Each is built against the current generation. Moving the pin alone would put two generations of the
-`zcash_*` crates in one build. These crates need releases or forks on the NU8 generation first. The API of
-`zcash_pool_migration` changed too (Danny's generalisation, https://github.com/zcash/librustzcash/pull/3448 to https://github.com/zcash/librustzcash/pull/3459, and https://github.com/zcash/librustzcash/pull/3476).
+So the merged PQ code above is in the build. What keeps the markers open is the "Still missing" list: the wallet
+layer, wallet DB storage, fee-included transfer and the light client protocol. The PQ key and signing APIs sit behind
+the `pq-transparent` feature of `zcash_keys` and the `pq-signing` feature of `zcash_transparent`, which the SDK does
+not enable yet. The pinned state is unreleased, so the SDK cannot be released from it.
 
 ## PQ keys of existing wallets
 

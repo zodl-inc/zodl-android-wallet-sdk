@@ -69,6 +69,14 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     with it has opened a wallet database, older builds can no longer open that database.
   - All-uppercase Bech32 and Bech32m addresses and keys (Sapling, TEX, unified addresses and viewing keys, Sapling
     keys) are accepted, as BIP 173, BIP 350, ZIP 173 and ZIP 320 require (upstream `e2755472f7`).
+  - On testnet from the NU8 height, ZIP 219 applies: the transaction builder refuses a transaction that adds value to
+    the Sapling pool (its Sapling outputs are worth more than its Sapling spends), for example a payment to a Sapling
+    address funded from Orchard or Ironwood. Creating such a transaction fails in the builder
+    (`SaplingPoolDeposit`). The rule was already in the builder; the testnet NU8 height is what turns it on.
+  - A Revision 0 unified address (`u1...`, `utest1...`) that holds a post-quantum P2SH receiver (ZIP 273 typecode
+    `0x04`) next to an Orchard receiver now decodes, as ZIP 273 now requires of a consumer (upstream `38232e227`), so
+    address validation reports it as a valid unified address. One that holds the PQ P2SH receiver next to a P2PKH,
+    P2SH or Sapling receiver, or without an Orchard receiver, is still rejected.
 - Fees: proposals and the Orchard to Ironwood migration engine now use the height-based ZIP 317 fee from upstream.
   The ZIP 2009 reduction (mainnet 3,590,000, testnet 4,465,026, both already passed) makes sends and migrations pay
   1,000 zatoshi per logical action instead of 5,000.
