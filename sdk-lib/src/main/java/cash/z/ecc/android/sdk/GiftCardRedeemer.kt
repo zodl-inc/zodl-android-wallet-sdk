@@ -1321,9 +1321,8 @@ internal interface GiftCardWallets {
      * The smallest fee a ZIP 317 transaction pays when the card wallet behind [synchronizer] builds
      * it now (`zip317::minimum_fee` in `zcash_primitives`: the marginal fee times the grace
      * actions, at the height from [nextBlockTargetHeight]). A card whose spendable balance does
-     * not exceed it cannot pay the recipient anything. While the card wallet does not know the
-     * chain tip, the fee is priced at the height where the ZIP 317 fees are the highest, so a card
-     * is never reported redeemable for less than a redemption can cost.
+     * not exceed it cannot pay the recipient anything. Even while the card wallet does not know
+     * the chain tip, a card is never reported redeemable for less than a redemption can cost.
      */
     suspend fun minimumFee(
         synchronizer: Synchronizer,

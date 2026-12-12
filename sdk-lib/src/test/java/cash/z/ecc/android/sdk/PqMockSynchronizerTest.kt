@@ -319,7 +319,8 @@ class PqMockSynchronizerTest {
     fun a_demo_transparent_balance_replaces_a_smaller_real_one() =
         runTest {
             innerBalances.value = mapOf(uuid to balance.copy(unshielded = Zatoshi(0)))
-            val mock = PqMockSynchronizer(inner, backgroundScope, moveFee = moveFee, demoTransparent = Zatoshi(10_000_000))
+            val mock =
+                PqMockSynchronizer(inner, backgroundScope, moveFee = moveFee, demoTransparent = Zatoshi(10_000_000))
             runCurrent()
 
             assertEquals(

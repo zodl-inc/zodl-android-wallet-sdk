@@ -75,9 +75,7 @@ class PqMockSynchronizer(
      * and the size of a PQ output comes only from core, so it cannot count those actions. The real move costs at
      * least this much. Tests replace it so that they run without the native library.
      */
-    private val moveFee: suspend (ZcashNetwork, BlockHeight) -> Zatoshi = { network, targetHeight ->
-        Zip317.minimumFee(network, targetHeight)
-    },
+    private val moveFee: suspend (ZcashNetwork, BlockHeight) -> Zatoshi = Zip317::minimumFee,
     /**
      * When set, an account whose real transparent balance is below it shows this much instead, so a tester with only
      * shielded funds still sees the Transparent row of Select Funds. The extra amount is as fake as the PQ address.
@@ -181,9 +179,8 @@ class PqMockSynchronizer(
      * move, change back to Ironwood.
      *
      * The proposal pays the address [getPqTransparentAddress] resolves. The balance is read fresh from [inner], not
-     * from the cached [walletBalances] value, which can lag right after a start or sync. The fee is [moveFee] at the
-     * block after [inner]'s chain tip, or at the Sapling activation height while the tip is unknown, where the ZIP 317
-     * fees are the highest.
+     * from the cached [walletBalances] value, which can lag right after a start or sync. The fee is [moveFee] at
+     * [nextBlockTargetHeight] of [inner]'s chain tip.
      */
     override suspend fun proposePqMigration(
         account: Account,
