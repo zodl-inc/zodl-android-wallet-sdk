@@ -92,15 +92,16 @@ pub(crate) enum Kind {
     OutputNotReviewable = 13,
 }
 
-/// Whether `violation` is the app's age alone: the app predates the instructions the plan needs,
-/// or would hash a displayed memo wrongly (fixed in v3.9.4).
+/// Whether `violation` is the app's age alone: the app predates the instructions the plan needs.
+///
+/// `HashedMemoUnsupported` is not: every app from the 3.12.0 floor reviews a hashed memo (fixed in
+/// v3.9.4), so a refusal for it can only come from a set that turns that review off, and updating
+/// the app would not lift it. It is `TransactionNotSignable`.
 fn is_app_age(violation: &LedgerViolation) -> bool {
     matches!(
         violation,
         LedgerViolation::Limit(
-            LimitViolation::PcztUnsupported { .. }
-                | LimitViolation::IronwoodUnsupported { .. }
-                | LimitViolation::HashedMemoUnsupported { .. }
+            LimitViolation::PcztUnsupported { .. } | LimitViolation::IronwoodUnsupported { .. }
         )
     )
 }

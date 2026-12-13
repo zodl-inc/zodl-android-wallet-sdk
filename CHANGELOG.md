@@ -102,13 +102,16 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Ledger: the oldest Zcash app the SDK pairs with and signs with is 3.12.0, the first that accepts the NU8 consensus
   branch (`0x42E13092`). Pairing (`LedgerDevice`) and `Synchronizer.signPcztWithLedger` refuse an older app with
   `LedgerException.AppTooOld` before a transaction byte is sent; the wallet should ask the user to update the Zcash
-  app on the Ledger in Ledger Live. `LedgerAppVersion.supportsPczt` is false below 3.12.0. An app newer than 3.12.0
-  is accepted and held to the strictest limits every known app honours (`DeviceBounds::MOST_RESTRICTIVE`); whether
-  it accepts the NU7 and NU8 branches follows from its version, so it signs a transaction built for NU8 as 3.12.0
-  does. An output paying a unified address the user entered is shown on the device as that whole address. Signing
-  fails before any device I/O, with the new `LedgerException.UserAddressRefused`, when an output records an address
-  the user entered (as `createPcztFromProposal` records the address of each payment) that is not a Zcash address for
-  the network, or does not contain the receiver the output pays.
+  app on the Ledger in Ledger Live. `LedgerAppVersion.supportsPczt` is false below 3.12.0. An app newer than 3.12.0,
+  the engine's firmware pin, is accepted and held to the pinned version's limits (`DeviceBounds::V3_12_0`), narrowed
+  to the extensions and consensus branches its version reports: it signs a transaction built for NU8 as 3.12.0 does,
+  reviews a memo the device shows as a hash (one with a line break or a non-ASCII character), and is told about the
+  device's other accounts. A memo the device would show as a hash is never refused as `AppTooOld` any more: every
+  app the SDK accepts reviews one, so if the engine refuses it, the refusal is `TransactionNotSignable`. An output
+  paying a unified address the user entered is shown on the device as that whole address. Signing fails before any
+  device I/O, with the new `LedgerException.UserAddressRefused`, when an output records an address the user entered
+  (as `createPcztFromProposal` records the address of each payment) that is not a Zcash address for the network, or
+  does not contain the receiver the output pays.
 - The Ledger engine (`pczt_ledger`) comes from zodl-inc/pczt-ledger `74bed962` (branch `feature/firmware-3.12.0`):
   the firmware pin at Zcash app 3.12.0, built against the same librustzcash revision as the rest of the backend. This
   revision is not released and may move again before it is. With it, `Synchronizer.signPcztWithLedger` refuses a

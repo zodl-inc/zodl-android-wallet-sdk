@@ -350,10 +350,6 @@ fn session_errors_map_to_structured_kinds() {
             version: (3, 9, 3),
             required: (3, 10, 0),
         },
-        LimitViolation::HashedMemoUnsupported {
-            section: Section::Orchard,
-            index: 0,
-        },
     ] {
         let mapped = LedgerError::from_session(
             &SessionError::Validation(vec![LedgerViolation::Limit(too_old.clone())]),
@@ -363,13 +359,29 @@ fn session_errors_map_to_structured_kinds() {
     }
 }
 
+/// Every app from the 3.12.0 floor reviews a hashed memo, so a memo the device would hash is never
+/// the app's age: updating cannot help, and the refusal is `TransactionNotSignable`.
+#[test]
+fn a_memo_the_device_would_hash_is_not_signable_rather_than_app_too_old() {
+    let mapped = LedgerError::from_session(
+        &SessionError::Validation(vec![LedgerViolation::Limit(
+            LimitViolation::HashedMemoUnsupported {
+                section: Section::Orchard,
+                index: 0,
+            },
+        )]),
+        false,
+    );
+    assert_eq!(mapped.kind, Kind::TransactionNotSignable);
+}
+
 /// Only a refusal made entirely of app-age violations is `AppTooOld`: if the plan also breaks a
 /// rule an app update does not lift, updating the app would not make it signable.
 #[test]
 fn only_app_age_violations_map_to_app_too_old() {
-    let hashed_memo = LedgerViolation::Limit(LimitViolation::HashedMemoUnsupported {
-        section: Section::Orchard,
-        index: 0,
+    let ironwood_unsupported = LedgerViolation::Limit(LimitViolation::IronwoodUnsupported {
+        version: (3, 9, 3),
+        required: (3, 10, 0),
     });
     let pczt_unsupported = LedgerViolation::Limit(LimitViolation::PcztUnsupported {
         version: (3, 3, 0),
@@ -380,12 +392,12 @@ fn only_app_age_violations_map_to_app_too_old() {
     };
 
     assert_eq!(
-        map(vec![hashed_memo.clone(), pczt_unsupported]),
+        map(vec![ironwood_unsupported.clone(), pczt_unsupported]),
         Kind::AppTooOld,
         "only app-age violations"
     );
     assert_eq!(
-        map(vec![LedgerViolation::SaplingPresent, hashed_memo]),
+        map(vec![LedgerViolation::SaplingPresent, ironwood_unsupported]),
         Kind::TransactionNotSignable,
         "an app-age violation alongside a shape violation"
     );
@@ -497,9 +509,9 @@ fn an_output_the_app_cannot_review_maps_to_its_own_kind() {
 /// being spent, then anything else.
 #[test]
 fn a_refusal_is_classified_by_its_most_actionable_violation() {
-    let hashed_memo = LedgerViolation::Limit(LimitViolation::HashedMemoUnsupported {
-        section: Section::Orchard,
-        index: 0,
+    let ironwood_unsupported = LedgerViolation::Limit(LimitViolation::IronwoodUnsupported {
+        version: (3, 9, 3),
+        required: (3, 10, 0),
     });
     let pczt_unsupported = LedgerViolation::Limit(LimitViolation::PcztUnsupported {
         version: (3, 3, 0),
@@ -517,7 +529,7 @@ fn a_refusal_is_classified_by_its_most_actionable_violation() {
         Kind::AppTooOld
     );
     assert_eq!(
-        validation_kind_of(vec![hashed_memo, too_many_declared()]),
+        validation_kind_of(vec![ironwood_unsupported, too_many_declared()]),
         Kind::AppTooOld
     );
     // A refused user address wins over everything an app update would not fix.
@@ -1026,6 +1038,16 @@ fn orchard_transfer_pczt_to(
     value: u64,
     recipient: &zcash_keys::address::UnifiedAddress,
 ) -> Pczt {
+    orchard_transfer_pczt_with_memo(wallet, value, recipient, None)
+}
+
+/// A PCZT paying `value` from the wallet's Orchard funds to `recipient`, with `memo` on the payment.
+fn orchard_transfer_pczt_with_memo(
+    wallet: &mut LedgerWallet,
+    value: u64,
+    recipient: &zcash_keys::address::UnifiedAddress,
+    memo: Option<zcash_protocol::memo::MemoBytes>,
+) -> Pczt {
     let fvk = wallet
         .usk
         .to_unified_full_viewing_key()
@@ -1039,10 +1061,17 @@ fn orchard_transfer_pczt_to(
     );
     wallet.st.scan_cached_blocks(height, 1);
 
-    let request = TransactionRequest::new(vec![Payment::without_memo(
-        recipient.to_zcash_address(wallet.st.network().network_type()),
-        Zatoshis::const_from_u64(value),
-    )])
+    let request = TransactionRequest::new(vec![
+        Payment::new(
+            recipient.to_zcash_address(wallet.st.network().network_type()),
+            Some(Zatoshis::const_from_u64(value)),
+            memo,
+            None,
+            None,
+            vec![],
+        )
+        .expect("a payment"),
+    ])
     .expect("a request");
     let proposal = wallet
         .st
@@ -1483,8 +1512,8 @@ fn a_session_is_refused_for_an_app_older_than_3_12_0() {
 }
 
 /// Apps from v3.12.0 get a session, and so do apps newer than the engine's firmware pin: those
-/// are held to `DeviceBounds::MOST_RESTRICTIVE`, the strictest bounds every known app honours,
-/// instead of being refused as an unknown version.
+/// are held to the pinned version's limits (`DeviceBounds::V3_12_0`) instead of being refused as an
+/// unknown version.
 #[test]
 fn a_session_is_built_for_3_12_0_and_for_an_app_newer_than_the_firmware_pin() {
     let mut wallet = ledger_wallet();
@@ -2063,11 +2092,11 @@ fn app_3_12_0_signs_a_shielding_transaction_built_for_nu8() {
         .expect("the combined PCZT carries what the Spend Finalizer needs");
 }
 
-/// A version above v3.12.0 passes the version floor and is held to
-/// `DeviceBounds::MOST_RESTRICTIVE`, but the engine decides NU7 and NU8 acceptance from the app
-/// version, not from that set: such an app signs a transaction built for NU8 like v3.12.0 does.
+/// A version above v3.12.0 passes the version floor and is held to the pinned version's limits
+/// (`DeviceBounds::V3_12_0`); the engine decides NU7 and NU8 acceptance from the app version: such
+/// an app signs a transaction built for NU8 like v3.12.0 does.
 #[test]
-fn an_app_above_3_12_0_signs_for_nu8_under_the_strictest_bounds() {
+fn an_app_above_3_12_0_signs_for_nu8_under_the_pinned_bounds() {
     let (major, minor, patch) = FIRMWARE_PIN;
     for version in [
         (major, minor, patch + 1),
@@ -2093,5 +2122,58 @@ fn an_app_above_3_12_0_signs_for_nu8_under_the_strictest_bounds() {
         Combiner::new(vec![pczt, signed])
             .combine()
             .unwrap_or_else(|e| panic!("app {version:?}: {e:?}"));
+    }
+}
+
+/// An app newer than the pin reviews a memo it shows as a hash, as v3.12.0 does: a transfer whose
+/// memo has a line break, an emoji or an accented letter signs for v3.12.1 and v3.12.0 alike,
+/// instead of being refused as `AppTooOld` under the strictest set, which has no hashed memo review.
+#[test]
+fn an_app_above_3_12_0_signs_a_transfer_whose_memo_the_device_shows_as_a_hash() {
+    let (major, minor, patch) = FIRMWARE_PIN;
+    for memo in ["two\nlines", "thanks \u{1F600}", "caf\u{e9}"] {
+        for version in [MIN_LEDGER_APP_VERSION, (major, minor, patch + 1)] {
+            let mut wallet = ledger_wallet();
+            let recipient = UnifiedSpendingKey::from_seed(
+                wallet.st.network(),
+                &[9; 32],
+                zip32::AccountId::ZERO,
+            )
+            .expect("another key")
+            .to_unified_full_viewing_key()
+            .default_address(zcash_client_backend::keys::UnifiedAddressRequest::AllAvailableKeys)
+            .expect("an address")
+            .0;
+            let memo_bytes =
+                zcash_protocol::memo::MemoBytes::from_bytes(memo.as_bytes()).expect("a memo");
+            let pczt =
+                orchard_transfer_pczt_with_memo(&mut wallet, 100_000, &recipient, Some(memo_bytes));
+            let bytes = pczt.clone().serialize().expect("serializes");
+            let identity = device_identity().to_string();
+            let firmware = firmware_version_reply(version);
+            let mut prepared = new_sign_session(
+                wallet.st.wallet(),
+                request(&wallet, &bytes, &identity, &firmware),
+            )
+            .unwrap_or_else(|e| {
+                panic!(
+                    "app {version:?}, memo {memo:?}: {:?} {:?}",
+                    e.kind, e.reason
+                )
+            });
+            let mut device = software_device(&wallet.usk, prepared.session.shaped_pczt().clone());
+            device.version = version;
+            drive(&mut prepared, &mut device).unwrap_or_else(|e| {
+                panic!(
+                    "app {version:?}, memo {memo:?}: {:?} {:?}",
+                    e.kind, e.reason
+                )
+            });
+            let signed = Pczt::parse(prepared.session.finish().expect("finish").pczt_with_sigs())
+                .expect("parses");
+            Combiner::new(vec![pczt, signed])
+                .combine()
+                .unwrap_or_else(|e| panic!("app {version:?}, memo {memo:?}: {e:?}"));
+        }
     }
 }

@@ -73,7 +73,7 @@ pub(crate) const MIN_LEDGER_APP_VERSION: (u8, u8, u8) = MIN_VERSION_NU8;
 /// Whether the app `caps` describes can sign for this SDK: it has the PCZT instructions and is at
 /// least [`MIN_LEDGER_APP_VERSION`]. The one gate for pairing (`supportsPczt`, which the Kotlin
 /// pairing reads) and for building a signing session. An app above the engine's firmware pin
-/// passes; the session holds it to [`DeviceBounds::MOST_RESTRICTIVE`].
+/// passes; the session holds it to the pinned version's limits ([`DeviceBounds::V3_12_0`]).
 pub(crate) fn app_can_sign(caps: &DeviceCaps) -> bool {
     caps.pczt() && caps.version() >= MIN_LEDGER_APP_VERSION
 }
@@ -160,10 +160,14 @@ where
         None => None,
     };
 
-    // An app newer than the engine's firmware pin is held to the strictest bounds every known app
-    // honours, so it is never sent more than any known app accepts.
+    // Apps newer than the pinned firmware are held to the pinned version's limits. Every app the
+    // SDK accepts is at least that version, so a newer one is held to what the oldest accepted app
+    // does, including hashed memo review and the declaration of the device's other accounts; the
+    // engine still narrows the set to the extensions and consensus branches the app's version
+    // reports. The strictest set (`MOST_RESTRICTIVE`) would refuse a memo the device shows as a
+    // hash, and declare no other account, on an app that handles both.
     let params = SessionParams::new(request.network, device, request.zip32_account)
-        .with_unknown_version_bounds(Some(DeviceBounds::MOST_RESTRICTIVE))
+        .with_unknown_version_bounds(Some(DeviceBounds::V3_12_0))
         .with_viewing_keys(Some(
             AccountViewingKeys::from_orchard_fvk(orchard_fvk.clone())
                 .with_other_accounts(other_accounts),
