@@ -562,7 +562,10 @@ interface Synchronizer {
      * given for a recipient that cannot receive one (a transparent or TEX address, or a unified
      * address whose only receiver is transparent)
      * @throws TransactionEncoderException.ProposalUnsupportedRecipientException if [recipient] has
-     * no receiver this wallet is able to pay
+     * no receiver this wallet is able to pay; before NU8 that includes a unified address whose only
+     * receiver is post-quantum
+     * @throws TransactionEncoderException.ProposalInvalidAmountException if a payment to a
+     * post-quantum receiver is below the smallest amount such an output may carry
      * @throws TransactionEncoderException.ProposalFromParametersException if the proposal cannot be
      * created for any other reason
      */
@@ -636,7 +639,10 @@ interface Synchronizer {
      * given for a recipient that cannot receive one (a transparent or TEX address, or a unified
      * address whose only receiver is transparent)
      * @throws TransactionEncoderException.ProposalUnsupportedRecipientException if [recipient] has
-     * no receiver this wallet is able to pay
+     * no receiver this wallet is able to pay; before NU8 that includes a unified address whose only
+     * receiver is post-quantum
+     * @throws TransactionEncoderException.ProposalInvalidAmountException if a payment to a
+     * post-quantum receiver is below the smallest amount such an output may carry
      * @throws TransactionEncoderException.ProposalFromParametersException if the proposal cannot
      * be created for any other reason
      */
@@ -671,7 +677,10 @@ interface Synchronizer {
      * @throws TransactionEncoderException.ProposalRecipientCannotReceiveMemoException if the URI
      * requests a memo for a recipient that cannot receive one
      * @throws TransactionEncoderException.ProposalUnsupportedRecipientException if a recipient has
-     * no receiver this wallet is able to pay
+     * no receiver this wallet is able to pay; before NU8 that includes a unified address whose only
+     * receiver is post-quantum
+     * @throws TransactionEncoderException.ProposalInvalidAmountException if a payment to a
+     * post-quantum receiver is below the smallest amount such an output may carry
      * @throws TransactionEncoderException.ProposalFromUriException if the proposal cannot be created
      * for any other reason
      */
@@ -1132,6 +1141,14 @@ interface Synchronizer {
     /**
      * Generates and returns an ephemeral address for one-time use, such as when receiving a swap
      * from a decentralized exchange.
+     *
+     * A reservation never expires, because the deposit comes from outside the wallet: an unpaid
+     * address keeps counting toward the account's gap limit, and a paid one frees its place only
+     * after its payment has 100 confirmations.
+     *
+     * @throws cash.z.ecc.android.sdk.exception.RustLayerException.SingleUseAddressGapLimitReachedException
+     * when the account has reached its gap limit of single-use addresses; earlier ones must be paid
+     * and confirmed before another can be issued
      */
     suspend fun getSingleUseTransparentAddress(accountUuid: AccountUuid): SingleUseTransparentAddress
 

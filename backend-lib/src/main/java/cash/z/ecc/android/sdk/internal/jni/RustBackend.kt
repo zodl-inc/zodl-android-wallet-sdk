@@ -10,6 +10,7 @@ import cash.z.ecc.android.sdk.internal.model.JniAccount
 import cash.z.ecc.android.sdk.internal.model.JniAccountKeyOverlap
 import cash.z.ecc.android.sdk.internal.model.JniAccountUsk
 import cash.z.ecc.android.sdk.internal.model.JniBlockMeta
+import cash.z.ecc.android.sdk.internal.model.JniQuantumSafeConditions
 import cash.z.ecc.android.sdk.internal.model.JniRewindResult
 import cash.z.ecc.android.sdk.internal.model.JniScanRange
 import cash.z.ecc.android.sdk.internal.model.JniScanSummary
@@ -200,6 +201,15 @@ class RustBackend private constructor(
                 dataDbFile.absolutePath,
                 networkId,
                 accountUuid,
+            )
+        }
+
+    override suspend fun getQuantumSafeConditions(accountUuid: ByteArray) =
+        withContext(SdkDispatchers.DATABASE_IO) {
+            quantumSafeConditions(
+                dataDbFile.absolutePath,
+                accountUuid,
+                networkId = networkId
             )
         }
 
@@ -868,6 +878,13 @@ class RustBackend private constructor(
             networkId: Int,
             accountUuid: ByteArray,
         ): JniSingleUseTransparentAddress
+
+        @JvmStatic
+        private external fun quantumSafeConditions(
+            dbDataPath: String,
+            accountUuid: ByteArray,
+            networkId: Int
+        ): JniQuantumSafeConditions
 
         @JvmStatic
         private external fun getNextAvailableAddress(

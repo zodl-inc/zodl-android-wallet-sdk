@@ -35,6 +35,7 @@ import cash.z.ecc.android.sdk.internal.TypesafeBackendImpl
 import cash.z.ecc.android.sdk.internal.exchange.UsdExchangeRateFetcher
 import cash.z.ecc.android.sdk.internal.ext.getNoBackupFilesDirSuspend
 import cash.z.ecc.android.sdk.internal.jni.RustBackend
+import cash.z.ecc.android.sdk.internal.jni.SingleUseAddressGapLimitReachedException
 import cash.z.ecc.android.sdk.internal.ledger.LedgerPcztSigner
 import cash.z.ecc.android.sdk.internal.ledger.TypesafeLedgerBackendImpl
 import cash.z.ecc.android.sdk.internal.model.JniRewindResult
@@ -1647,10 +1648,17 @@ class SlipstreamSynchronizer internal constructor(
      * Gated on full readiness, unlike its read-only neighbours: `getSingleUseTransparentAddress`
      * RESERVES an address (`reserve_next_n_ephemeral_addresses`), so it writes to the very tables
      * the preparation tail is still provisioning.
+     *
+     * A reached gap limit is thrown as [RustLayerException.SingleUseAddressGapLimitReachedException], as
+     * `SdkSynchronizer` throws it; every other failure is the backend's own exception, as before.
      */
     override suspend fun getSingleUseTransparentAddress(accountUuid: AccountUuid): SingleUseTransparentAddress {
         awaitReady()
-        return SingleUseTransparentAddress.new(backend.getSingleUseTransparentAddress(accountUuid.value))
+        return try {
+            SingleUseTransparentAddress.new(backend.getSingleUseTransparentAddress(accountUuid.value))
+        } catch (e: SingleUseAddressGapLimitReachedException) {
+            throw RustLayerException.SingleUseAddressGapLimitReachedException(e)
+        }
     }
 
     override suspend fun checkSingleUseTransparentAddress(accountUuid: AccountUuid): Boolean =

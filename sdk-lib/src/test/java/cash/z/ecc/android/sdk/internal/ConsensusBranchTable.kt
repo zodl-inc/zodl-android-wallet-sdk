@@ -4,19 +4,19 @@ import cash.z.ecc.android.sdk.ext.ConsensusBranchId
 import cash.z.ecc.android.sdk.model.BlockHeight
 import cash.z.ecc.android.sdk.model.ZcashNetwork
 
-/** The NU6.3 activation height on mainnet, as in `zcash_protocol::consensus` at librustzcash 5cb957bc. */
+/** The NU6.3 activation height on mainnet, as in `zcash_protocol::consensus` at librustzcash e7a3eb01. */
 internal const val MAINNET_NU6_3_HEIGHT = 3_428_143L
 
-/** The NU7 activation height on mainnet, as in `zcash_protocol::consensus` at librustzcash 5cb957bc. */
+/** The NU7 activation height on mainnet, as in `zcash_protocol::consensus` at librustzcash e7a3eb01. */
 internal const val MAINNET_NU7_HEIGHT = 3_543_405L
 
-/** The NU6.3 activation height on testnet, as in `zcash_protocol::consensus` at librustzcash 5cb957bc. */
+/** The NU6.3 activation height on testnet, as in `zcash_protocol::consensus` at librustzcash e7a3eb01. */
 internal const val TESTNET_NU6_3_HEIGHT = 4_134_000L
 
-/** The NU7 activation height on testnet, as in `zcash_protocol::consensus` at librustzcash 5cb957bc. */
+/** The NU7 activation height on testnet, as in `zcash_protocol::consensus` at librustzcash e7a3eb01. */
 internal const val TESTNET_NU7_HEIGHT = 4_465_026L
 
-/** The NU8 activation height on testnet, as in `zcash_protocol::consensus` at librustzcash 5cb957bc. */
+/** The NU8 activation height on testnet, as in `zcash_protocol::consensus` at librustzcash e7a3eb01. */
 internal const val TESTNET_NU8_HEIGHT = 4_726_000L
 
 /**

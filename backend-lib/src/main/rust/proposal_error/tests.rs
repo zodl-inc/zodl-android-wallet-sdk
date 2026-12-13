@@ -65,6 +65,42 @@ fn an_unpayable_recipient_is_classified_as_unsupported() {
     }
 }
 
+/// A post-quantum receiver that needs a version 7 transaction is a recipient this wallet cannot
+/// pay with the proposal it was asked for; the version is not reported.
+#[test]
+fn a_post_quantum_receiver_requiring_v7_is_classified_as_unsupported() {
+    let error: BackendError = DataApiError::Proposal(ProposalError::PqReceiverRequiresV7(
+        zcash_primitives::transaction::TxVersion::V6,
+    ));
+
+    let classified = classify(error);
+
+    assert_eq!(classified, ProposalRejection::UnsupportedAddress);
+    assert!(!classified.to_string().contains("V6"), "{classified}");
+}
+
+/// A post-quantum payment below the dust threshold is an invalid amount, and neither the amount
+/// nor the payment's index reaches the message.
+#[test]
+fn a_post_quantum_payment_below_the_dust_threshold_is_an_invalid_amount() {
+    let below = || ProposalError::PqPaymentBelowDustThreshold {
+        payment_index: 3,
+        value: Zatoshis::const_from_u64(56),
+    };
+    let error: BackendError = DataApiError::Proposal(below());
+
+    let classified = classify(error);
+
+    assert_eq!(classified, ProposalRejection::InvalidAmount);
+    assert_eq!(
+        classify_proposal_error(below()),
+        ProposalRejection::InvalidAmount
+    );
+    let rendered = classified.to_string();
+    assert!(!rendered.contains("56"), "{rendered}");
+    assert!(!rendered.contains('3'), "{rendered}");
+}
+
 #[test]
 fn every_form_of_a_transparent_memo_is_classified_alike() {
     let errors: [BackendError; 2] = [
@@ -134,6 +170,7 @@ fn rejections_cross_the_jni_boundary_as_their_fixed_categories() {
             Some("unsupported_address"),
         ),
         (ProposalRejection::SyncRequired, Some("sync_required")),
+        (ProposalRejection::InvalidAmount, Some("invalid_amount")),
         (
             ProposalRejection::InsufficientFunds {
                 available,

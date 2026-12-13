@@ -31,6 +31,15 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `Proposal.usesPqTransparentInputs()` and `Synchronizer.supportsPqSpending`: hooks for the warning before a payment spends PQ transparent funds. Both report "no" until core can spend those funds.
 - `TransactionEncoderException.PqMigration*Exception` for the typed failures of a PQ migration proposal.
 - `WalletAddress.PqTransparent` wraps an encoded post-quantum transparent address (not validated yet).
+- `RustLayerException.SingleUseAddressGapLimitReachedException`: `Synchronizer.getSingleUseTransparentAddress` throws
+  it when the account has reached its gap limit of single-use addresses, so the app can tell the user to wait for
+  earlier deposits to confirm. Every other failure of that call keeps `RustLayerException.GetAddressException`
+  (`SlipstreamSynchronizer` keeps the backend's own exception for those, as before). `RustLayerException` is sealed,
+  so an exhaustive `when` over it needs a branch.
+- `TransactionEncoderException.ProposalInvalidAmountException`: a proposal whose payment to a post-quantum receiver is
+  below the smallest amount such an output may carry (57 zatoshis, the ZIP 273 relay dust threshold) fails with it.
+  Thrown by `proposeTransfer`, `proposeSendMax` and `proposeFulfillingPaymentUri`. Neither the amount nor the
+  recipient is in the message.
 - `MigrationPlanStaleException`: committing a previewed Orchard to Ironwood migration plan that no longer matches the
   wallet's notes, the fee in effect at the commit height (as across the ZIP 2009 fee reduction) or the build height
   throws it from `submitNoteSplit`, `signAndStoreMigrationSchedule`, `createUnsignedNoteSplitPczt`,
@@ -44,14 +53,41 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - `TransactionPool` has a new `PQ_TRANSPARENT` value, so an exhaustive `when` over it needs a branch.
-- The Rust backend builds on the unreleased librustzcash NU8 pre-release generation (librustzcash `5cb957bc`:
-  `zcash_protocol` 0.12.0-pre.1, `zcash_keys` 0.18.0-pre.0, `orchard` 0.17.0-pre.0, `sapling-crypto` 0.10.0-pre.0),
-  with `zodl-slipstream` 0.8.0 (zodl-inc/slipstream-internal `b4b85426`), `pczt_ledger` (zodl-inc/pczt-ledger
-  `1c27fefc`) and `zcash_voting` (zodl-inc/zcash_voting `8bc941e4`) taken from their NU8 branches by
-  `[patch.crates-io]` git revisions. `voting-circuits` and `voting-crypto-deps` (zodl-inc/voting-circuits `60cafc31`)
-  and `zakura-wallet-lib` (zodl-inc/zakura-wallet-libraries `0d3b0c45`) come from git the same way. This state must
+- `SdkSynchronizer.getPqTransparentAddress` and `proposePqMigration` now read the account's Quantum Safe conditions
+  from the Rust layer (seed-derived account, NU8 active at the block after the wallet's chain tip, not mainnet). One
+  switch keeps the move unavailable until librustzcash can give the account's post-quantum address and build the
+  move, so both still answer `null` and `PqMigrationNotActiveException`; `PqMockSynchronizer` is unchanged.
+- The Rust backend builds on the unreleased librustzcash NU8 pre-release generation (librustzcash `e7a3eb01`:
+  `zcash_protocol` 0.12.0-pre.1, `zcash_keys` 0.18.0-pre.1, `zcash_primitives` 0.32.0-pre.1, `zcash_transparent`
+  0.13.0-pre.1, `zcash_address` 0.15.0-pre.1, `orchard` 0.17.0-pre.0, `sapling-crypto` 0.10.0-pre.0), with
+  `zodl-slipstream` 0.8.0 (zodl-inc/slipstream-internal `feature/nu8` at `288a2d2e`), `pczt_ledger`
+  (zodl-inc/pczt-ledger `feature/nu8` at `b2729db9`) and `zcash_voting` (zodl-inc/zcash_voting `bee69b7a`) taken by
+  `[patch.crates-io]` git revisions. `voting-circuits` and `voting-crypto-deps` (zodl-inc/voting-circuits `37095fe6`)
+  and `zakura-wallet-lib` (zodl-inc/zakura-wallet-libraries `6db36418`) come from git the same way. The voting
+  revisions are the heads of open pull requests (zodl-inc/zcash_voting#13, zodl-inc/voting-circuits#7,
+  zodl-inc/zakura-wallet-libraries#7) and must be moved to the merged commits before this is merged. This state must
   not be released. The pinned crates now carry ZIP 333 post-quantum transparent key derivation; the SDK does not use
   it yet. The move also brings:
+  - Two wallet database migrations from upstream, `address_reservation_expiry` and
+    `transparent_utxo_queue_backfill`, run on the first open. Like the earlier one they are irreversible: older builds
+    can no longer open a database a build with them has opened. Swap addresses reserved before the upgrade keep
+    counting toward the gap limit.
+  - Single-use (swap) transparent addresses: a reservation never expires, because the deposit comes from outside the
+    wallet, and a paid address frees its place in the gap only after its payment has 100 confirmations. A reached gap
+    limit is now `RustLayerException.SingleUseAddressGapLimitReachedException`.
+  - Unified addresses whose only receiver is post-quantum: after NU8 a send and a Send Max to one are paid in a
+    version 7 transaction, so the SDK's own refusal of such a Send Max is removed. Before NU8 both still fail with
+    `TransactionEncoderException.ProposalUnsupportedRecipientException`, now as upstream's own refusal. A payment below
+    the post-quantum dust threshold fails with `TransactionEncoderException.ProposalInvalidAmountException`.
+  - Creating a PCZT for a payment to a post-quantum receiver (Ledger, Keystone) fails with
+    `PcztException.CreatePcztFromProposalException`, whose message says a PCZT cannot pay a post-quantum receiver
+    yet; the `unsupported_address` reason is attached as a suppressed exception. Hardware wallets cannot carry
+    post-quantum receivers until librustzcash's PCZT format can.
+  - librustzcash now validates a PCZT when it reads it, and its PCZT roles refuse an invalid one. Every SDK call that
+    takes PCZT bytes (`redactPcztForSigner`, `pcztRequiresSaplingProofs`, `addProofsToPczt`,
+    `createTransactionFromPczt`, the PCZT transaction id, the Keystone batch and the Ledger signing session) fails
+    cleanly on an invalid PCZT, never with a crash. The Ledger session reports it as `InvalidInput`, not as a
+    malformed device reply.
   - NU8 activates on testnet at height 4,726,000 in the Rust layer (mainnet NU8 is still unscheduled), so testnet
     transactions are now built for the NU8 consensus branch (`0x42E13092`). `ZcashNetwork.nu8ActivationHeight` reads
     that height from the Rust layer, so the post-quantum migration entry points see NU8 as active on testnet from

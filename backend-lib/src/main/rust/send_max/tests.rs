@@ -34,13 +34,43 @@ use zcash_client_sqlite::{
 use zcash_keys::address::{Address, UnifiedAddress};
 use zcash_primitives::{
     block::BlockHash,
-    transaction::fees::zip317::{self, GRACE_ACTIONS},
+    transaction::{
+        TxVersion,
+        fees::{
+            transparent::PQ_OUTPUT_DUST_THRESHOLD,
+            zip317::{self, GRACE_ACTIONS},
+        },
+    },
 };
 use zcash_protocol::{
-    consensus::BlockHeight, local_consensus::LocalNetwork, memo::MemoBytes, value::Zatoshis,
+    PoolType, consensus::BlockHeight, local_consensus::LocalNetwork, memo::MemoBytes,
+    value::Zatoshis,
 };
 
 use super::*;
+
+/// A network on which every network upgrade through NU8 activates the block after Sapling, as
+/// upstream's post-quantum tests set it up, so that the wallet can pay a post-quantum P2SH
+/// receiver in a version 7 transaction (Orchard and Ironwood are active as well).
+pub(crate) fn nu8_network() -> LocalNetwork {
+    let after_sapling = TestBuilder::<(), ()>::DEFAULT_NETWORK
+        .sapling
+        .expect("the default test network activates Sapling")
+        + 1;
+    LocalNetwork {
+        blossom: Some(after_sapling),
+        heartwood: Some(after_sapling),
+        canopy: Some(after_sapling),
+        nu5: Some(after_sapling),
+        nu6: Some(after_sapling),
+        nu6_1: Some(after_sapling),
+        nu6_2: Some(after_sapling),
+        nu6_3: Some(after_sapling),
+        nu7: Some(after_sapling),
+        nu8: Some(after_sapling),
+        ..TestBuilder::<(), ()>::DEFAULT_NETWORK
+    }
+}
 
 /// A synthetic wallet with one account, as `zcash_client_backend`'s test harness builds it.
 pub(crate) type TestWallet = TestState<BlockCache, TestDb, LocalNetwork>;
@@ -678,11 +708,35 @@ fn a_memo_to_a_tex_recipient_is_rejected() {
     assert_eq!(error, ProposalRejection::TransparentMemo);
 }
 
-/// A unified address whose only receiver is post-quantum is refused when the send-max is
-/// proposed, exactly as any other recipient with no receiver this wallet can pay, whichever pools
-/// the send-max spends from: upstream's builder cannot build a post-quantum output yet.
+/// After NU8 a unified address whose only receiver is post-quantum is paid by a version 7
+/// transaction: one post-quantum (transparent) output, and the fee is the rest of the balance.
 #[test]
-fn a_post_quantum_only_recipient_is_unsupported() {
+fn a_post_quantum_only_recipient_gets_a_version_7_send_max_after_nu8() {
+    let mut st = wallet_with(nu8_network(), &[Received::Orchard(NOTE_VALUE)]);
+    let recipient = post_quantum_only_recipient(&st);
+
+    let max = propose_max_to(&mut st, recipient);
+
+    assert_eq!(max.proposed_version(), Some(TxVersion::V7));
+    assert_eq!(max.steps().len(), 1);
+    let step = max.steps().first();
+    assert_eq!(step.transaction_request().payments().len(), 1);
+    assert_eq!(
+        step.payment_pools().values().collect::<Vec<_>>(),
+        vec![&PoolType::TRANSPARENT]
+    );
+    assert_eq!(
+        payment_total(&max) + total_fee(&max),
+        Some(Zatoshis::const_from_u64(NOTE_VALUE))
+    );
+    assert_eq!(spent_notes(&max).len(), 1);
+}
+
+/// Before NU8 the same recipient is refused when the send-max is proposed, as any recipient with
+/// no receiver this wallet can pay, whichever pools the send-max spends from. The refusal is
+/// upstream's own (the input selector's), not one this crate makes.
+#[test]
+fn a_post_quantum_only_recipient_is_unsupported_before_nu8() {
     let mut st = funded_wallet(Received::Orchard);
     let recipient = post_quantum_only_recipient(&st);
     assert!(
@@ -706,24 +760,56 @@ fn a_post_quantum_only_recipient_is_unsupported() {
     }
 }
 
-/// Only a unified address whose sole receiver is post-quantum counts as post-quantum only; every
-/// other recipient shape is left to upstream.
+/// Before NU8 an ordinary transfer to a unified address whose only receiver is post-quantum is
+/// refused exactly as the send-max is: no receiver this wallet can pay. Its message does not name
+/// the address.
 #[test]
-fn only_a_post_quantum_only_unified_address_is_post_quantum_only() {
-    let st = funded_wallet(Received::Orchard);
-    assert!(!is_post_quantum_only(
-        st.network(),
-        &external_recipient(&st)
-    ));
-    assert!(!is_post_quantum_only(
-        st.network(),
-        &transparent_only_unified_recipient(&st)
-    ));
-    assert!(!is_post_quantum_only(st.network(), &sapling_recipient(&st)));
-    assert!(is_post_quantum_only(
-        st.network(),
-        &post_quantum_only_recipient(&st)
-    ));
+fn a_transfer_to_a_post_quantum_only_address_is_unsupported_before_nu8() {
+    let mut st = funded_wallet(Received::Orchard);
+    let recipient = post_quantum_only_recipient(&st);
+    let encoded = recipient.encode();
+
+    let error = try_propose_payment(
+        &mut st,
+        recipient,
+        Zatoshis::const_from_u64(NOTE_VALUE / 2),
+        None,
+    )
+    .expect_err("a post-quantum receiver cannot be paid before NU8");
+
+    assert_eq!(error, ProposalRejection::UnsupportedAddress);
+    assert!(!error.to_string().contains(&encoded), "{error}");
+}
+
+/// Once NU8 is active a post-quantum receiver is payable, but not below the smallest amount a
+/// post-quantum output may carry. Upstream refuses such a payment only while the change strategy
+/// rejects dust, which the SDK's strategy does (`zip317_helper`), so this pins that choice. The
+/// refusal is an invalid amount whose message names neither the amount nor the address.
+#[test]
+fn a_transfer_below_the_post_quantum_dust_threshold_is_an_invalid_amount_after_nu8() {
+    let mut st = wallet_with(nu8_network(), &[Received::Orchard(NOTE_VALUE)]);
+    let recipient = post_quantum_only_recipient(&st);
+    let encoded = recipient.encode();
+    let threshold = PQ_OUTPUT_DUST_THRESHOLD.into_u64();
+    let below = threshold - 1;
+
+    let error = try_propose_payment(
+        &mut st,
+        recipient.clone(),
+        Zatoshis::const_from_u64(below),
+        None,
+    )
+    .expect_err("a post-quantum output below the dust threshold is refused");
+
+    assert_eq!(error, ProposalRejection::InvalidAmount);
+    assert_eq!(error.rejection_reason(), Some("invalid_amount"));
+    let rendered = error.to_string();
+    assert!(!rendered.contains(&encoded), "{rendered}");
+    assert!(!rendered.contains(&below.to_string()), "{rendered}");
+
+    let proposal = try_propose_payment(&mut st, recipient, PQ_OUTPUT_DUST_THRESHOLD, None)
+        .expect("a post-quantum output of the dust threshold itself is proposed");
+    assert_eq!(proposal.proposed_version(), Some(TxVersion::V7));
 }
 
 #[test]

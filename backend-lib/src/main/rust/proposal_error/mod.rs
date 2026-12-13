@@ -47,8 +47,12 @@ pub(crate) enum ProposalRejection {
     },
     /// A memo was given for a recipient that cannot receive one.
     TransparentMemo,
-    /// The recipient has no receiver this wallet is able to pay.
+    /// The recipient has no receiver this wallet is able to pay. Before NU8 that includes a
+    /// unified address whose only receiver is post-quantum.
     UnsupportedAddress,
+    /// A payment is below the smallest amount a post-quantum output may carry (the relay dust
+    /// threshold of ZIP 273). Neither the amount nor the payment's index is reported.
+    InvalidAmount,
     /// The wallet has not scanned enough of the chain to propose a transaction.
     SyncRequired,
     /// Any other failure.
@@ -65,6 +69,7 @@ impl ProposalRejection {
             ProposalRejection::TransactionTooLarge => Some("transaction_too_large"),
             ProposalRejection::TransparentMemo => Some("transparent_memo"),
             ProposalRejection::UnsupportedAddress => Some("unsupported_address"),
+            ProposalRejection::InvalidAmount => Some("invalid_amount"),
             ProposalRejection::SyncRequired => Some("sync_required"),
             ProposalRejection::InsufficientFunds { .. }
             | ProposalRejection::ExceedsSizeBound { .. }
@@ -112,6 +117,12 @@ impl fmt::Display for ProposalRejection {
             }
             ProposalRejection::UnsupportedAddress => {
                 write!(f, "The recipient has no receiver this wallet can pay")
+            }
+            ProposalRejection::InvalidAmount => {
+                write!(
+                    f,
+                    "The amount is below the smallest a post-quantum output may carry"
+                )
             }
             ProposalRejection::SyncRequired => {
                 write!(f, "The wallet must sync before proposing a transaction")
@@ -165,6 +176,14 @@ pub(crate) fn classify_proposal_error(error: ProposalError) -> ProposalRejection
     match error {
         ProposalError::TransactionTooLarge { .. } => ProposalRejection::TransactionTooLarge,
         ProposalError::Zip321(error) => classify_zip321_error(error),
+        // A post-quantum receiver is payable only by a version 7 transaction, and upstream raises
+        // this once NU8 is active for a proposal pinned to another version. The wallet never pins
+        // one, so no path reaches it today; before NU8 the input selector refuses the address
+        // instead (`GreedyInputSelectorError::UnsupportedAddress`, see [`classify`]).
+        ProposalError::PqReceiverRequiresV7(_) => ProposalRejection::UnsupportedAddress,
+        // The amount and the payment's index are the user's own payment, and stay out of the
+        // message.
+        ProposalError::PqPaymentBelowDustThreshold { .. } => ProposalRejection::InvalidAmount,
         other => ProposalRejection::Other(other.to_string()),
     }
 }

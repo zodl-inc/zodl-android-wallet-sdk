@@ -1,10 +1,12 @@
 package cash.z.ecc.android.sdk.internal.ext
 
+import cash.z.ecc.android.sdk.exception.RustLayerException
 import cash.z.ecc.android.sdk.exception.TransactionEncoderException
 import cash.z.ecc.android.sdk.internal.Twig
 import cash.z.ecc.android.sdk.internal.jni.ProposalInsufficientFundsException
 import cash.z.ecc.android.sdk.internal.jni.ProposalRejectedException
 import cash.z.ecc.android.sdk.internal.jni.ProposalSizeBoundException
+import cash.z.ecc.android.sdk.internal.jni.SingleUseAddressGapLimitReachedException
 
 @Suppress("SwallowedException", "TooGenericExceptionCaught")
 internal inline fun <R> tryNull(block: () -> R): R? =
@@ -153,6 +155,10 @@ private fun Throwable.toRejectedProposalException(): TransactionEncoderException
             TransactionEncoderException.ProposalUnsupportedRecipientException(this)
         }
 
+        ProposalRejectedException.INVALID_AMOUNT -> {
+            TransactionEncoderException.ProposalInvalidAmountException(this)
+        }
+
         ProposalRejectedException.SYNC_REQUIRED -> {
             TransactionEncoderException.ProposalSyncRequiredException(this)
         }
@@ -183,3 +189,16 @@ internal fun Throwable.toProposalException(
         } else {
             fallback(this)
         }
+
+/**
+ * Maps a failed `getSingleUseTransparentAddress` call onto its typed exception: a
+ * [SingleUseAddressGapLimitReachedException] within the first [CAUSE_CHAIN_MAX_DEPTH] links of the cause chain
+ * becomes [RustLayerException.SingleUseAddressGapLimitReachedException], anything else
+ * [RustLayerException.GetAddressException].
+ */
+internal fun Throwable.toSingleUseAddressException(): RustLayerException =
+    if (causeChain().any { it is SingleUseAddressGapLimitReachedException }) {
+        RustLayerException.SingleUseAddressGapLimitReachedException(this)
+    } else {
+        RustLayerException.GetAddressException(this)
+    }

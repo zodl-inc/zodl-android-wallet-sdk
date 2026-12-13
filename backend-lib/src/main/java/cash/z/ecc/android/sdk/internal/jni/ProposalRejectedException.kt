@@ -9,8 +9,8 @@ import androidx.annotation.Keep
  * Ironwood migration proposals do not throw it.
  *
  * [reason] is one of the fixed categories reported by `lib.rs` ([TRANSACTION_TOO_LARGE],
- * [TRANSPARENT_MEMO], [UNSUPPORTED_ADDRESS], [SYNC_REQUIRED]). Neither it nor the message ever
- * contains the recipient or the memo.
+ * [TRANSPARENT_MEMO], [UNSUPPORTED_ADDRESS], [INVALID_AMOUNT], [SYNC_REQUIRED]). Neither it nor the
+ * message ever contains the recipient, the memo or the amount.
  *
  * Constructed from native code, which is why it must be kept: the class name and the `(String)`
  * constructor signature are part of the JNI contract with `throw_proposal_rejection` in `lib.rs`.
@@ -28,6 +28,9 @@ class ProposalRejectedException(
 
         /** The recipient has no receiver the wallet is able to pay. */
         const val UNSUPPORTED_ADDRESS = "unsupported_address"
+
+        /** A payment is below the smallest amount a post-quantum output may carry. */
+        const val INVALID_AMOUNT = "invalid_amount"
 
         /** The wallet has not scanned enough of the chain to propose a transaction. */
         const val SYNC_REQUIRED = "sync_required"

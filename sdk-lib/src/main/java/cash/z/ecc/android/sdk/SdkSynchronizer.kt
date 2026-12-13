@@ -37,6 +37,7 @@ import cash.z.ecc.android.sdk.internal.jni.RustBackend
 import cash.z.ecc.android.sdk.internal.ledger.LedgerPcztSigner
 import cash.z.ecc.android.sdk.internal.ledger.TypesafeLedgerBackendImpl
 import cash.z.ecc.android.sdk.internal.model.LazyTorClient
+import cash.z.ecc.android.sdk.internal.model.QuantumSafeGate
 import cash.z.ecc.android.sdk.internal.model.TorDormantMode
 import cash.z.ecc.android.sdk.internal.model.TorHttp
 import cash.z.ecc.android.sdk.internal.model.TreeState
@@ -1250,25 +1251,58 @@ class SdkSynchronizer private constructor(
         )
 
     /**
-     * RUST-PQ(address): replace with the backend call that returns the account's unified address built from
-     * `UnifiedAddressRequest::PQ_P2SH_ONLY` (zcash_keys, ZIP 273: a Revision 2 unified address with only the typecode
-     * 0x04 receiver, encoded `tu...`). Always the same address. Expected: a non-null `tu...` string once NU8 is active
-     * and the account has PQ keys; `null` before that.
+     * Whether the move to a post-quantum (Quantum Safe) address is available for [account]: the account is derived
+     * from the seed, NU8 is active at the block after the wallet's chain tip, the network is not mainnet (the
+     * backend's `quantumSafeConditions`), and [QuantumSafeGate] allows the move at all. A failed read of the
+     * conditions, such as an account that is not in the wallet, is "not available".
      */
-    override suspend fun getPqTransparentAddress(account: Account): String? = null
+    @Suppress("TooGenericExceptionCaught")
+    private suspend fun isQuantumSafeAvailable(account: Account): Boolean {
+        val conditions =
+            try {
+                backend.getQuantumSafeConditions(account.accountUuid)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: RuntimeException) {
+                Twig.warn(e) { "Unable to read the Quantum Safe conditions" }
+                null
+            }
+        return QuantumSafeGate.isAvailable(conditions)
+    }
 
     /**
-     * RUST-PQ(proposal): replace with the backend call that proposes the migration. Core needs (1) a PQ output in the
-     * builder, today `Error::ProposalNotSupported` for `TransparentReceiver::PqP2sh` (librustzcash#3435), (2) PQ
-     * transparent funds visible to the wallet for the source side. Expected: one-step proposal whose inputs are the
-     * chosen pools (so [Proposal.amountDrawnFrom] works), one payment to [getPqTransparentAddress], fee in
-     * [Proposal.totalFeeRequired] (ZIP 317, about 2_000 to 15_000 zatoshi), change back to Ironwood for a partial
-     * shielded move. Run [validatePqSources] before the call, it needs no core support.
+     * `null` while the move is not available for [account] (see [isQuantumSafeAvailable]); that is always the case
+     * until [QuantumSafeGate.IS_MOVE_BUILDABLE] is switched on.
+     *
+     * RUST-PQ(address), UPSTREAM(lrz): account post-quantum address in the wallet (COR-3357). Once available, return
+     * the backend's account address built from `UnifiedAddressRequest::PQ_P2SH_ONLY` (zcash_keys, ZIP 273: a Revision 2
+     * unified address with only the typecode 0x04 receiver, encoded `tu...`). Always the same address. Until
+     * librustzcash keeps that address in the wallet there is none to return, so an available move still yields `null`.
+     */
+    override suspend fun getPqTransparentAddress(account: Account): String? {
+        if (!isQuantumSafeAvailable(account)) return null
+        return null
+    }
+
+    /**
+     * Throws [TransactionEncoderException.PqMigrationNotActiveException] while the move is not available for [account]
+     * (see [isQuantumSafeAvailable]); that is always the case until [QuantumSafeGate.IS_MOVE_BUILDABLE] is switched on.
+     *
+     * RUST-PQ(proposal), UPSTREAM(lrz): the move (COR-3362). Once available, replace with the backend call that
+     * proposes the migration. Core needs (1) a PQ output in the builder for the account's own post-quantum address
+     * (librustzcash pays a post-quantum receiver in a V7 transaction after NU8 at e7a3eb01, but the wallet has no such
+     * address of its own yet, COR-3357), (2) PQ transparent funds visible to the wallet for the source side.
+     * Expected: one-step proposal whose inputs are the chosen pools (so [Proposal.amountDrawnFrom] works), one payment
+     * to [getPqTransparentAddress], fee in [Proposal.totalFeeRequired] (ZIP 317, about 2_000 to 15_000 zatoshi), change
+     * back to Ironwood for a partial shielded move. Run [validatePqSources] before the call, it needs no core support.
      */
     override suspend fun proposePqMigration(
         account: Account,
         sources: Map<TransactionPool, PqDraw>
-    ): Proposal = throw TransactionEncoderException.PqMigrationNotActiveException
+    ): Proposal {
+        if (!isQuantumSafeAvailable(account)) throw TransactionEncoderException.PqMigrationNotActiveException
+        throw TransactionEncoderException.PqMigrationNotActiveException
+    }
 
     // The backend's JNI failures are plain `RuntimeException`s. Cancellation is one too, so it is rethrown first.
     @Suppress("TooGenericExceptionCaught", "SwallowedException")
@@ -1338,6 +1372,7 @@ class SdkSynchronizer private constructor(
         TransactionEncoderException.ProposalSyncRequiredException::class,
         TransactionEncoderException.ProposalRecipientCannotReceiveMemoException::class,
         TransactionEncoderException.ProposalUnsupportedRecipientException::class,
+        TransactionEncoderException.ProposalInvalidAmountException::class,
         TransactionEncoderException.ProposalFromParametersException::class
     )
     override suspend fun proposeSendMax(

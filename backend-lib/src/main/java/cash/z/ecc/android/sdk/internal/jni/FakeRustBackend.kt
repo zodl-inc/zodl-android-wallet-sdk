@@ -7,6 +7,7 @@ import cash.z.ecc.android.sdk.internal.model.JniAccount
 import cash.z.ecc.android.sdk.internal.model.JniAccountKeyOverlap
 import cash.z.ecc.android.sdk.internal.model.JniAccountUsk
 import cash.z.ecc.android.sdk.internal.model.JniBlockMeta
+import cash.z.ecc.android.sdk.internal.model.JniQuantumSafeConditions
 import cash.z.ecc.android.sdk.internal.model.JniRewindResult
 import cash.z.ecc.android.sdk.internal.model.JniScanRange
 import cash.z.ecc.android.sdk.internal.model.JniScanSummary
@@ -271,6 +272,10 @@ class FakeRustBackend(
     }
 
     override suspend fun getSingleUseTransparentAddress(accountUuid: ByteArray): JniSingleUseTransparentAddress {
+        error("Intentionally not implemented in mocked FakeRustBackend implementation.")
+    }
+
+    override suspend fun getQuantumSafeConditions(accountUuid: ByteArray): JniQuantumSafeConditions {
         error("Intentionally not implemented in mocked FakeRustBackend implementation.")
     }
 

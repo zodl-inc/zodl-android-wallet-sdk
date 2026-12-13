@@ -3,8 +3,10 @@ package cash.z.ecc.android.sdk.internal
 import cash.z.ecc.android.sdk.exception.InitializeException
 import cash.z.ecc.android.sdk.exception.RustLayerException
 import cash.z.ecc.android.sdk.internal.ext.clearContents
+import cash.z.ecc.android.sdk.internal.ext.toSingleUseAddressException
 import cash.z.ecc.android.sdk.internal.model.JniBlockMeta
 import cash.z.ecc.android.sdk.internal.model.JniSubtreeRoot
+import cash.z.ecc.android.sdk.internal.model.QuantumSafeConditions
 import cash.z.ecc.android.sdk.internal.model.RewindResult
 import cash.z.ecc.android.sdk.internal.model.ScanRange
 import cash.z.ecc.android.sdk.internal.model.ScanSummary
@@ -250,7 +252,10 @@ internal class TypesafeBackendImpl(
             SingleUseTransparentAddress.new(backend.getSingleUseTransparentAddress(accountUuid.value))
         }.onFailure {
             Twig.warn(it) { "Currently unable to get single-use transparent address" }
-        }.getOrElse { throw RustLayerException.GetAddressException(it) }
+        }.getOrElse { throw it.toSingleUseAddressException() }
+
+    override suspend fun getQuantumSafeConditions(accountUuid: AccountUuid): QuantumSafeConditions =
+        QuantumSafeConditions.new(backend.getQuantumSafeConditions(accountUuid.value))
 
     override suspend fun getNextAvailableAddress(
         account: Account,

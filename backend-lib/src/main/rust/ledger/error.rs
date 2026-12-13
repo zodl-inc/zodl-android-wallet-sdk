@@ -23,10 +23,13 @@ use jni::{
 };
 use pczt_ledger::{
     apdu::StatusWord,
+    apply::ApplyError,
     framing::FramingError,
     limits::LimitViolation,
     pairing::{InvalidDeviceIdentity, PairingError},
+    plan::PlanError,
     session::{LedgerViolation, SessionError},
+    shape::ShapeError,
 };
 use tracing::error;
 
@@ -38,6 +41,13 @@ const JNI_LEDGER_EXCEPTION: &str =
 /// `JniLedgerException(kind: Int, statusWord: Int, isTransient: Boolean, isRestartable: Boolean,
 /// reason: String?)`.
 const JNI_LEDGER_EXCEPTION_CTOR: &str = "(IIZZLjava/lang/String;)V";
+
+/// The reason for a PCZT that decodes but fails librustzcash's validation. The validation error's
+/// own rendering is not used: the PCZT's contents are not for an error message.
+pub(crate) const INVALID_PCZT: &str = "the PCZT is invalid";
+
+/// The reason for bytes that do not decode as a PCZT at all.
+pub(crate) const UNPARSED_PCZT: &str = "the transaction bytes are not a PCZT";
 
 /// The status word slot's value when the failure carries none.
 const NO_STATUS_WORD: i32 = -1;
@@ -131,6 +141,12 @@ impl LedgerError {
         LedgerError::new(Kind::InvalidInput).with_reason(reason)
     }
 
+    /// A PCZT that librustzcash's validation refuses: invalid input, never a malformed reply,
+    /// whichever stage of the session found it.
+    pub(crate) fn invalid_pczt() -> Self {
+        LedgerError::invalid_input(INVALID_PCZT)
+    }
+
     /// A reply that does not have the shape the protocol promises, with fixed text.
     pub(crate) fn malformed_reply(reason: &'static str) -> Self {
         LedgerError::new(Kind::MalformedReply).with_reason(reason)
@@ -153,9 +169,18 @@ impl LedgerError {
     /// `LedgerSignSession::is_restartable` after the failure; construction failures pass `false`.
     pub(crate) fn from_session(error: &SessionError, restartable: bool) -> Self {
         let mapped = match error {
-            SessionError::Parse(_) => {
-                LedgerError::invalid_input("the transaction bytes are not a PCZT")
+            SessionError::Parse(_) => LedgerError::invalid_input(UNPARSED_PCZT),
+            // The PCZT itself is what librustzcash refuses, so no other verdict applies, even
+            // when the same pass found other violations too.
+            SessionError::Validation(violations)
+                if violations
+                    .iter()
+                    .any(|v| matches!(v, LedgerViolation::Plan(PlanError::InvalidPczt(_)))) =>
+            {
+                LedgerError::invalid_pczt()
             }
+            SessionError::Shape(ShapeError::InvalidPczt(_))
+            | SessionError::Apply(ApplyError::InvalidPczt(_)) => LedgerError::invalid_pczt(),
             // A plan refused only because the connected app predates the instructions it needs,
             // or would hash a displayed memo wrongly (fixed by updating the app to v3.9.4), is
             // the app's age, not the transaction's shape. Every violation has to be an app-age

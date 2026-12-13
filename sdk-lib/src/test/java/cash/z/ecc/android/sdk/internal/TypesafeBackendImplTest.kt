@@ -1,10 +1,14 @@
 package cash.z.ecc.android.sdk.internal
 
+import cash.z.ecc.android.sdk.exception.RustLayerException
 import cash.z.ecc.android.sdk.fixture.AccountFixture
 import cash.z.ecc.android.sdk.internal.jni.JNI_ACCOUNT_KEY_OVERLAP_WOULD_UPGRADE
+import cash.z.ecc.android.sdk.internal.jni.SingleUseAddressGapLimitReachedException
 import cash.z.ecc.android.sdk.internal.model.JniAccount
 import cash.z.ecc.android.sdk.internal.model.JniAccountKeyOverlap
+import cash.z.ecc.android.sdk.internal.model.JniQuantumSafeConditions
 import cash.z.ecc.android.sdk.internal.model.JniUnifiedSpendingKey
+import cash.z.ecc.android.sdk.internal.model.QuantumSafeConditions
 import cash.z.ecc.android.sdk.model.Account
 import cash.z.ecc.android.sdk.model.AccountKeyOverlap
 import cash.z.ecc.android.sdk.model.Proposal
@@ -20,8 +24,10 @@ import org.mockito.Mockito.`when`
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 
 class TypesafeBackendImplTest {
     @Test
@@ -113,6 +119,56 @@ class TypesafeBackendImplTest {
 
             TypesafeBackendImpl(backend).setAccountName(accountUuid, RENAMED_ACCOUNT_NAME)
             verify(backend).setAccountName(accountUuid.value, RENAMED_ACCOUNT_NAME)
+        }
+
+    @Test
+    fun a_reached_gap_limit_is_its_own_typed_exception() =
+        runBlocking {
+            val accountUuid = AccountFixture.new().accountUuid
+            val backend = mock(Backend::class.java)
+            val cause = SingleUseAddressGapLimitReachedException("gap limit reached")
+            `when`(backend.getSingleUseTransparentAddress(accountUuid.value)).thenThrow(cause)
+
+            val exception =
+                assertFailsWith<RustLayerException.SingleUseAddressGapLimitReachedException> {
+                    TypesafeBackendImpl(backend).getSingleUseTransparentAddress(accountUuid)
+                }
+
+            assertSame(cause, exception.cause)
+        }
+
+    @Test
+    fun any_other_single_use_address_failure_stays_a_get_address_exception() =
+        runBlocking {
+            val accountUuid = AccountFixture.new().accountUuid
+            val backend = mock(Backend::class.java)
+            val cause = RuntimeException("Error while generating one-time-use address")
+            `when`(backend.getSingleUseTransparentAddress(accountUuid.value)).thenThrow(cause)
+
+            val exception =
+                assertFailsWith<RustLayerException.GetAddressException> {
+                    TypesafeBackendImpl(backend).getSingleUseTransparentAddress(accountUuid)
+                }
+
+            assertSame(cause, exception.cause)
+        }
+
+    @Test
+    fun quantum_safe_conditions_are_read_for_the_account_and_mapped() =
+        runBlocking {
+            val accountUuid = AccountFixture.new().accountUuid
+            val backend = mock(Backend::class.java)
+            `when`(backend.getQuantumSafeConditions(accountUuid.value))
+                .thenReturn(
+                    JniQuantumSafeConditions(isSeedAccount = true, isUpgradeActive = false, isNetworkSupported = true)
+                )
+
+            val conditions = TypesafeBackendImpl(backend).getQuantumSafeConditions(accountUuid)
+
+            assertEquals(
+                QuantumSafeConditions(isSeedAccount = true, isUpgradeActive = false, isNetworkSupported = true),
+                conditions
+            )
         }
 
     /**

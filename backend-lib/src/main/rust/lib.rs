@@ -50,7 +50,7 @@ use zcash_client_backend::{
         WalletRead, WalletSummary, WalletWrite, Zip32Derivation,
         anchor_retention::AnchorRetentionInterval,
         chain::{CommitmentTreeRoot, ScanSummary, scan_cached_blocks},
-        error::Error as DataApiError,
+        error::{Error as DataApiError, PcztError},
         scanning::{ScanPriority, ScanRange},
         wallet::{
             self, SignerView, create_pczt_from_proposal, create_proposed_transactions,
@@ -71,7 +71,7 @@ use zcash_client_backend::{
         DormantMode,
         http::{HttpError, cryptex},
     },
-    wallet::{Exposure, GapMetadata, NoteId, OvkPolicy, WalletTransparentOutput},
+    wallet::{Exposure, NoteId, OvkPolicy, WalletTransparentOutput},
     zip321::{Payment, TransactionRequest},
 };
 use zcash_client_sqlite::{
@@ -136,10 +136,14 @@ mod ohttp_config;
 mod ohttp_hosts;
 mod payment_uri;
 mod pczt_txid;
+#[cfg(test)]
+mod pczt_validation_tests;
 mod proposal_error;
 mod proving;
+mod quantum_safe;
 mod send_max;
 mod signer_budget;
+mod single_use_address;
 mod size_bound;
 mod tor;
 mod tor_http;
@@ -1155,6 +1159,12 @@ fn encode_single_use_taddr<'a>(
 
 /// Generates and returns an ephemeral address for one-time use, such as when receiving a swap from
 /// a decentralized exchange.
+///
+/// A reservation never expires: an unpaid single-use address keeps counting toward the gap
+/// limit, and a paid one frees the window only after its payment has 100 confirmations. When the
+/// account has reached the gap limit, the call throws the typed
+/// `SingleUseAddressGapLimitReachedException`; every other failure is the generic
+/// `RuntimeException`.
 #[unsafe(no_mangle)]
 pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_getSingleUseTaddr<'local>(
     mut env: JNIEnv<'local>,
@@ -1169,41 +1179,83 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_getSingle
         let mut db_data = wallet_db(system_rng(), env, network, db_data)?;
         let account_uuid = account_id_from_jni(env, account_uuid)?;
 
-        match db_data.reserve_next_n_ephemeral_addresses(account_uuid, 1) {
-            Ok(addrs) => {
-                if let Some((addr, meta)) = addrs.first() {
-                    match meta.exposure() {
-                        Exposure::Exposed {
-                            gap_metadata:
-                                GapMetadata::InGap {
-                                    gap_position,
-                                    gap_limit,
-                                },
-                            ..
-                        } => Ok(encode_single_use_taddr(
-                            env,
-                            &network,
-                            addr,
-                            gap_position,
-                            gap_limit,
-                        )?
-                        .into_raw()),
-                        _ => Err(anyhow!(
-                            "Exposure metadata invalid for a newly generated address."
-                        )),
+        let (addr, gap_position, gap_limit) =
+            single_use_address::reserve_single_use_address(&mut db_data, account_uuid)
+                .inspect_err(|e| {
+                    if e.downcast_ref::<single_use_address::GapLimitReached>()
+                        .is_some()
+                    {
+                        throw_gap_limit_reached(env, e);
                     }
-                } else {
-                    Err(anyhow!("Unable to reserve a new one-time-use address"))
-                }
-            }
-            Err(e) => Err(anyhow!(
-                "Error while generating one-time-use address: {}",
-                e
-            )),
-        }
+                })?;
+        Ok(encode_single_use_taddr(env, &network, &addr, gap_position, gap_limit)?.into_raw())
     });
 
     unwrap_exc_or(&mut env, res, ptr::null_mut())
+}
+
+/// The Kotlin class [`Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_quantumSafeConditions`]
+/// returns. Its `(boolean, boolean, boolean)` constructor is part of the JNI contract.
+const QUANTUM_SAFE_CONDITIONS_CLASS: &str =
+    "cash/z/ecc/android/sdk/internal/model/JniQuantumSafeConditions";
+
+/// Returns the conditions for the move to a post-quantum (Quantum Safe) address to be available
+/// for the account: whether it is derived from the wallet's seed, whether NU8 is active at the
+/// block after the wallet's chain tip (never, for a wallet that has not scanned), and whether the
+/// network is not mainnet (see [`quantum_safe::quantum_safe_conditions`]).
+///
+/// Throws a `RuntimeException` when `account_uuid` is not an account of the wallet, or the wallet
+/// cannot be read.
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_quantumSafeConditions<
+    'local,
+>(
+    mut env: JNIEnv<'local>,
+    _: JClass<'local>,
+    db_data: JString<'local>,
+    account_uuid: JByteArray<'local>,
+    network_id: jint,
+) -> jobject {
+    let res = catch_unwind(&mut env, |env| {
+        let _span = tracing::info_span!("RustBackend.quantumSafeConditions").entered();
+        let network = parse_network(network_id)?;
+        let db_data = wallet_db(system_rng(), env, network, db_data)?;
+        let account_uuid = account_id_from_jni(env, account_uuid)?;
+
+        let conditions = quantum_safe::quantum_safe_conditions(&db_data, &network, account_uuid)?;
+        let to_jni = |value: bool| if value { JNI_TRUE } else { JNI_FALSE };
+        Ok(env
+            .new_object(
+                QUANTUM_SAFE_CONDITIONS_CLASS,
+                "(ZZZ)V",
+                &[
+                    JValue::Bool(to_jni(conditions.is_seed_account)),
+                    JValue::Bool(to_jni(conditions.is_upgrade_active)),
+                    JValue::Bool(to_jni(conditions.is_network_supported)),
+                ],
+            )?
+            .into_raw())
+    });
+    unwrap_exc_or(&mut env, res, ptr::null_mut())
+}
+
+/// The JVM class thrown when the account has reached its gap limit of single-use addresses. Its
+/// `(String)` constructor is part of the JNI contract with the Kotlin class.
+const GAP_LIMIT_REACHED_EXCEPTION_CLASS: &str =
+    "cash/z/ecc/android/sdk/internal/jni/SingleUseAddressGapLimitReachedException";
+
+/// Throws the typed `SingleUseAddressGapLimitReachedException` for `error`, whose message carries
+/// neither an address nor an index (see [`single_use_address::GapLimitReached`]).
+fn throw_gap_limit_reached(env: &mut JNIEnv, error: &anyhow::Error) {
+    let message = error.to_string();
+    utils::exception::throw_object(env, GAP_LIMIT_REACHED_EXCEPTION_CLASS, |env| {
+        let message = env.new_string(message)?;
+        env.new_object(
+            GAP_LIMIT_REACHED_EXCEPTION_CLASS,
+            "(Ljava/lang/String;)V",
+            &[JValue::Object(&message)],
+        )
+    });
 }
 
 bitflags! {
@@ -2825,6 +2877,8 @@ fn zip317_helper<DbT>(
             StandardFeeRule::Zip317,
             change_memo,
             ShieldedPool::Orchard,
+            // Rejecting dust is also what makes upstream refuse a post-quantum payment below the
+            // post-quantum dust threshold instead of proposing it (pinned in `send_max`'s tests).
             DustOutputPolicy::default(),
             split_policy,
         ),
@@ -3206,6 +3260,10 @@ const ANCHOR_NOT_FOUND_EXCEPTION_CLASS: &str =
 /// typed throw wins when it succeeds and the generic `RuntimeException` remains the fallback
 /// when it does not.
 ///
+/// A PCZT that would have to pay a post-quantum receiver ([`PcztError::PqReceiverNotSupported`])
+/// fails with a fixed message saying so, and the `unsupported_address`
+/// `ProposalRejectedException` attached as a suppressed exception.
+///
 /// A [`ProposalError::TransactionTooLarge`] failure is thrown as exactly the generic
 /// `RuntimeException`, with exactly the message, that every other failure gets, so no caller
 /// sees a different exception; the `transaction_too_large` `ProposalRejectedException` is
@@ -3234,6 +3292,25 @@ where
                 ],
             )
         });
+    }
+    // UPSTREAM(lrz): PCZT support for post-quantum receivers. Until librustzcash can put a
+    // post-quantum output in a PCZT, a hardware wallet (Ledger, Keystone) cannot pay a unified
+    // address whose only receiver is post-quantum. The failure keeps the generic exception and
+    // gets a fixed message, with `unsupported_address` attached as a suppressed reason, so a
+    // caller can tell it apart without matching text.
+    if let DataApiError::Pczt(PcztError::PqReceiverNotSupported) = &e {
+        debug!("{context}: {e}");
+        let error = anyhow!(
+            "{}: a PCZT cannot pay a post-quantum receiver yet, so a hardware wallet cannot sign \
+             this payment",
+            context
+        );
+        throw_with_suppressed_rejection(
+            env,
+            &error.to_string(),
+            &ProposalRejection::UnsupportedAddress,
+        );
+        return error;
     }
     let error = anyhow!("{}: {}", context, e);
     if let DataApiError::Proposal(ProposalError::TransactionTooLarge { .. }) = &e {
@@ -3748,7 +3825,7 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_requiresS
 
         let pczt = parse_pczt(env, pczt)?;
 
-        let prover = Prover::new(pczt);
+        let prover = Prover::new(pczt).map_err(|e| anyhow!("the PCZT is invalid: {e:?}"))?;
 
         Ok(if prover.requires_sapling_proofs() {
             JNI_TRUE
@@ -3792,7 +3869,7 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_addProofs
                 .map(|bundle_version| bundle_version.circuit_version())
         };
 
-        let mut prover = Prover::new(pczt);
+        let mut prover = Prover::new(pczt).map_err(|e| anyhow!("the PCZT is invalid: {e:?}"))?;
 
         if prover.requires_orchard_proof() {
             let circuit_version = circuit_version_for(orchard::ValuePool::Orchard).ok_or_else(|| {
@@ -5575,8 +5652,14 @@ fn parse_treestate(env: &JNIEnv, treestate: JByteArray) -> anyhow::Result<TreeSt
 }
 
 fn parse_pczt(env: &JNIEnv, pczt: JByteArray) -> anyhow::Result<Pczt> {
-    Pczt::parse(&utils::java_bytes_to_rust(env, &pczt)?)
-        .map_err(|e| anyhow!("Invalid PCZT: {:?}", e))
+    parse_pczt_bytes(&utils::java_bytes_to_rust(env, &pczt)?)
+}
+
+/// Parses PCZT bytes for a JNI entry point. `Pczt::parse` validates what it decodes, so a PCZT
+/// that decodes but breaks one of librustzcash's invariants is refused here, with the generic
+/// exception, and never reaches a role that would refuse it later.
+fn parse_pczt_bytes(bytes: &[u8]) -> anyhow::Result<Pczt> {
+    Pczt::parse(bytes).map_err(|e| anyhow!("Invalid PCZT: {:?}", e))
 }
 
 fn parse_ufvk(

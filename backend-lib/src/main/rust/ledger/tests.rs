@@ -17,10 +17,13 @@ use pczt::{
 use pczt_ledger::{
     Network as LedgerNetwork,
     apdu::{Ins, StatusWord, encode::SIGHASH_ALL},
+    apply::ApplyError,
     framing::{self, BleFrameSize, Deframer},
     limits::{LimitViolation, Section},
     pairing::{DeviceIdentity, PairingError},
+    plan::PlanError,
     session::{LedgerViolation, PumpStep, SessionError, SessionStatus, Stage},
+    shape::ShapeError,
 };
 use transparent::bundle::{OutPoint, TxOut};
 use zcash_address::unified::{self, Encoding as _};
@@ -55,7 +58,7 @@ use zcash_protocol::{
 
 use super::{
     account_keys::{check_ufvk_device_identity, displayed_unified_address},
-    error::{Kind, LedgerError},
+    error::{INVALID_PCZT, Kind, LedgerError},
     handles::Registry,
     session::{PreparedSession, SessionRequest, new_sign_session},
 };
@@ -929,6 +932,7 @@ fn input_scope_and_index(
 ) -> (TransparentKeyScope, NonHardenedChildIndex) {
     let mut found = None;
     Verifier::new(pczt.clone())
+        .expect("the PCZT passes validation")
         .with_transparent::<Infallible, _>(|bundle| {
             let derivation = bundle.inputs()[index]
                 .bip32_derivation()
@@ -1322,6 +1326,7 @@ fn proven_and_ledger_signed_pczts_extract_to_a_stored_transaction() {
         .expect("Orchard is active")
         .circuit_version();
     let proven = Prover::new(pczt)
+        .expect("the PCZT passes validation")
         .create_orchard_proof(
             crate::system_rng(),
             cached_orchard_proving_key(circuit_version),
@@ -1342,4 +1347,70 @@ fn proven_and_ledger_signed_pczts_extract_to_a_stored_transaction() {
         Some(&vk),
     )
     .expect("the transaction extracts, verifies and is stored");
+}
+
+// ---------------------------------------------------------------------------
+// Invalid PCZTs
+// ---------------------------------------------------------------------------
+
+/// A PCZT librustzcash's validation refuses is invalid input, whichever stage of the session found
+/// it, and never a malformed device reply.
+#[test]
+fn an_invalid_pczt_in_planning_is_invalid_input() {
+    let error = LedgerError::from_session(
+        &SessionError::Validation(vec![LedgerViolation::Plan(PlanError::InvalidPczt(
+            crate::pczt_validation_tests::a_validation_error(),
+        ))]),
+        false,
+    );
+    assert_eq!(error.kind, Kind::InvalidInput);
+    assert_eq!(error.reason.as_deref(), Some(INVALID_PCZT));
+}
+
+#[test]
+fn an_invalid_pczt_outranks_the_other_violations_in_planning() {
+    let error = LedgerError::from_session(
+        &SessionError::Validation(vec![
+            LedgerViolation::Limit(LimitViolation::PcztUnsupported {
+                version: (1, 0, 0),
+                required: (2, 0, 0),
+            }),
+            LedgerViolation::Plan(PlanError::InvalidPczt(
+                crate::pczt_validation_tests::a_validation_error(),
+            )),
+        ]),
+        false,
+    );
+    assert_eq!(error.kind, Kind::InvalidInput);
+}
+
+#[test]
+fn an_invalid_pczt_in_shaping_is_invalid_input() {
+    let error = LedgerError::from_session(
+        &SessionError::Shape(ShapeError::InvalidPczt(
+            crate::pczt_validation_tests::a_validation_error(),
+        )),
+        false,
+    );
+    assert_eq!(error.kind, Kind::InvalidInput);
+}
+
+#[test]
+fn an_invalid_pczt_in_applying_is_invalid_input() {
+    let error = LedgerError::from_session(
+        &SessionError::Apply(ApplyError::InvalidPczt(
+            crate::pczt_validation_tests::a_validation_error(),
+        )),
+        false,
+    );
+    assert_eq!(error.kind, Kind::InvalidInput);
+}
+
+#[test]
+fn an_apply_error_that_is_not_an_invalid_pczt_stays_a_malformed_reply() {
+    let error = LedgerError::from_session(
+        &SessionError::Apply(ApplyError::DerTooShort { got: 1 }),
+        false,
+    );
+    assert_eq!(error.kind, Kind::MalformedReply);
 }

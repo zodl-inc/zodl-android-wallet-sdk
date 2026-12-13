@@ -58,6 +58,7 @@ pub fn annotate_spend_zip32_derivation(
 
     let pczt = pczt::parse(pczt_bytes).map_err(|e| anyhow::anyhow!("parse pczt: {e:?}"))?;
     let updated = Updater::new(pczt)
+        .map_err(|e| anyhow::anyhow!("the PCZT is invalid: {e:?}"))?
         .update_orchard_with(|mut updater| {
             annotate_unsigned_actions(&mut updater, seed_fingerprint, &derivation_path)
         })
@@ -131,14 +132,14 @@ pub fn build_sign_batch_qr_parts(
         let parsed = pczt::parse(split).map_err(|e| anyhow::anyhow!("parse split pczt: {e:?}"))?;
         pczts.push(strip_preexisting_spend_auth_sigs(
             redact_pczt_for_batch_signer(&parsed),
-        ));
+        )?);
     }
     for bytes in transfer_unsigned {
         let parsed =
             pczt::parse(bytes).map_err(|e| anyhow::anyhow!("parse transfer pczt: {e:?}"))?;
         pczts.push(strip_preexisting_spend_auth_sigs(
             redact_pczt_for_batch_signer(&parsed),
-        ));
+        )?);
     }
 
     let request = BatchSignRequest::new(pczts);
@@ -179,17 +180,20 @@ pub fn build_sign_batch_qr_parts(
 /// batch containing any pre-existing signature outright, and the dummy's signature was never
 /// going to be sent to or used by the device anyway — [`apply_batch_signatures`] reconstructs the
 /// signed result from the caller's own retained, unredacted PCZT bytes, not from this wire copy.
-fn strip_preexisting_spend_auth_sigs(pczt: pczt::Pczt) -> pczt::Pczt {
+///
+/// Fails when the PCZT does not pass librustzcash's validation, which the redactor runs first.
+fn strip_preexisting_spend_auth_sigs(pczt: pczt::Pczt) -> anyhow::Result<pczt::Pczt> {
     use pczt::roles::redactor::Redactor;
 
-    Redactor::new(pczt)
+    Ok(Redactor::new(pczt)
+        .map_err(|e| anyhow::anyhow!("the PCZT is invalid: {e:?}"))?
         .redact_orchard_with(|mut redactor| {
             redactor.redact_actions(|mut action| action.clear_spend_auth_sig());
         })
         .redact_ironwood_with(|mut redactor| {
             redactor.redact_actions(|mut action| action.clear_spend_auth_sig());
         })
-        .finish()
+        .finish())
 }
 
 /// In-flight multi-part `zcash-batch-sig-result` scan session. `None` means no session in
