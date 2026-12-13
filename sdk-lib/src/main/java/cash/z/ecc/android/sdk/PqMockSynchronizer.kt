@@ -233,12 +233,19 @@ class PqMockSynchronizer(
     /**
      * Submits a transaction from [createMock]. When [failNextSubmit] is armed it fails once and keeps the proposal and
      * the transaction, so a retry works like it does against a real server.
+     *
+     * A failed submit records the move as [TransactionState.Expired], the state a send the server refused ends in, so
+     * the Activity shows it as a failed move; no balance changes. A retry that resubmits the same transaction replaces
+     * that row, like a real resubmit of one transaction moves its one row from failed to pending. A retry that creates
+     * a new transaction from the proposal gets a new transaction id, and the failed row stays in the history next to
+     * it, like a real failed send stays next to the one that replaced it.
      */
     private suspend fun submitMock(transaction: CreatedTransaction): TransactionSubmitResult {
         delay(submitDelayMillis)
         val pending = requireNotNull(created[transaction.txId]) { "Not a transaction of the PQ mock" }
         if (failNextSubmit) {
             failNextSubmit = false
+            fail(pending.move, transaction.txId)
             return TransactionSubmitResult.Failure(
                 txId = transaction.txId,
                 grpcError = false,
@@ -312,11 +319,25 @@ class PqMockSynchronizer(
                                 pending = Zatoshi(effect.pending.value + move.received.value)
                             )
                     ),
-            transactions =
-                listOf(MockTransaction(move.accountUuid, overview(move, txId, TransactionState.Pending))) +
-                    current.transactions
+            transactions = current.transactions.record(move, txId, TransactionState.Pending)
         )
     }
+
+    /** Records a submit of [move] the server refused, without touching any balance. */
+    private fun fail(
+        move: Minted,
+        txId: FirstClassByteArray
+    ) = state.update { current ->
+        current.copy(transactions = current.transactions.record(move, txId, TransactionState.Expired))
+    }
+
+    /** Puts the overview of [move] in [transactionState] on top, in place of an earlier row of the same [txId]. */
+    private fun List<MockTransaction>.record(
+        move: Minted,
+        txId: FirstClassByteArray,
+        transactionState: TransactionState
+    ) = listOf(MockTransaction(move.accountUuid, overview(move, txId, transactionState))) +
+        filterNot { it.overview.txId.value == txId }
 
     private fun confirm(
         move: Minted,

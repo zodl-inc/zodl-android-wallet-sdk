@@ -216,21 +216,42 @@ class PqMockSynchronizerTest {
         }
 
     @Test
-    fun a_failed_submit_changes_no_balance() =
+    fun a_failed_submit_changes_no_balance_and_records_a_failed_move() =
         runTest {
             val mock = PqMockSynchronizer(inner, backgroundScope, moveFee = moveFee)
             mock.failNextSubmit = true
             val proposal = mock.proposePqMigration(account, mapOf(TransactionPool.TRANSPARENT to PqDraw.All))
 
-            assertIs<TransactionSubmitResult.Failure>(mock.createProposedTransactions(proposal, usk).first())
+            val result = mock.createProposedTransactions(proposal, usk).first()
+            assertIs<TransactionSubmitResult.Failure>(result)
+            runCurrent()
 
-            assertEquals(
-                Zatoshi(50_000_000),
-                mock.walletBalances.value!!
-                    .getValue(uuid)
-                    .unshielded
-            )
-            assertNull(mock.allTransactions.first().firstOrNull())
+            val after = mock.walletBalances.value!!.getValue(uuid)
+            assertEquals(Zatoshi(50_000_000), after.unshielded)
+            assertEquals(PqTransparentBalance.ZERO, after.pqTransparent)
+            val failed = mock.allTransactions.first().single()
+            assertEquals(result.txId, failed.txId.value)
+            assertEquals(TransactionState.Expired, failed.transactionState)
+            assertEquals(Zatoshi(50_000_000 - tipFee.value), failed.pqTransparentReceived)
+        }
+
+    @Test
+    fun resubmitting_a_failed_transaction_replaces_its_failed_row() =
+        runTest {
+            val mock = PqMockSynchronizer(inner, backgroundScope, moveFee = moveFee, confirmationDelayMillis = 1_000L)
+            runCurrent()
+            val proposal = mock.proposePqMigration(account, mapOf(TransactionPool.TRANSPARENT to PqDraw.All))
+            val created = mock.broadcaster.createProposedTransactions(proposal, usk).single()
+            val endpoint = mock(LightWalletEndpoint::class.java)
+            mock.failNextSubmit = true
+
+            assertIs<TransactionSubmitResult.Failure>(mock.broadcaster.submit(created, endpoint))
+            assertIs<TransactionSubmitResult.Success>(mock.broadcaster.submit(created, endpoint))
+            runCurrent()
+
+            val row = mock.allTransactions.first().single()
+            assertEquals(created.txId, row.txId.value)
+            assertEquals(TransactionState.Pending, row.transactionState)
         }
 
     @Test
@@ -274,6 +295,12 @@ class PqMockSynchronizerTest {
 
             assertIs<TransactionSubmitResult.Failure>(mock.createProposedTransactions(proposal, usk).first())
             assertIs<TransactionSubmitResult.Success>(mock.createProposedTransactions(proposal, usk).first())
+            runCurrent()
+
+            assertEquals(
+                listOf(TransactionState.Pending, TransactionState.Expired),
+                mock.allTransactions.first().map { it.transactionState }
+            )
         }
 
     @Test
