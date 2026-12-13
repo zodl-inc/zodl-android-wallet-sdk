@@ -43,7 +43,7 @@ git grep -n "UPSTREAM(lrz)"
 
 When upstream lands, implement the `address` and `proposal` markers, then turn the switch on.
 
-## Status in librustzcash (feature/nu8 e7a3eb012e, 2026-12-13)
+## Status in librustzcash (main e7a3eb012e, 2026-12-13)
 
 Merged since this API was written:
 
@@ -64,9 +64,11 @@ builders) is still open.
 Still missing:
 
 - The account's own PQ address in the wallet (COR-3357) and the move to it (COR-3362). Since e7a3eb01 the wallet
-  layer pays an external `TransparentReceiver::PqP2sh` in a V7 transaction after NU8 (before NU8 it refuses with
-  `ProposalError::PqReceiverRequiresV7`, and a payment below 57 zatoshis with
-  `ProposalError::PqPaymentBelowDustThreshold`). The SDK maps those to `ProposalUnsupportedRecipientException` and
+  layer pays an external `TransparentReceiver::PqP2sh` in a V7 transaction after NU8. Before NU8 the input selector
+  refuses the address with `GreedyInputSelectorError::UnsupportedAddress`, as any recipient with no receiver the
+  wallet can pay. After NU8 a payment below 57 zatoshis fails with `ProposalError::PqPaymentBelowDustThreshold`, and
+  `ProposalError::PqReceiverRequiresV7` fires only for a proposal pinned to a version other than V7, which the wallet
+  never does. The SDK maps the address refusals to `ProposalUnsupportedRecipientException` and the dust refusal to
   `ProposalInvalidAmountException`.
 - Wallet DB storage of PQ keys, receivers and coins: https://github.com/zcash/librustzcash/issues/3536 (open).
 - Fee-included transfer, needed so the fee comes out of what arrives on a partial amount: https://github.com/zcash/librustzcash/pull/3185 (open).
@@ -80,7 +82,7 @@ Still missing:
 
 ## The SDK's pin
 
-`backend-lib/Cargo.toml` pins librustzcash `feature/nu8` at e7a3eb012e, the NU8 crate generation (`zcash_keys`
+`backend-lib/Cargo.toml` pins librustzcash `main` at e7a3eb012e, the NU8 crate generation (`zcash_keys`
 0.18.0-pre.1, `orchard` 0.17, `sapling-crypto` 0.10, see https://github.com/zcash/librustzcash/pull/3525), through
 `[patch.crates-io]` git revisions. `zodl-slipstream`, `pczt_ledger`, `zcash_voting`, `voting-circuits` and
 `zakura-wallet-lib` are pinned to revisions built against the same generation, so the build graph holds one copy of

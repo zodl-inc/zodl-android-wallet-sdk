@@ -58,7 +58,7 @@ use zcash_protocol::{
 
 use super::{
     account_keys::{check_ufvk_device_identity, displayed_unified_address},
-    error::{INVALID_PCZT, Kind, LedgerError},
+    error::{INVALID_PCZT, Kind, LedgerError, UNPARSED_PCZT},
     handles::Registry,
     session::{PreparedSession, SessionRequest, new_sign_session},
 };
@@ -1365,6 +1365,36 @@ fn an_invalid_pczt_in_planning_is_invalid_input() {
     );
     assert_eq!(error.kind, Kind::InvalidInput);
     assert_eq!(error.reason.as_deref(), Some(INVALID_PCZT));
+}
+
+/// PCZT bytes that decode but fail librustzcash's validation are refused when the session parses
+/// them, as an invalid PCZT; bytes that are not a PCZT at all are refused as unparsed. Both are
+/// invalid input, before any device I/O.
+#[test]
+fn a_session_refuses_an_invalid_pczt_when_it_parses_the_bytes() {
+    let wallet = ledger_wallet();
+    let identity = device_identity().to_string();
+    let firmware = firmware_version_reply((3, 9, 3));
+
+    let invalid = crate::pczt_validation_tests::pczt_with_a_repeated_outpoint();
+    let err = new_sign_session(
+        wallet.st.wallet(),
+        request(&wallet, &invalid, &identity, &firmware),
+    )
+    .err()
+    .expect("an invalid PCZT is refused");
+    assert_eq!(err.kind, Kind::InvalidInput);
+    assert_eq!(err.reason.as_deref(), Some(INVALID_PCZT));
+
+    let not_a_pczt = [0xff; 16];
+    let err = new_sign_session(
+        wallet.st.wallet(),
+        request(&wallet, &not_a_pczt, &identity, &firmware),
+    )
+    .err()
+    .expect("bytes that are not a PCZT are refused");
+    assert_eq!(err.kind, Kind::InvalidInput);
+    assert_eq!(err.reason.as_deref(), Some(UNPARSED_PCZT));
 }
 
 #[test]

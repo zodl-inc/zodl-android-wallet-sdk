@@ -53,10 +53,11 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - `TransactionPool` has a new `PQ_TRANSPARENT` value, so an exhaustive `when` over it needs a branch.
-- `SdkSynchronizer.getPqTransparentAddress` and `proposePqMigration` now read the account's Quantum Safe conditions
+- `SdkSynchronizer.getPqTransparentAddress` and `proposePqMigration` check the account's Quantum Safe conditions
   from the Rust layer (seed-derived account, NU8 active at the block after the wallet's chain tip, not mainnet). One
   switch keeps the move unavailable until librustzcash can give the account's post-quantum address and build the
-  move, so both still answer `null` and `PqMigrationNotActiveException`; `PqMockSynchronizer` is unchanged.
+  move; while it is off the conditions are not read at all, so both still answer `null` and
+  `PqMigrationNotActiveException` without touching the wallet database. `PqMockSynchronizer` is unchanged.
 - The Rust backend builds on the unreleased librustzcash NU8 pre-release generation (librustzcash `e7a3eb01`:
   `zcash_protocol` 0.12.0-pre.1, `zcash_keys` 0.18.0-pre.1, `zcash_primitives` 0.32.0-pre.1, `zcash_transparent`
   0.13.0-pre.1, `zcash_address` 0.15.0-pre.1, `orchard` 0.17.0-pre.0, `sapling-crypto` 0.10.0-pre.0), with
@@ -81,8 +82,8 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     the post-quantum dust threshold fails with `TransactionEncoderException.ProposalInvalidAmountException`.
   - Creating a PCZT for a payment to a post-quantum receiver (Ledger, Keystone) fails with
     `PcztException.CreatePcztFromProposalException`, whose message says a PCZT cannot pay a post-quantum receiver
-    yet; the `unsupported_address` reason is attached as a suppressed exception. Hardware wallets cannot carry
-    post-quantum receivers until librustzcash's PCZT format can.
+    yet. There is no typed exception or public accessor for this case; the message is the only signal. Hardware
+    wallets cannot carry post-quantum receivers until librustzcash's PCZT format can.
   - librustzcash now validates a PCZT when it reads it, and its PCZT roles refuse an invalid one. Every SDK call that
     takes PCZT bytes (`redactPcztForSigner`, `pcztRequiresSaplingProofs`, `addProofsToPczt`,
     `createTransactionFromPczt`, the PCZT transaction id, the Keystone batch and the Ledger signing session) fails

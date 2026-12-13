@@ -3296,8 +3296,9 @@ where
     // UPSTREAM(lrz): PCZT support for post-quantum receivers. Until librustzcash can put a
     // post-quantum output in a PCZT, a hardware wallet (Ledger, Keystone) cannot pay a unified
     // address whose only receiver is post-quantum. The failure keeps the generic exception and
-    // gets a fixed message, with `unsupported_address` attached as a suppressed reason, so a
-    // caller can tell it apart without matching text.
+    // gets a fixed message, with `unsupported_address` attached as a suppressed reason. That
+    // reason is internal detail: no public SDK accessor reads it, and on the Slipstream path it
+    // sits on the cause rather than on the exception the caller sees.
     if let DataApiError::Pczt(PcztError::PqReceiverNotSupported) = &e {
         debug!("{context}: {e}");
         let error = anyhow!(

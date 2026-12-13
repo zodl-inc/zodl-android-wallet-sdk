@@ -29,7 +29,7 @@ use zcash_protocol::{
 /// The valid PCZT is built with two distinct outpoints, since the builder and `Pczt::serialize`
 /// both refuse the repeat. The repeat is then written into the JSON form of its v2 encoding, which
 /// is not validated when it is serialized.
-fn pczt_with_a_repeated_outpoint() -> Vec<u8> {
+pub(crate) fn pczt_with_a_repeated_outpoint() -> Vec<u8> {
     let secret = SecretKey::from_secret_bytes([0x42; 32]).expect("a valid secret key");
     let pubkey = PublicKey::from_secret_key(&secret);
     let spent_from = TransparentAddress::from_pubkey(&pubkey);

@@ -812,6 +812,30 @@ fn a_transfer_below_the_post_quantum_dust_threshold_is_an_invalid_amount_after_n
     assert_eq!(proposal.proposed_version(), Some(TxVersion::V7));
 }
 
+/// A send-max to a post-quantum receiver after NU8 whose total, the balance less the fee, is
+/// below the post-quantum dust threshold is refused as an invalid amount, as the ordinary transfer
+/// is, not as insufficient funds. The fee of a one-note send-max to that receiver does not depend
+/// on the note's value, so it is read from a send-max of a larger note.
+#[test]
+fn a_send_max_below_the_post_quantum_dust_threshold_is_an_invalid_amount_after_nu8() {
+    let fee = {
+        let mut st = wallet_with(nu8_network(), &[Received::Orchard(NOTE_VALUE)]);
+        let recipient = post_quantum_only_recipient(&st);
+        total_fee(&propose_max_to(&mut st, recipient)).into_u64()
+    };
+    let below = PQ_OUTPUT_DUST_THRESHOLD.into_u64() - 1;
+    let mut st = wallet_with(nu8_network(), &[Received::Orchard(fee + below)]);
+    let recipient = post_quantum_only_recipient(&st);
+    let encoded = recipient.encode();
+
+    let error = propose_max_error(&mut st, SendMaxRequest::spendable_to(recipient, None));
+
+    assert_eq!(error, ProposalRejection::InvalidAmount);
+    assert_eq!(error.rejection_reason(), Some("invalid_amount"));
+    let rendered = error.to_string();
+    assert!(!rendered.contains(&encoded), "{rendered}");
+}
+
 #[test]
 fn a_wallet_that_has_not_scanned_requires_sync() {
     let mut st = unscanned_wallet(TestBuilder::<(), ()>::DEFAULT_NETWORK);

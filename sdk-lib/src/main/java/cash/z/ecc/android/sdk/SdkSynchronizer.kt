@@ -1,6 +1,7 @@
 package cash.z.ecc.android.sdk
 
 import android.content.Context
+import androidx.annotation.VisibleForTesting
 import cash.z.ecc.android.sdk.Synchronizer.Status.DISCONNECTED
 import cash.z.ecc.android.sdk.Synchronizer.Status.INITIALIZING
 import cash.z.ecc.android.sdk.Synchronizer.Status.STOPPED
@@ -1251,13 +1252,21 @@ class SdkSynchronizer private constructor(
         )
 
     /**
-     * Whether the move to a post-quantum (Quantum Safe) address is available for [account]: the account is derived
-     * from the seed, NU8 is active at the block after the wallet's chain tip, the network is not mainnet (the
-     * backend's `quantumSafeConditions`), and [QuantumSafeGate] allows the move at all. A failed read of the
-     * conditions, such as an account that is not in the wallet, is "not available".
+     * Whether the move to a post-quantum (Quantum Safe) address is available for [account]: [QuantumSafeGate] allows
+     * the move at all ([isMoveBuildable]), the account is derived from the seed, NU8 is active at the block after the
+     * wallet's chain tip, and the network is not mainnet (the backend's `quantumSafeConditions`). While the move is
+     * not buildable the conditions are not read, so nothing reaches the backend. A failed read of the conditions, such
+     * as an account that is not in the wallet, is "not available".
+     *
+     * @param isMoveBuildable [QuantumSafeGate.IS_MOVE_BUILDABLE]; a parameter only so tests can turn the switch on.
      */
     @Suppress("TooGenericExceptionCaught")
-    private suspend fun isQuantumSafeAvailable(account: Account): Boolean {
+    @VisibleForTesting
+    internal suspend fun isQuantumSafeAvailable(
+        account: Account,
+        isMoveBuildable: Boolean = QuantumSafeGate.IS_MOVE_BUILDABLE
+    ): Boolean {
+        if (!isMoveBuildable) return false
         val conditions =
             try {
                 backend.getQuantumSafeConditions(account.accountUuid)
@@ -1267,7 +1276,7 @@ class SdkSynchronizer private constructor(
                 Twig.warn(e) { "Unable to read the Quantum Safe conditions" }
                 null
             }
-        return QuantumSafeGate.isAvailable(conditions)
+        return QuantumSafeGate.isAvailable(conditions, isMoveBuildable)
     }
 
     /**
