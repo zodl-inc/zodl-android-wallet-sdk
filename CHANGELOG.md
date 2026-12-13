@@ -73,8 +73,8 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     TEX payment within about 100 blocks of the first now fails where it used to succeed once the earlier ones were
     mined.
   - Unified addresses whose only receiver is post-quantum: after NU8 a send and a Send Max to one are paid in a
-    version 7 transaction, so the SDK's own refusal of such a Send Max is removed. Before NU8 both still fail with
-    `TransactionEncoderException.ProposalUnsupportedRecipientException`, now as upstream's own refusal. A payment below
+    version 7 transaction. Before NU8 both fail with
+    `TransactionEncoderException.ProposalUnsupportedRecipientException`. A payment below
     the post-quantum dust threshold fails with `TransactionEncoderException.ProposalInvalidAmountException`.
   - Creating a PCZT for a payment to a post-quantum receiver (Ledger, Keystone) fails with
     `PcztException.CreatePcztFromProposalException`, whose message says a PCZT cannot pay a post-quantum receiver
@@ -116,9 +116,6 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   balance and shielding no longer need one: the balance reads at the block after the chain tip, and shielding with
   nothing to shield returns no proposal instead of failing. Proving a migration preparation transaction while the
   wallet has no anchor yet is deferred to a later sweep instead of failing.
-- Send Max to a unified address whose only receiver is post-quantum is refused up front with
-  `TransactionEncoderException.ProposalUnsupportedRecipientException`, as upstream cannot build a post-quantum
-  output yet.
 - `ConsensusBranchId` has a new `NU8` value (`0x42E13092`), so `validateConsensusBranch` recognises NU8 on both
   sides. An exhaustive `when` over `ConsensusBranchId` needs a branch for it.
 
