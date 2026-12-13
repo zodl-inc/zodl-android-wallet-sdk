@@ -1228,9 +1228,11 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_quantumSa
                 QUANTUM_SAFE_CONDITIONS_CLASS,
                 "(ZZZ)V",
                 &[
-                    JValue::from(conditions.is_seed_account),
-                    JValue::from(conditions.is_upgrade_active),
-                    JValue::from(conditions.is_network_supported),
+                    JValue::from(conditions.account_origin == quantum_safe::AccountOrigin::Seed),
+                    JValue::from(conditions.nu8_status == quantum_safe::Nu8Status::Active),
+                    JValue::from(
+                        conditions.network_support == quantum_safe::NetworkSupport::Supported,
+                    ),
                 ],
             )?
             .into_raw())
@@ -3821,7 +3823,7 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_requiresS
 
         let pczt = parse_pczt(env, pczt)?;
 
-        let prover = Prover::new(pczt).map_err(invalid_pczt)?;
+        let prover = Prover::new(pczt).map_err(|_| InvalidPczt)?;
 
         Ok(if prover.requires_sapling_proofs() {
             JNI_TRUE
@@ -3865,7 +3867,7 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_addProofs
                 .map(|bundle_version| bundle_version.circuit_version())
         };
 
-        let mut prover = Prover::new(pczt).map_err(invalid_pczt)?;
+        let mut prover = Prover::new(pczt).map_err(|_| InvalidPczt)?;
 
         if prover.requires_orchard_proof() {
             let circuit_version = circuit_version_for(orchard::ValuePool::Orchard).ok_or_else(|| {
@@ -5654,12 +5656,19 @@ fn parse_pczt_bytes(bytes: &[u8]) -> anyhow::Result<Pczt> {
     Pczt::parse(bytes).map_err(|e| anyhow!("Invalid PCZT: {:?}", e))
 }
 
-/// The error for a PCZT that a librustzcash role refuses as invalid. The validation error's own
-/// rendering is not used: the PCZT's contents are not for an error message (as for the Ledger
-/// signer's `INVALID_PCZT`).
-pub(crate) fn invalid_pczt(_: pczt::ValidationError) -> anyhow::Error {
-    anyhow!("the PCZT is invalid")
+/// A PCZT that a librustzcash role refuses as invalid. The validation error's own rendering is
+/// not used: the PCZT's contents are not for an error message (as for the Ledger signer's
+/// `INVALID_PCZT`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct InvalidPczt;
+
+impl std::fmt::Display for InvalidPczt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the PCZT is invalid")
+    }
 }
+
+impl std::error::Error for InvalidPczt {}
 
 fn parse_ufvk(
     env: &mut JNIEnv,

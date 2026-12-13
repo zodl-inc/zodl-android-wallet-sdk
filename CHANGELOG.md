@@ -34,8 +34,7 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `RustLayerException.SingleUseAddressGapLimitReachedException`: `Synchronizer.getSingleUseTransparentAddress` throws
   it when the account has reached its gap limit of single-use addresses, so the app can tell the user to wait for
   earlier deposits to confirm. Every other failure of that call keeps `RustLayerException.GetAddressException`
-  (`SlipstreamSynchronizer` keeps the backend's own exception for those, as before). `RustLayerException` is sealed,
-  so an exhaustive `when` over it needs a branch.
+  (`SlipstreamSynchronizer` keeps the backend's own exception for those, as before).
 - `TransactionEncoderException.ProposalInvalidAmountException`: a proposal whose payment to a post-quantum receiver is
   below the smallest amount such an output may carry (57 zatoshis, the ZIP 273 relay dust threshold) fails with it.
   Thrown by `proposeTransfer`, `proposeSendMax` and `proposeFulfillingPaymentUri`. Neither the amount nor the
@@ -53,11 +52,9 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - `TransactionPool` has a new `PQ_TRANSPARENT` value, so an exhaustive `when` over it needs a branch.
-- `SdkSynchronizer.getPqTransparentAddress` and `proposePqMigration` check the account's Quantum Safe conditions
-  from the Rust layer (seed-derived account, NU8 active at the block after the wallet's chain tip, not mainnet). One
-  switch keeps the move unavailable until librustzcash can give the account's post-quantum address and build the
-  move; while it is off the conditions are not read at all, so both still answer `null` and
-  `PqMigrationNotActiveException` without touching the wallet database. `PqMockSynchronizer` is unchanged.
+- `RustLayerException` has a new subclass, `SingleUseAddressGapLimitReachedException`, so an exhaustive `when` over
+  it stops compiling until the new case is handled. Code that catches `GetAddressException` from
+  `Synchronizer.getSingleUseTransparentAddress` no longer sees a reached gap limit: catch the new exception for it.
 - The Rust backend builds on the unreleased librustzcash NU8 pre-release generation (librustzcash `e7a3eb01`:
   `zcash_protocol` 0.12.0-pre.1, `zcash_keys` 0.18.0-pre.1, `zcash_primitives` 0.32.0-pre.1, `zcash_transparent`
   0.13.0-pre.1, `zcash_address` 0.15.0-pre.1, `orchard` 0.17.0-pre.0, `sapling-crypto` 0.10.0-pre.0), with

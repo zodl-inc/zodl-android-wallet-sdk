@@ -17,16 +17,43 @@ use zcash_protocol::consensus::{NetworkType, NetworkUpgrade, Parameters};
 #[cfg(test)]
 mod tests;
 
+/// Where an account's keys come from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AccountOrigin {
+    /// Derived from the wallet's seed.
+    Seed,
+    /// Imported from a viewing key.
+    Imported,
+}
+
+/// Whether NU8 is active at the next block, the one after the wallet's chain tip.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Nu8Status {
+    /// Active at the next block.
+    Active,
+    /// Not yet active at the next block, never activating on this network, or not known to be
+    /// active because the wallet has not scanned and so has no chain tip.
+    Inactive,
+}
+
+/// Whether the network supports the move.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NetworkSupport {
+    /// Any network but mainnet.
+    Supported,
+    /// Mainnet.
+    Unsupported,
+}
+
 /// The three conditions for the move to be available for an account.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct QuantumSafeConditions {
-    /// The account is derived from the wallet's seed, not imported from a viewing key.
-    pub(crate) is_seed_account: bool,
-    /// NU8 is active at the next block, the one after the wallet's chain tip. A wallet that has
-    /// not scanned has no chain tip, so it is not active.
-    pub(crate) is_upgrade_active: bool,
-    /// The network is not mainnet.
-    pub(crate) is_network_supported: bool,
+    /// Whether the account is derived from the wallet's seed or imported from a viewing key.
+    pub(crate) account_origin: AccountOrigin,
+    /// Whether NU8 is active at the next block, the one after the wallet's chain tip.
+    pub(crate) nu8_status: Nu8Status,
+    /// Whether the network is not mainnet.
+    pub(crate) network_support: NetworkSupport,
 }
 
 /// Computes the [`QuantumSafeConditions`] of `account`, judging NU8 at the chain tip plus one, as
@@ -47,20 +74,27 @@ where
         .get_account(account)
         .map_err(|e| anyhow::anyhow!("Error while fetching the account: {}", e))?
         .ok_or_else(|| anyhow::anyhow!("The wallet has no such account."))?;
-    let is_seed_account = matches!(account.source(), AccountSource::Derived { .. });
+    let account_origin = match account.source() {
+        AccountSource::Derived { .. } => AccountOrigin::Seed,
+        AccountSource::Imported { .. } => AccountOrigin::Imported,
+    };
 
     let next_height = db
         .chain_height()
         .map_err(|e| anyhow::anyhow!("Error while fetching chain height: {}", e))?
         .map(|tip| tip + 1);
-    let is_upgrade_active = match (next_height, params.activation_height(NetworkUpgrade::Nu8)) {
-        (Some(next), Some(activation)) => next >= activation,
-        _ => false,
+    let nu8_status = match (next_height, params.activation_height(NetworkUpgrade::Nu8)) {
+        (Some(next), Some(activation)) if next >= activation => Nu8Status::Active,
+        _ => Nu8Status::Inactive,
+    };
+    let network_support = match params.network_type() {
+        NetworkType::Main => NetworkSupport::Unsupported,
+        NetworkType::Test | NetworkType::Regtest => NetworkSupport::Supported,
     };
 
     Ok(QuantumSafeConditions {
-        is_seed_account,
-        is_upgrade_active,
-        is_network_supported: params.network_type() != NetworkType::Main,
+        account_origin,
+        nu8_status,
+        network_support,
     })
 }

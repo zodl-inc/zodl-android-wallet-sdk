@@ -1273,7 +1273,7 @@ class SdkSynchronizer private constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: RuntimeException) {
-                Twig.warn(e) { "Unable to read the Quantum Safe conditions" }
+                Twig.warn { "Unable to read the Quantum Safe conditions: ${e::class.simpleName}" }
                 null
             }
         return conditions?.allHold == true
