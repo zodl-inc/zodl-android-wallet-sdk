@@ -392,10 +392,11 @@ zip321 = { git = "https://github.com/zcash/librustzcash", rev = "5cb957bc6fef32b
 # lockfile pins it whatever features are on, so every build of backend-lib needs a GitHub SSH key
 # with access to that repository. CI gets access through the App token rewrite in .github/actions/setup/action.yml.
 zodl-slipstream = { git = "ssh://git@github.com/zodl-inc/slipstream-internal.git", rev = "b4b85426801747efb10f7b92dad557cacef311d5" }
-# Branch feature/firmware-3.12.0 (pczt-ledger #34): the firmware pin at Zcash app v3.12.0, which
-# accepts the NU8 consensus branch id, on the NU8 librustzcash build with the v3.11.2 output
-# extensions.
-pczt_ledger = { git = "https://github.com/zodl-inc/pczt-ledger", rev = "74bed96222d5827f956d04195a696f795cf156be" }
+# Side branch feature/firmware-3.12.0-lrz-5cb957b: pczt-ledger #34 (feature/firmware-3.12.0) at
+# 74bed962, the firmware pin at Zcash app v3.12.0 on the NU8 librustzcash 5cb957bc build with the
+# v3.11.2 output extensions, plus a cherry-pick of its ZeroValuedOutputNotReviewed refusal. #34 has
+# since moved to librustzcash e7a3eb01; move this to #34's merged head once the SDK is on e7a3eb01.
+pczt_ledger = { git = "https://github.com/zodl-inc/pczt-ledger", rev = "e45187510257eac541ad538fa102476c4391ef2b" }
 # Branch feature/librustzcash-nu8-pre. Its `lrz` backend needs the voting-circuits,
 # voting-crypto-deps and zakura-wallet-lib releases moved to orchard 0.17.0-pre.0 as well.
 zcash_voting = { git = "https://github.com/zodl-inc/zcash_voting", rev = "8bc941e43d65bb2bdc9e3f836200d1e36a4f9ca1" }
