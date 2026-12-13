@@ -38,6 +38,8 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
+private const val PORT = 9067
+
 /**
  * [SdkSynchronizer.getPqTransparentAddress] and [SdkSynchronizer.proposePqMigration] do not read the Quantum Safe
  * conditions from the backend while [cash.z.ecc.android.sdk.internal.model.QuantumSafeGate] keeps the move
@@ -147,9 +149,5 @@ class SdkSynchronizerQuantumSafeTest {
         `when`(processor.fullyScannedHeight).thenReturn(MutableStateFlow(null))
         `when`(processor.verifySetup()).thenThrow(IllegalStateException("not started in this test"))
         return processor
-    }
-
-    companion object {
-        private const val PORT = 9067
     }
 }
