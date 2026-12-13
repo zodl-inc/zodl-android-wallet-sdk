@@ -72,6 +72,9 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     can no longer open a database a build with them has opened.
   - Single-use (swap) transparent addresses: a reservation never expires, because the deposit comes from outside the
     wallet, and a paid address frees its place in the gap only after its payment has 100 confirmations.
+  - The same 100-confirmation rule applies to the ephemeral addresses of TEX sends, whose gap limit is 10. An 11th
+    TEX payment within about 100 blocks of the first now fails where it used to succeed once the earlier ones were
+    mined.
   - Unified addresses whose only receiver is post-quantum: after NU8 a send and a Send Max to one are paid in a
     version 7 transaction, so the SDK's own refusal of such a Send Max is removed. Before NU8 both still fail with
     `TransactionEncoderException.ProposalUnsupportedRecipientException`, now as upstream's own refusal. A payment below
