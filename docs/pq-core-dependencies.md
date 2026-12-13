@@ -32,8 +32,8 @@ git grep -n "RUST-PQ("
 - NU8 is active at the block after the wallet's chain tip (never for a wallet that has not scanned);
 - the network is not mainnet.
 
-`QuantumSafeGate` (`sdk-lib/.../internal/model/QuantumSafeConditions.kt`) allows the move only when all three hold
-and its single switch, `QuantumSafeGate.IS_MOVE_BUILDABLE`, is on. The switch is off until librustzcash can give the
+`SdkSynchronizer.isQuantumSafeAvailable` allows the move only when all three hold and the single switch,
+`QuantumSafeGate.IS_MOVE_BUILDABLE` (`sdk-lib/.../internal/model/QuantumSafeConditions.kt`), is on. The switch is off until librustzcash can give the
 account's PQ address (COR-3357) and build the move (COR-3362), so both entry points still answer `null` and
 `PqMigrationNotActiveException`. The places that wait on librustzcash carry an `UPSTREAM(lrz): ...` marker:
 

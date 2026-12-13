@@ -40,13 +40,4 @@ internal object QuantumSafeGate {
      * UPSTREAM(lrz): account post-quantum address in the wallet (COR-3357) and the move (COR-3362).
      */
     const val IS_MOVE_BUILDABLE: Boolean = false
-
-    /**
-     * `true` only when the move is buildable and every condition holds. A missing answer, such as an unknown account or
-     * a failed read, is `false`.
-     */
-    fun isAvailable(
-        conditions: QuantumSafeConditions?,
-        isMoveBuildable: Boolean = IS_MOVE_BUILDABLE
-    ): Boolean = isMoveBuildable && conditions?.allHold == true
 }

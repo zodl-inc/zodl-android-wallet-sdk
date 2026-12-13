@@ -1182,10 +1182,10 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_getSingle
         let (addr, gap_position, gap_limit) =
             single_use_address::reserve_single_use_address(&mut db_data, account_uuid)
                 .inspect_err(|e| {
-                    if e.downcast_ref::<single_use_address::GapLimitReached>()
-                        .is_some()
+                    if let Some(gap_limit_reached) =
+                        e.downcast_ref::<single_use_address::GapLimitReached>()
                     {
-                        throw_gap_limit_reached(env, e);
+                        throw_gap_limit_reached(env, gap_limit_reached);
                     }
                 })?;
         Ok(encode_single_use_taddr(env, &network, &addr, gap_position, gap_limit)?.into_raw())
@@ -1223,15 +1223,14 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_quantumSa
         let account_uuid = account_id_from_jni(env, account_uuid)?;
 
         let conditions = quantum_safe::quantum_safe_conditions(&db_data, &network, account_uuid)?;
-        let to_jni = |value: bool| if value { JNI_TRUE } else { JNI_FALSE };
         Ok(env
             .new_object(
                 QUANTUM_SAFE_CONDITIONS_CLASS,
                 "(ZZZ)V",
                 &[
-                    JValue::Bool(to_jni(conditions.is_seed_account)),
-                    JValue::Bool(to_jni(conditions.is_upgrade_active)),
-                    JValue::Bool(to_jni(conditions.is_network_supported)),
+                    JValue::from(conditions.is_seed_account),
+                    JValue::from(conditions.is_upgrade_active),
+                    JValue::from(conditions.is_network_supported),
                 ],
             )?
             .into_raw())
@@ -1245,17 +1244,13 @@ const GAP_LIMIT_REACHED_EXCEPTION_CLASS: &str =
     "cash/z/ecc/android/sdk/internal/jni/SingleUseAddressGapLimitReachedException";
 
 /// Throws the typed `SingleUseAddressGapLimitReachedException` for `error`, whose message carries
-/// neither an address nor an index (see [`single_use_address::GapLimitReached`]).
-fn throw_gap_limit_reached(env: &mut JNIEnv, error: &anyhow::Error) {
-    let message = error.to_string();
-    utils::exception::throw_object(env, GAP_LIMIT_REACHED_EXCEPTION_CLASS, |env| {
-        let message = env.new_string(message)?;
-        env.new_object(
-            GAP_LIMIT_REACHED_EXCEPTION_CLASS,
-            "(Ljava/lang/String;)V",
-            &[JValue::Object(&message)],
-        )
-    });
+/// neither an address nor an index.
+fn throw_gap_limit_reached(env: &mut JNIEnv, error: &single_use_address::GapLimitReached) {
+    utils::exception::throw_with_message(
+        env,
+        GAP_LIMIT_REACHED_EXCEPTION_CLASS,
+        &error.to_string(),
+    );
 }
 
 bitflags! {
@@ -3826,7 +3821,7 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_requiresS
 
         let pczt = parse_pczt(env, pczt)?;
 
-        let prover = Prover::new(pczt).map_err(|e| anyhow!("the PCZT is invalid: {e:?}"))?;
+        let prover = Prover::new(pczt).map_err(invalid_pczt)?;
 
         Ok(if prover.requires_sapling_proofs() {
             JNI_TRUE
@@ -3870,7 +3865,7 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_addProofs
                 .map(|bundle_version| bundle_version.circuit_version())
         };
 
-        let mut prover = Prover::new(pczt).map_err(|e| anyhow!("the PCZT is invalid: {e:?}"))?;
+        let mut prover = Prover::new(pczt).map_err(invalid_pczt)?;
 
         if prover.requires_orchard_proof() {
             let circuit_version = circuit_version_for(orchard::ValuePool::Orchard).ok_or_else(|| {
@@ -4584,11 +4579,7 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_model_TorClient_freeTorRu
 /// `RuntimeException` remains the fallback when it does not (or for non-retryable failures).
 fn throw_tor_http_error(env: &mut JNIEnv, e: crate::tor_http::TorHttpError) -> anyhow::Error {
     if let Some(class) = e.exception_class() {
-        let message = e.message().to_owned();
-        utils::exception::throw_object(env, class, |env| {
-            let message = env.new_string(&message)?;
-            env.new_object(class, "(Ljava/lang/String;)V", &[JValue::Object(&message)])
-        });
+        utils::exception::throw_with_message(env, class, e.message());
     }
     e.into_anyhow()
 }
@@ -5661,6 +5652,13 @@ fn parse_pczt(env: &JNIEnv, pczt: JByteArray) -> anyhow::Result<Pczt> {
 /// exception, and never reaches a role that would refuse it later.
 fn parse_pczt_bytes(bytes: &[u8]) -> anyhow::Result<Pczt> {
     Pczt::parse(bytes).map_err(|e| anyhow!("Invalid PCZT: {:?}", e))
+}
+
+/// The error for a PCZT that a librustzcash role refuses as invalid. The validation error's own
+/// rendering is not used: the PCZT's contents are not for an error message (as for the Ledger
+/// signer's `INVALID_PCZT`).
+pub(crate) fn invalid_pczt(_: pczt::ValidationError) -> anyhow::Error {
+    anyhow!("the PCZT is invalid")
 }
 
 fn parse_ufvk(

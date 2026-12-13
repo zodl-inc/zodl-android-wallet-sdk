@@ -72,6 +72,15 @@ pub(crate) fn nu8_network() -> LocalNetwork {
     }
 }
 
+/// A wallet on `network` with one seed-derived account that has scanned one empty block, so it
+/// knows its chain tip.
+pub(crate) fn scanned_wallet_on(network: LocalNetwork) -> TestWallet {
+    let mut st = unscanned_wallet(network);
+    let (height, _) = st.generate_empty_block();
+    st.scan_cached_blocks(height, 1);
+    st
+}
+
 /// A synthetic wallet with one account, as `zcash_client_backend`'s test harness builds it.
 pub(crate) type TestWallet = TestState<BlockCache, TestDb, LocalNetwork>;
 

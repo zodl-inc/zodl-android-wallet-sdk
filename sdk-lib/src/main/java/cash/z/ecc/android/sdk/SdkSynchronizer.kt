@@ -1276,7 +1276,7 @@ class SdkSynchronizer private constructor(
                 Twig.warn(e) { "Unable to read the Quantum Safe conditions" }
                 null
             }
-        return QuantumSafeGate.isAvailable(conditions, isMoveBuildable)
+        return conditions?.allHold == true
     }
 
     /**
@@ -1286,12 +1286,15 @@ class SdkSynchronizer private constructor(
      * RUST-PQ(address), UPSTREAM(lrz): account post-quantum address in the wallet (COR-3357). Once available, return
      * the backend's account address built from `UnifiedAddressRequest::PQ_P2SH_ONLY` (zcash_keys, ZIP 273: a Revision 2
      * unified address with only the typecode 0x04 receiver, encoded `tu...`). Always the same address. Until
-     * librustzcash keeps that address in the wallet there is none to return, so an available move still yields `null`.
+     * librustzcash keeps that address in the wallet there is none to return, so an available move still yields `null`:
+     * both branches below answer `null` on purpose, and the available one is where the backend call goes.
      */
-    override suspend fun getPqTransparentAddress(account: Account): String? {
-        if (!isQuantumSafeAvailable(account)) return null
-        return null
-    }
+    override suspend fun getPqTransparentAddress(account: Account): String? =
+        if (isQuantumSafeAvailable(account)) {
+            null
+        } else {
+            null
+        }
 
     /**
      * Throws [TransactionEncoderException.PqMigrationNotActiveException] while the move is not available for [account]
@@ -1304,14 +1307,17 @@ class SdkSynchronizer private constructor(
      * Expected: one-step proposal whose inputs are the chosen pools (so [Proposal.amountDrawnFrom] works), one payment
      * to [getPqTransparentAddress], fee in [Proposal.totalFeeRequired] (ZIP 317, about 2_000 to 15_000 zatoshi), change
      * back to Ironwood for a partial shielded move. Run [validatePqSources] before the call, it needs no core support.
+     * Until then both branches below throw on purpose, and the available one is where the backend call goes.
      */
     override suspend fun proposePqMigration(
         account: Account,
         sources: Map<TransactionPool, PqDraw>
-    ): Proposal {
-        if (!isQuantumSafeAvailable(account)) throw TransactionEncoderException.PqMigrationNotActiveException
-        throw TransactionEncoderException.PqMigrationNotActiveException
-    }
+    ): Proposal =
+        if (isQuantumSafeAvailable(account)) {
+            throw TransactionEncoderException.PqMigrationNotActiveException
+        } else {
+            throw TransactionEncoderException.PqMigrationNotActiveException
+        }
 
     // The backend's JNI failures are plain `RuntimeException`s. Cancellation is one too, so it is rethrown first.
     @Suppress("TooGenericExceptionCaught", "SwallowedException")

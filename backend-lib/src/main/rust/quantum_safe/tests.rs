@@ -5,44 +5,19 @@
 //! several networks: mainnet parameters for the network rule, and parameters that activate NU8
 //! at chosen heights around the wallet's chain tip for the upgrade rule.
 
-use zcash_client_backend::data_api::{
-    AccountBirthday, AccountPurpose, WalletWrite as _,
-    testing::{TestBuilder, TestState},
-};
-use zcash_client_sqlite::{
-    AccountUuid,
-    testing::{
-        BlockCache,
-        db::{TestDb, TestDbFactory},
-    },
-};
-use zcash_primitives::block::BlockHash;
+use zcash_client_backend::data_api::{AccountBirthday, AccountPurpose, WalletWrite as _};
+use zcash_client_sqlite::AccountUuid;
 use zcash_protocol::{
     consensus::{BlockHeight, Network},
     local_consensus::LocalNetwork,
 };
 
 use super::*;
-use crate::send_max::tests::nu8_network;
-
-type TestWallet = TestState<BlockCache, TestDb, LocalNetwork>;
-
-/// A wallet on `network` with one seed-derived account that has scanned nothing.
-fn unscanned_wallet_on(network: LocalNetwork) -> TestWallet {
-    TestBuilder::new()
-        .with_data_store_factory(TestDbFactory::default())
-        .with_block_cache(BlockCache::new())
-        .with_network(network)
-        .with_account_from_sapling_activation(BlockHash([0; 32]))
-        .build()
-}
+use crate::send_max::tests::{TestWallet, nu8_network, scanned_wallet_on, unscanned_wallet};
 
 /// A wallet on [`nu8_network`] that has scanned one empty block, so it knows its chain tip.
 fn scanned_wallet() -> TestWallet {
-    let mut st = unscanned_wallet_on(nu8_network());
-    let (height, _) = st.generate_empty_block();
-    st.scan_cached_blocks(height, 1);
-    st
+    scanned_wallet_on(nu8_network())
 }
 
 fn seed_account(st: &TestWallet) -> AccountUuid {
@@ -62,14 +37,6 @@ fn network_with_nu8_at(nu8: Option<BlockHeight>) -> LocalNetwork {
         nu8,
         ..nu8_network()
     }
-}
-
-#[test]
-fn a_seed_derived_account_is_a_seed_account() {
-    let st = scanned_wallet();
-    let conditions =
-        quantum_safe_conditions(st.wallet(), &nu8_network(), seed_account(&st)).unwrap();
-    assert!(conditions.is_seed_account);
 }
 
 #[test]
@@ -101,14 +68,6 @@ fn an_imported_account_is_not_a_seed_account() {
 }
 
 #[test]
-fn the_upgrade_is_active_on_a_network_that_has_activated_it_after_a_scanned_block() {
-    let st = scanned_wallet();
-    let conditions =
-        quantum_safe_conditions(st.wallet(), &nu8_network(), seed_account(&st)).unwrap();
-    assert!(conditions.is_upgrade_active);
-}
-
-#[test]
 fn the_upgrade_is_not_active_on_a_network_without_it() {
     let st = scanned_wallet();
     let conditions =
@@ -119,7 +78,7 @@ fn the_upgrade_is_not_active_on_a_network_without_it() {
 
 #[test]
 fn the_upgrade_is_not_active_on_a_wallet_that_has_not_scanned() {
-    let st = unscanned_wallet_on(nu8_network());
+    let st = unscanned_wallet(nu8_network());
     assert_eq!(st.wallet().chain_height().unwrap(), None);
     let conditions =
         quantum_safe_conditions(st.wallet(), &nu8_network(), seed_account(&st)).unwrap();

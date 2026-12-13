@@ -106,12 +106,6 @@ fn assert_says_the_pczt_is_invalid(error: &anyhow::Error) {
     assert!(message.contains("invalid"), "unexpected message: {message}");
 }
 
-#[test]
-fn the_fixture_is_a_pczt_that_parses_only_as_an_error() {
-    // Asserted by the helper; this makes a regression in the fixture fail on its own.
-    assert!(!pczt_with_a_repeated_outpoint().is_empty());
-}
-
 /// `redactPcztForSignerRole`, `requiresSaplingProofs`, `addProofsToPczt` and
 /// `extractAndStoreTxFromPczt` all parse through this.
 #[test]

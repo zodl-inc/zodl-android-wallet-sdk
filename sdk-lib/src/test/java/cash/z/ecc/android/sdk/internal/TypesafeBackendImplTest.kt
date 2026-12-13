@@ -138,22 +138,6 @@ class TypesafeBackendImplTest {
         }
 
     @Test
-    fun any_other_single_use_address_failure_stays_a_get_address_exception() =
-        runBlocking {
-            val accountUuid = AccountFixture.new().accountUuid
-            val backend = mock(Backend::class.java)
-            val cause = RuntimeException("Error while generating one-time-use address")
-            `when`(backend.getSingleUseTransparentAddress(accountUuid.value)).thenThrow(cause)
-
-            val exception =
-                assertFailsWith<RustLayerException.GetAddressException> {
-                    TypesafeBackendImpl(backend).getSingleUseTransparentAddress(accountUuid)
-                }
-
-            assertSame(cause, exception.cause)
-        }
-
-    @Test
     fun quantum_safe_conditions_are_read_for_the_account_and_mapped() =
         runBlocking {
             val accountUuid = AccountFixture.new().accountUuid

@@ -1,35 +1,17 @@
 //! Tests for [`super::reserve_single_use_address`] against a synthetic wallet.
 
 use zcash_client_backend::{
-    data_api::{
-        Account as _,
-        testing::{TestBuilder, TestState},
-    },
+    data_api::{Account as _, testing::TestBuilder},
     encoding::AddressCodec as _,
 };
-use zcash_client_sqlite::{
-    AccountUuid,
-    testing::{
-        BlockCache,
-        db::{TestDb, TestDbFactory},
-    },
-};
-use zcash_primitives::block::BlockHash;
-use zcash_protocol::local_consensus::LocalNetwork;
+use zcash_client_sqlite::AccountUuid;
 
 use super::*;
-
-type TestWallet = TestState<BlockCache, TestDb, LocalNetwork>;
+use crate::send_max::tests::{TestWallet, scanned_wallet_on};
 
 /// A wallet with one account that has scanned one empty block, so it knows the chain tip.
 fn wallet() -> (TestWallet, AccountUuid) {
-    let mut st: TestWallet = TestBuilder::new()
-        .with_data_store_factory(TestDbFactory::default())
-        .with_block_cache(BlockCache::new())
-        .with_account_from_sapling_activation(BlockHash([0; 32]))
-        .build();
-    let (height, _) = st.generate_empty_block();
-    st.scan_cached_blocks(height, 1);
+    let st = scanned_wallet_on(TestBuilder::<(), ()>::DEFAULT_NETWORK);
     let account = st.test_account().unwrap().id();
     (st, account)
 }

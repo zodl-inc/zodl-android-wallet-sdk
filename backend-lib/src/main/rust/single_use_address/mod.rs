@@ -66,31 +66,10 @@ where
                     ..
                 } => Ok((*addr, gap_position, gap_limit)),
                 // Upstream picks the addresses it reserves from inside the issue window, so a
-                // fresh reservation cannot lie beyond the gap. Reporting it as an address the
+                // fresh reservation cannot report anything else. Reporting it as an address the
                 // app may use would hand out one a restore could miss.
-                Exposure::Exposed {
-                    gap_metadata: GapMetadata::BeyondGap { .. },
-                    ..
-                } => Err(anyhow!(
-                    "A fresh reservation reported a one-time-use address beyond the gap"
-                )),
-                Exposure::Exposed {
-                    gap_metadata: GapMetadata::GapRecoverable { .. },
-                    ..
-                } => Err(anyhow!(
-                    "A fresh reservation reported a one-time-use address that is already recoverable"
-                )),
-                Exposure::Exposed {
-                    gap_metadata: GapMetadata::DerivationUnknown,
-                    ..
-                } => Err(anyhow!(
-                    "A fresh reservation reported a one-time-use address with unknown derivation"
-                )),
-                Exposure::Unknown => Err(anyhow!(
-                    "A fresh reservation reported a one-time-use address as not exposed"
-                )),
-                Exposure::CannotKnow => Err(anyhow!(
-                    "A fresh reservation reported that exposure of a one-time-use address cannot be known"
+                _ => Err(anyhow!(
+                    "A fresh reservation reported a one-time-use address that is not in the gap"
                 )),
             }
         }

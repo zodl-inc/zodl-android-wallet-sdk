@@ -58,7 +58,7 @@ pub fn annotate_spend_zip32_derivation(
 
     let pczt = pczt::parse(pczt_bytes).map_err(|e| anyhow::anyhow!("parse pczt: {e:?}"))?;
     let updated = Updater::new(pczt)
-        .map_err(|e| anyhow::anyhow!("the PCZT is invalid: {e:?}"))?
+        .map_err(crate::invalid_pczt)?
         .update_orchard_with(|mut updater| {
             annotate_unsigned_actions(&mut updater, seed_fingerprint, &derivation_path)
         })
@@ -186,7 +186,7 @@ fn strip_preexisting_spend_auth_sigs(pczt: pczt::Pczt) -> anyhow::Result<pczt::P
     use pczt::roles::redactor::Redactor;
 
     Ok(Redactor::new(pczt)
-        .map_err(|e| anyhow::anyhow!("the PCZT is invalid: {e:?}"))?
+        .map_err(crate::invalid_pczt)?
         .redact_orchard_with(|mut redactor| {
             redactor.redact_actions(|mut action| action.clear_spend_auth_sig());
         })

@@ -64,18 +64,14 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `zodl-slipstream` 0.8.0 (zodl-inc/slipstream-internal `feature/nu8` at `288a2d2e`), `pczt_ledger`
   (zodl-inc/pczt-ledger `feature/nu8` at `b2729db9`) and `zcash_voting` (zodl-inc/zcash_voting `bee69b7a`) taken by
   `[patch.crates-io]` git revisions. `voting-circuits` and `voting-crypto-deps` (zodl-inc/voting-circuits `37095fe6`)
-  and `zakura-wallet-lib` (zodl-inc/zakura-wallet-libraries `6db36418`) come from git the same way. The voting
-  revisions are the heads of open pull requests (zodl-inc/zcash_voting#13, zodl-inc/voting-circuits#7,
-  zodl-inc/zakura-wallet-libraries#7) and must be moved to the merged commits before this is merged. This state must
+  and `zakura-wallet-lib` (zodl-inc/zakura-wallet-libraries `6db36418`) come from git the same way. This state must
   not be released. The pinned crates now carry ZIP 333 post-quantum transparent key derivation; the SDK does not use
   it yet. The move also brings:
   - Two wallet database migrations from upstream, `address_reservation_expiry` and
     `transparent_utxo_queue_backfill`, run on the first open. Like the earlier one they are irreversible: older builds
-    can no longer open a database a build with them has opened. Swap addresses reserved before the upgrade keep
-    counting toward the gap limit.
+    can no longer open a database a build with them has opened.
   - Single-use (swap) transparent addresses: a reservation never expires, because the deposit comes from outside the
-    wallet, and a paid address frees its place in the gap only after its payment has 100 confirmations. A reached gap
-    limit is now `RustLayerException.SingleUseAddressGapLimitReachedException`.
+    wallet, and a paid address frees its place in the gap only after its payment has 100 confirmations.
   - Unified addresses whose only receiver is post-quantum: after NU8 a send and a Send Max to one are paid in a
     version 7 transaction, so the SDK's own refusal of such a Send Max is removed. Before NU8 both still fail with
     `TransactionEncoderException.ProposalUnsupportedRecipientException`, now as upstream's own refusal. A payment below
