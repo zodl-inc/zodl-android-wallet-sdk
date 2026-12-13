@@ -106,6 +106,17 @@ fn is_app_age(violation: &LedgerViolation) -> bool {
     )
 }
 
+/// Whether `violation` is a zero-valued output to another address, which the app signs without
+/// showing it or its memo. No app version shows one (from v3.11.1 the device settles every
+/// zero-valued output as a dummy), so updating the app would not help: it is
+/// `TransactionNotSignable`, ahead of an output only a newer app could review.
+fn is_zero_valued_output_not_reviewed(violation: &LedgerViolation) -> bool {
+    matches!(
+        violation,
+        LedgerViolation::Limit(LimitViolation::ZeroValuedOutputNotReviewed { .. })
+    )
+}
+
 /// Whether `violation` is an output the connected app version cannot review.
 fn is_output_not_reviewable(violation: &LedgerViolation) -> bool {
     matches!(
@@ -124,9 +135,12 @@ fn is_output_not_reviewable(violation: &LedgerViolation) -> bool {
 /// 1. `AppTooOld` when updating the app is all that stands in the way: at least one violation is
 ///    the app's age, and every other is too or is an output the app cannot review.
 /// 2. `UserAddressRefused` when any output's recorded user address is refused.
-/// 3. `OutputNotReviewable` when any output cannot be reviewed on this app version.
-/// 4. `InvalidInput` when an account passed as a sibling is the account being spent.
-/// 5. `TransactionNotSignable` otherwise.
+/// 3. `TransactionNotSignable` when any output is a zero-valued output to another address, which no
+///    app version shows (`ZeroValuedOutputNotReviewed`). The swift SDK does not have this step
+///    yet: there it falls to step 6, unless an unreviewable output beside it makes it step 4.
+/// 4. `OutputNotReviewable` when any output cannot be reviewed on this app version.
+/// 5. `InvalidInput` when an account passed as a sibling is the account being spent.
+/// 6. `TransactionNotSignable` otherwise.
 fn validation_kind(violations: &[LedgerViolation]) -> Kind {
     let any = |matches: fn(&LedgerViolation) -> bool| violations.iter().any(matches);
     if any(is_app_age)
@@ -142,6 +156,8 @@ fn validation_kind(violations: &[LedgerViolation]) -> Kind {
         )
     }) {
         Kind::UserAddressRefused
+    } else if any(is_zero_valued_output_not_reviewed) {
+        Kind::TransactionNotSignable
     } else if any(is_output_not_reviewable) {
         Kind::OutputNotReviewable
     } else if any(|violation| {

@@ -112,20 +112,25 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   device I/O, with the new `LedgerException.UserAddressRefused`, when an output records an address the user entered
   (as `createPcztFromProposal` records the address of each payment) that is not a Zcash address for the network, or
   does not contain the receiver the output pays.
-- The Ledger engine (`pczt_ledger`) comes from zodl-inc/pczt-ledger `74bed962` (branch `feature/firmware-3.12.0`):
-  the firmware pin at Zcash app 3.12.0, built against the same librustzcash revision as the rest of the backend. This
-  revision is not released and may move again before it is. With it, `Synchronizer.signPcztWithLedger` refuses a
-  transaction that moves value into the Orchard pool under NU6.3, NU7 or NU8, which close the pool to deposits, with
-  `LedgerException.TransactionNotSignable` before any device I/O.
+- The Ledger engine (`pczt_ledger`) comes from zodl-inc/pczt-ledger `e4518751` (side branch
+  `feature/firmware-3.12.0-lrz-5cb957b`): `feature/firmware-3.12.0` at `74bed962`, the firmware pin at Zcash app 3.12.0
+  built against the same librustzcash revision as the rest of the backend, plus that branch's refusal of unreviewed
+  zero-valued outputs. `feature/firmware-3.12.0` has since moved to librustzcash `e7a3eb01`; the pin moves to its
+  merged head once the backend is on `e7a3eb01`. This revision is not released. With it,
+  `Synchronizer.signPcztWithLedger` refuses with `LedgerException.TransactionNotSignable`, before any device I/O:
+  - a transaction that moves value into the Orchard pool under NU6.3, NU7 or NU8, which close the pool to deposits;
+  - a zero-valued output to another address, because the app doesn't show it: from Zcash app 3.11.1 the device
+    signs such an output without showing it or its memo. This comes ahead of `OutputNotReviewable`, since no app
+    version shows one. Padding and zero-valued change are not affected.
 - `LedgerException` gains the subclasses `UserAddressRefused` and `OutputNotReviewable`: an exhaustive `when` over
   `LedgerException` stops compiling until both are handled. Neither is restartable, and their `reason` names outputs,
   never an address. `UserAddressRefused` means the transaction has to be built again. `OutputNotReviewable` means
   the connected app version cannot review an output: it pays another account of the same device in a way only a
   newer app can show, carries an output extension the app does not read, or the transaction names more of the
-  device's other accounts than the app accepts. When several rules are broken at once, the exception is chosen in this order:
-  `AppTooOld` (only when updating the app is all that stands in the way), `UserAddressRefused`,
-  `OutputNotReviewable`, `InvalidInput` (an account passed in `siblingAccounts` that is the account being spent), then
-  `TransactionNotSignable`.
+  device's other accounts than the app accepts. When several rules are broken at once, the exception is chosen in this
+  order: `AppTooOld` (only when updating the app is all that stands in the way), `UserAddressRefused`,
+  `TransactionNotSignable` for a zero-valued output to another address, `OutputNotReviewable`, `InvalidInput` (an
+  account passed in `siblingAccounts` that is the account being spent), then `TransactionNotSignable`.
 - `Synchronizer.signPcztWithLedger(pczt, accountUuid, binding, transport, siblingAccounts, onProgress)` takes the new
   `siblingAccounts: List<LedgerSiblingAccount> = emptyList()` before `onProgress`. Calls with named arguments or a
   trailing `onProgress` lambda compile unchanged; a call passing `onProgress` as the fifth positional argument must

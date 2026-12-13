@@ -375,6 +375,38 @@ fn a_memo_the_device_would_hash_is_not_signable_rather_than_app_too_old() {
     assert_eq!(mapped.kind, Kind::TransactionNotSignable);
 }
 
+fn zero_valued_output_not_reviewed() -> LedgerViolation {
+    LedgerViolation::Limit(LimitViolation::ZeroValuedOutputNotReviewed {
+        section: Section::Ironwood,
+        index: 0,
+    })
+}
+
+/// A zero-valued output to another address goes unreviewed on every app the SDK accepts, so its
+/// refusal is `TransactionNotSignable`, even beside an output a newer app could review: updating
+/// the app would not make the transaction signable. A refused user address still comes first.
+#[test]
+fn a_zero_valued_output_to_another_address_is_not_signable() {
+    assert_eq!(
+        validation_kind_of(vec![zero_valued_output_not_reviewed()]),
+        Kind::TransactionNotSignable
+    );
+    assert_eq!(
+        validation_kind_of(vec![
+            unsupported_extension(),
+            zero_valued_output_not_reviewed()
+        ]),
+        Kind::TransactionNotSignable
+    );
+    assert_eq!(
+        validation_kind_of(vec![
+            zero_valued_output_not_reviewed(),
+            user_address_refused()
+        ]),
+        Kind::UserAddressRefused
+    );
+}
+
 /// Only a refusal made entirely of app-age violations is `AppTooOld`: if the plan also breaks a
 /// rule an app update does not lift, updating the app would not make it signable.
 #[test]
@@ -2175,5 +2207,47 @@ fn an_app_above_3_12_0_signs_a_transfer_whose_memo_the_device_shows_as_a_hash() 
                 .combine()
                 .unwrap_or_else(|e| panic!("app {version:?}, memo {memo:?}: {e:?}"));
         }
+    }
+}
+
+/// A zero-valued payment with a memo to another address, from a Ledger account on app 3.12.0 (and
+/// on an app above it), is refused before the device: the app would settle the output as a dummy
+/// and sign without showing it or its memo. A Maya swap's memo note has this shape.
+#[test]
+fn a_zero_valued_payment_with_a_memo_is_refused_before_the_device() {
+    let (major, minor, patch) = FIRMWARE_PIN;
+    for version in [MIN_LEDGER_APP_VERSION, (major, minor, patch + 1)] {
+        let mut wallet = ledger_wallet();
+        let recipient =
+            UnifiedSpendingKey::from_seed(wallet.st.network(), &[9; 32], zip32::AccountId::ZERO)
+                .expect("another key")
+                .to_unified_full_viewing_key()
+                .default_address(
+                    zcash_client_backend::keys::UnifiedAddressRequest::AllAvailableKeys,
+                )
+                .expect("an address")
+                .0;
+        let memo = zcash_protocol::memo::MemoBytes::from_bytes(b"=:ETH.ETH:0xabc").expect("a memo");
+        let pczt = orchard_transfer_pczt_with_memo(&mut wallet, 0, &recipient, Some(memo));
+        let bytes = pczt.serialize().expect("serializes");
+        let identity = device_identity().to_string();
+        let firmware = firmware_version_reply(version);
+
+        let error = match new_sign_session(
+            wallet.st.wallet(),
+            request(&wallet, &bytes, &identity, &firmware),
+        ) {
+            Ok(_) => panic!("app {version:?}: a session was built for an unreviewed output"),
+            Err(error) => error,
+        };
+        assert_eq!(error.kind, Kind::TransactionNotSignable, "app {version:?}");
+        assert!(
+            error
+                .reason
+                .as_deref()
+                .is_some_and(|reason| reason.contains("does not show zero-valued outputs")),
+            "app {version:?}: {:?}",
+            error.reason
+        );
     }
 }
