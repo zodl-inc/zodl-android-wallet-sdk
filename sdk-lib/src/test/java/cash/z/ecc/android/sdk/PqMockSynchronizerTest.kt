@@ -6,9 +6,13 @@ import cash.z.ecc.android.sdk.model.AccountBalance
 import cash.z.ecc.android.sdk.model.AccountUuid
 import cash.z.ecc.android.sdk.model.BlockHeight
 import cash.z.ecc.android.sdk.model.CreatedTransaction
+import cash.z.ecc.android.sdk.model.OvkPolicy
+import cash.z.ecc.android.sdk.model.Pczt
 import cash.z.ecc.android.sdk.model.PqDraw
 import cash.z.ecc.android.sdk.model.PqTransparentBalance
+import cash.z.ecc.android.sdk.model.Proposal
 import cash.z.ecc.android.sdk.model.TransactionPool
+import cash.z.ecc.android.sdk.model.TransactionSizeBound
 import cash.z.ecc.android.sdk.model.TransactionState
 import cash.z.ecc.android.sdk.model.TransactionSubmitResult
 import cash.z.ecc.android.sdk.model.UnifiedSpendingKey
@@ -55,8 +59,35 @@ class PqMockSynchronizerTest {
     private val tip = BlockHeight.new(4_800_000L)
     private val networkHeight = MutableStateFlow<BlockHeight?>(tip)
 
+    /** The real broadcaster behind the mock: it records what reaches it and attempts nothing. */
+    private val innerBroadcaster =
+        object : Broadcaster {
+            val submitted = mutableListOf<CreatedTransaction>()
+
+            override suspend fun createProposedTransactions(
+                proposal: Proposal,
+                usk: UnifiedSpendingKey,
+                ovkPolicy: OvkPolicy,
+                sizeBound: TransactionSizeBound
+            ): List<CreatedTransaction> = emptyList()
+
+            override suspend fun createTransactionFromPczt(
+                pcztWithProofs: Pczt,
+                pcztWithSignatures: Pczt
+            ): List<CreatedTransaction> = emptyList()
+
+            override suspend fun submit(
+                transaction: CreatedTransaction,
+                endpoint: LightWalletEndpoint
+            ): TransactionSubmitResult {
+                submitted += transaction
+                return TransactionSubmitResult.NotAttempted(transaction.txId)
+            }
+        }
+
     private val inner =
         mock(Synchronizer::class.java).also {
+            `when`(it.broadcaster).thenReturn(innerBroadcaster)
             `when`(it.walletBalances).thenReturn(innerBalances)
             `when`(it.allTransactions).thenReturn(flowOf(emptyList()))
             `when`(it.network).thenReturn(ZcashNetwork.Testnet)
@@ -252,6 +283,29 @@ class PqMockSynchronizerTest {
             val row = mock.allTransactions.first().single()
             assertEquals(created.txId, row.txId.value)
             assertEquals(TransactionState.Pending, row.transactionState)
+        }
+
+    @Test
+    fun a_new_proposal_drops_the_failed_transaction_it_replaces() =
+        runTest {
+            val mock = PqMockSynchronizer(inner, backgroundScope, moveFee = moveFee, confirmationDelayMillis = 1_000L)
+            runCurrent()
+            val abandoned = mock.proposePqMigration(account, mapOf(TransactionPool.TRANSPARENT to PqDraw.All))
+            val failed = mock.broadcaster.createProposedTransactions(abandoned, usk).single()
+            val endpoint = mock(LightWalletEndpoint::class.java)
+            mock.failNextSubmit = true
+            assertIs<TransactionSubmitResult.Failure>(mock.broadcaster.submit(failed, endpoint))
+
+            val fresh = mock.proposePqMigration(account, mapOf(TransactionPool.TRANSPARENT to PqDraw.All))
+
+            assertIs<TransactionSubmitResult.NotAttempted>(mock.broadcaster.submit(failed, endpoint))
+            assertEquals(listOf(failed), innerBroadcaster.submitted)
+            assertIs<TransactionSubmitResult.Success>(mock.createProposedTransactions(fresh, usk).first())
+            runCurrent()
+            assertEquals(
+                listOf(TransactionState.Pending, TransactionState.Expired),
+                mock.allTransactions.first().map { it.transactionState }
+            )
         }
 
     @Test

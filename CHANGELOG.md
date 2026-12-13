@@ -57,7 +57,9 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Compose previews must inject `moveFee`.
 - `PqMockSynchronizer` records a submit failed by `failNextSubmit` as a fake transaction in `TransactionState.Expired`,
   so the failed move shows in the transaction history; balances stay as they were. Resubmitting the same transaction
-  replaces that row, and a new transaction from the same proposal gets its own row next to it.
+  replaces that row, and a new transaction from the same proposal gets its own row next to it. A new proposal for the
+  account forgets the failed transaction and its proposal, so the abandoned move can no longer be submitted; its row
+  stays in the history as failed.
 - The Rust backend builds on the unreleased librustzcash NU8 pre-release generation (librustzcash `5cb957bc`:
   `zcash_protocol` 0.12.0-pre.1, `zcash_keys` 0.18.0-pre.0, `orchard` 0.17.0-pre.0, `sapling-crypto` 0.10.0-pre.0),
   with `zodl-slipstream` 0.8.0 (zodl-inc/slipstream-internal `b4b85426`), `pczt_ledger` (zodl-inc/pczt-ledger
