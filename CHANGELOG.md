@@ -87,9 +87,8 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (it returns `false`), and leaves `validateAddress` unchanged: such an address is still `AddressType.Unified`. A
   payment to it is a post-quantum output in a version 7 transaction once NU8 is active, cannot carry a memo, must be
   at least 57 zatoshis, and cannot be made from a Ledger or Keystone account yet
-  (https://github.com/zcash/librustzcash/issues/3540). `SdkSynchronizer` and `SlipstreamSynchronizer` answer from
-  the Rust backend, `PqMockSynchronizer` asks the synchronizer it wraps, and the interface default returns `false`
-  so other implementations keep compiling.
+  (https://github.com/zcash/librustzcash/issues/3540). The interface default returns `false` so other
+  implementations keep compiling.
 - `MigrationPlanStaleException`: committing a previewed Orchard to Ironwood migration plan that no longer matches the
   wallet's notes, the fee in effect at the commit height (as across the ZIP 2009 fee reduction) or the build height
   throws it from `submitNoteSplit`, `signAndStoreMigrationSchedule`, `createUnsignedNoteSplitPczt`,

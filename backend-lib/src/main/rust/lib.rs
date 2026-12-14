@@ -1670,12 +1670,8 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_isValidTe
     unwrap_exc_or(&mut env, res, JNI_FALSE)
 }
 
-/// Returns `true` when `addr` is an address for the network that the wallet pays through a
-/// post-quantum P2SH output: a unified address with a post-quantum P2SH receiver and neither an
-/// Orchard nor a Sapling receiver (see [`pq_recipient::recipient_route`]).
-///
-/// Unlike the `isValid*Address` checks, text that is not an address for the network is not an
-/// error: it returns `false`. Only an unknown `network_id` or an unreadable string throws.
+/// See [`pq_recipient::recipient_route`]. Text that is not an address returns false; only a bad
+/// network id or string throws.
 #[unsafe(no_mangle)]
 pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_isPqTransparentAddress<
     'local,

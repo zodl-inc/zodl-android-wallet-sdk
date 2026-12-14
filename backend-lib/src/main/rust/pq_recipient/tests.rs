@@ -7,9 +7,11 @@
 //! build the proposal after a round trip through the protobuf encoding the JNI hands Kotlin, as
 //! the JNI `createProposedTransactions` does.
 
+use std::convert::Infallible;
+
 use prost::Message as _;
 use transparent::address::TransparentAddress;
-use zcash_address::unified::{self, Encoding as _};
+use zcash_address::ZcashAddress;
 use zcash_client_backend::{
     data_api::{
         Account as _, WalletRead as _,
@@ -31,49 +33,18 @@ use crate::{
     proposal_error::ProposalRejection,
     propose_transfer_inner,
     proving::NoSaplingProver,
-    send_max::tests::{NOTE_VALUE, Received, TestWallet, nu8_network, wallet_with},
+    send_max::tests::{
+        NOTE_VALUE, OUTSIDE_TRANSPARENT, Received, TestWallet, nu8_network, outside_orchard,
+        outside_orchard_key, outside_pq_receiver, outside_sapling, post_quantum_only,
+        post_quantum_only_recipient, wallet_with,
+    },
     size_bound::TransactionSizeBound,
     system_rng,
 };
 
-/// The post-quantum P2SH receiver of nobody in the test wallets.
-fn outside_pq_receiver() -> unified::PqP2shReceiver {
-    unified::PqP2shReceiver::from_parts(unified::PqScheme::BONSAI, [0x5A; 32])
-}
-
-/// The Orchard full viewing key of an account outside the test wallets.
+/// The Orchard full viewing key of the account of [`outside_orchard`].
 fn outside_orchard_fvk() -> orchard::keys::FullViewingKey {
-    let key = orchard::keys::SpendingKey::from_bytes([9; 32]).expect("a valid spending key");
-    orchard::keys::FullViewingKey::from(&key)
-}
-
-/// An Orchard receiver of the account of [`outside_orchard_fvk`].
-fn outside_orchard() -> orchard::Address {
-    outside_orchard_fvk().address_at(0u32, orchard::keys::Scope::External)
-}
-
-/// A Sapling receiver of an account outside the test wallets.
-fn outside_sapling() -> sapling::PaymentAddress {
-    sapling::zip32::ExtendedSpendingKey::master(&[9; 32])
-        .expect("a valid seed")
-        .default_address()
-        .1
-}
-
-/// The legacy transparent receiver of an account outside the test wallets.
-const OUTSIDE_TRANSPARENT: [u8; 20] = [7; 20];
-
-/// A ZIP 316 revision 2 unified address for `network` whose only receiver is
-/// [`outside_pq_receiver`].
-fn post_quantum_only(network: NetworkType) -> String {
-    unified::Address::try_from_items(
-        unified::Revision::R2,
-        vec![unified::Uitem::Data(unified::Receiver::PqP2sh(
-            outside_pq_receiver(),
-        ))],
-    )
-    .expect("a post-quantum P2SH receiver alone is valid at revision 2")
-    .encode(&network)
+    orchard::keys::FullViewingKey::from(&outside_orchard_key())
 }
 
 /// A unified address for `network` with an Orchard receiver beside [`outside_pq_receiver`], the
@@ -205,29 +176,21 @@ fn a_post_quantum_only_address_for_another_network_is_paid_otherwise() {
     );
 }
 
-/// [`post_quantum_only`] for the network of the test wallet `st`.
-fn post_quantum_only_in(st: &TestWallet) -> String {
-    post_quantum_only(st.network().network_type())
-}
-
 /// Proposes a transfer of `amount` to `recipient` with `memo` from the test account, exactly as
 /// the JNI `proposeTransfer` does.
 fn propose(
     st: &mut TestWallet,
-    recipient: &str,
+    recipient: ZcashAddress,
     amount: Zatoshis,
     memo: Option<MemoBytes>,
 ) -> anyhow::Result<Proposal> {
     let account = st.test_account().unwrap().id();
     let network = *st.network();
-    let to = recipient
-        .parse()
-        .expect("the recipient parses as `proposeTransfer` parses it");
     propose_transfer_inner(
         st.wallet_mut(),
         &network,
         account,
-        to,
+        recipient,
         amount,
         memo,
         &TransactionSizeBound::CONSENSUS,
@@ -244,14 +207,7 @@ fn build(st: &mut TestWallet, proposal: &Proposal) -> zcash_primitives::transact
         .expect("the proposal is one the wallet can build");
     let usk = st.test_account().unwrap().usk().clone();
     let clock = st.clock().clone();
-    let txids = create_proposed_transactions::<
-        _,
-        _,
-        std::convert::Infallible,
-        _,
-        std::convert::Infallible,
-        _,
-    >(
+    let txids = create_proposed_transactions::<_, _, Infallible, _, Infallible, _>(
         st.wallet_mut(),
         &network,
         &clock,
@@ -276,15 +232,15 @@ fn build(st: &mut TestWallet, proposal: &Proposal) -> zcash_primitives::transact
 /// post-quantum output to the address's receiver, with no legacy transparent output.
 fn assert_builds_a_version_7_post_quantum_payment(note: fn(u64) -> Received) {
     let mut st = wallet_with(nu8_network(), &[note(NOTE_VALUE)]);
-    let recipient = post_quantum_only_in(&st);
+    let recipient = post_quantum_only_recipient(&st);
     assert_eq!(
-        recipient_route(st.network(), &recipient),
+        recipient_route(st.network(), &recipient.encode()),
         RecipientRoute::PostQuantum,
         "precondition: the detector routes the recipient through a post-quantum output"
     );
     let amount = Zatoshis::const_from_u64(NOTE_VALUE / 2);
 
-    let proposal = propose(&mut st, &recipient, amount, None)
+    let proposal = propose(&mut st, recipient, amount, None)
         .unwrap_or_else(|e| panic!("the payment proposes: {e:#}"));
     let tx = build(&mut st, &proposal);
 
@@ -327,7 +283,7 @@ fn a_payment_to_an_orchard_and_post_quantum_address_builds_no_post_quantum_outpu
     );
     let amount = Zatoshis::const_from_u64(NOTE_VALUE / 2);
 
-    let proposal = propose(&mut st, &recipient, amount, None)
+    let proposal = propose(&mut st, recipient.parse().unwrap(), amount, None)
         .unwrap_or_else(|e| panic!("the payment proposes: {e:#}"));
     let tx = build(&mut st, &proposal);
 
@@ -359,9 +315,9 @@ fn a_payment_to_an_orchard_and_post_quantum_address_builds_no_post_quantum_outpu
 #[test]
 fn a_payment_of_the_post_quantum_dust_threshold_builds() {
     let mut st = wallet_with(nu8_network(), &[Received::Orchard(NOTE_VALUE)]);
-    let recipient = post_quantum_only_in(&st);
+    let recipient = post_quantum_only_recipient(&st);
 
-    let proposal = propose(&mut st, &recipient, PQ_OUTPUT_DUST_THRESHOLD, None)
+    let proposal = propose(&mut st, recipient, PQ_OUTPUT_DUST_THRESHOLD, None)
         .unwrap_or_else(|e| panic!("the payment proposes: {e:#}"));
     let tx = build(&mut st, &proposal);
 
@@ -374,13 +330,11 @@ fn a_payment_of_the_post_quantum_dust_threshold_builds() {
 /// address.
 fn rejection(amount: Zatoshis, memo: Option<MemoBytes>) -> ProposalRejection {
     let mut st = wallet_with(nu8_network(), &[Received::Orchard(NOTE_VALUE)]);
-    let recipient = post_quantum_only_in(&st);
-    let error = propose(&mut st, &recipient, amount, memo)
-        .expect_err("the payment is refused before anything is built");
-    error
-        .downcast_ref::<ProposalRejection>()
-        .unwrap_or_else(|| panic!("a classified rejection, not {error:#}"))
-        .clone()
+    let recipient = post_quantum_only_recipient(&st);
+    propose(&mut st, recipient, amount, memo)
+        .expect_err("the payment is refused before anything is built")
+        .downcast::<ProposalRejection>()
+        .unwrap_or_else(|error| panic!("a classified rejection, not {error:#}"))
 }
 
 #[test]

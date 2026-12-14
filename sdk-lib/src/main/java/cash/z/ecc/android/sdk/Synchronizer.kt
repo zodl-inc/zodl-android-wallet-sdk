@@ -1061,12 +1061,7 @@ interface Synchronizer {
      * The recipient's wallet cannot detect or spend the funds until upstream post-quantum wallet support lands.
      *
      * Text that is not an address for this network returns false instead of throwing. The default implementation
-     * returns false, so other `Synchronizer` implementations keep compiling; the SDK's own synchronizers answer from
-     * the address.
-     *
-     * @param address the address to check.
-     *
-     * @return true when a payment to [address] is made through a post-quantum output.
+     * returns false, so other `Synchronizer` implementations keep compiling.
      */
     suspend fun isPqTransparentAddress(address: String): Boolean = false
 

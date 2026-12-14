@@ -42,12 +42,9 @@ pub(crate) fn recipient_route<P: Parameters>(network: &P, address: &str) -> Reci
 /// The [`RecipientRoute`] of a unified address, following the order in which the input selector
 /// picks the receiver it pays.
 fn unified_route(address: &UnifiedAddress) -> RecipientRoute {
-    match (
-        address.has_orchard(),
-        address.has_sapling(),
-        address.pq_p2sh(),
-    ) {
-        (false, false, Some(_)) => RecipientRoute::PostQuantum,
-        (true, _, _) | (_, true, _) | (_, _, None) => RecipientRoute::Other,
+    if address.has_pq_p2sh() && !address.has_orchard() && !address.has_sapling() {
+        RecipientRoute::PostQuantum
+    } else {
+        RecipientRoute::Other
     }
 }
