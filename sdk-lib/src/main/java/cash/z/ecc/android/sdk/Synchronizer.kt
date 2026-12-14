@@ -525,8 +525,7 @@ interface Synchronizer {
      * Only the holder of the seed can derive these receivers: none can be derived from public data, so the wallet
      * cannot make them on its own. [seed] must be the seed [account] was derived from; it is used for the derivation
      * only, is not kept and is never logged. Calling this again is harmless: it stores only the receivers the wallet
-     * does not have yet. The receivers are derived under ZIP 333 and stored in one database transaction, so a failed
-     * store stores nothing.
+     * does not have yet. The receivers are derived under ZIP 333 and stored atomically: a failed call stores nothing.
      *
      * The SDK's own synchronizer provisions only while the move is available for [account]
      * ([getQuantumSafeConditions] all hold, and the SDK can build the move); until librustzcash tracks post-quantum

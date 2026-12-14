@@ -1295,8 +1295,8 @@ class SdkSynchronizer private constructor(
     /**
      * Throws [TransactionEncoderException.PqMigrationNotActiveException] while the move is not available for [account]
      * (see [isQuantumSafeAvailable]); that is always the case until [QuantumSafeGate.IS_MOVE_BUILDABLE] is switched on.
-     * Otherwise the backend derives the receivers the wallet lacks from [seed] under ZIP 333 and stores them in one
-     * database transaction (librustzcash `pq_p2sh_receiver_request` and `store_pq_p2sh_receivers`).
+     * Otherwise the backend derives the receivers the wallet lacks from [seed] under ZIP 333 and stores them
+     * atomically: a failed call stores nothing (librustzcash `pq_p2sh_receiver_request` and `store_pq_p2sh_receivers`).
      */
     override suspend fun provisionPqReceivers(
         account: Account,

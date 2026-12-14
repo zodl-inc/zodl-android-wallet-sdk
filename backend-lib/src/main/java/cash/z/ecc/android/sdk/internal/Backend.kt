@@ -307,9 +307,9 @@ interface Backend {
     suspend fun getQuantumSafeConditions(accountUuid: ByteArray): JniQuantumSafeConditions
 
     /**
-     * Stores the account's post-quantum receivers that the wallet lacks, derived from [seed] under ZIP 333, in one
-     * database transaction. Calling it again is harmless. [seed] must be the seed the account was derived from; the
-     * native side erases its copy before it returns and never logs it.
+     * Stores the account's post-quantum receivers that the wallet lacks, derived from [seed] under ZIP 333. They are
+     * stored atomically: a failed call stores nothing. Calling it again is harmless. [seed] must be the seed the
+     * account was derived from; the native side erases its copy before it returns and never logs it.
      *
      * @throws cash.z.ecc.android.sdk.internal.jni.QuantumSafeUnavailableException when a Quantum Safe condition does
      * not hold for the account (see [getQuantumSafeConditions])

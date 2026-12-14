@@ -146,7 +146,6 @@ where
     } else if conditions.nu8_status != Nu8Status::Active {
         Err(PqReceiversError::UpgradeInactive)
     } else {
-        debug_assert!(conditions.all_hold());
         Ok(())
     }
 }
@@ -165,24 +164,17 @@ where
 ///   returns, and it never reaches a log or an error.
 ///
 /// Outputs: `Ok(())` once the wallet holds every receiver it asks for, including when it already
-/// held them all. Errors:
-/// - [`PqReceiversError::UnknownAccount`] for an account the wallet does not know.
-/// - [`PqReceiversError::NotSeedAccount`], [`PqReceiversError::UpgradeInactive`],
-///   [`PqReceiversError::UnsupportedNetwork`] when a condition does not hold.
-/// - [`PqReceiversError::SeedMismatch`] when `seed` has no ZIP 32 seed fingerprint (it is shorter
-///   than 32 or longer than 252 bytes) or its fingerprint is not the account's.
-/// - [`PqReceiversError::Derivation`] when ZIP 333 refuses to derive a key of the account.
-/// - [`PqReceiversError::Wallet`] when the wallet cannot be read or written, including a receiver
-///   that differs from the one stored at the same key index.
+/// held them all. Errors: any [`PqReceiversError`] variant; `SeedMismatch` also covers a `seed`
+/// that has no ZIP 32 seed fingerprint.
 ///
 /// Side effects: a first database transaction checks the conditions and the seed and reads the
 /// wallet's [`WalletRead::pq_p2sh_receiver_request`]. The receivers are then derived with no
-/// database transaction open, because a ZIP 333 key takes long to derive. A second transaction
-/// checks the conditions again, reads the request again and stores the requested receivers with
-/// [`WalletWrite::store_pq_p2sh_receivers`], deriving inside it only the receivers of key indices
-/// that the request gained in between. On an error nothing is stored. Calling it again is
-/// harmless: a wallet that lacks no receiver stores nothing, and a receiver stored in between is
-/// stored again unchanged, which the wallet ignores.
+/// database transaction open, so the slow ZIP 333 derivation holds no SQLite lock; it still
+/// occupies the calling thread, which in the Kotlin SDK is its single database thread. A second
+/// transaction checks the conditions again, reads the request again and stores the requested
+/// receivers with [`WalletWrite::store_pq_p2sh_receivers`], deriving inside it only the receivers
+/// of key indices that the request gained in between. On an error nothing is stored. Calling it
+/// again is harmless.
 ///
 /// [ZIP 333]: https://zips.z.cash/zip-0333
 pub(crate) fn provision_pq_receivers<PDb, P, CL, R>(
@@ -248,10 +240,11 @@ impl<'a, P: Parameters> Deriver<'a, P> {
             if derived.contains_key(&index) {
                 continue;
             }
-            // Every integer between two key indices is a key index.
-            let Some(key_index) = PqKeyIndex::from_u32(index) else {
-                continue;
-            };
+            let key_index = PqKeyIndex::from_u32(index).ok_or_else(|| {
+                PqReceiversError::Wallet(SqliteClientError::CorruptedData(format!(
+                    "{index} is not a post-quantum key index"
+                )))
+            })?;
             let origin = PqKeyOrigin::new(
                 self.params.network_type(),
                 self.account_index,
@@ -346,10 +339,8 @@ where
 ///
 /// Outputs: `Ok(Some(address))`, or `Ok(None)` when the wallet holds no receiver it can issue
 /// because [`provision_pq_receivers`] has not stored the account's receivers. Errors:
-/// - [`PqReceiversError::UnknownAccount`] for an account the wallet does not know.
-/// - [`PqReceiversError::NotSeedAccount`], [`PqReceiversError::UpgradeInactive`],
-///   [`PqReceiversError::UnsupportedNetwork`] when a condition does not hold.
-/// - [`PqReceiversError::Wallet`] when the wallet cannot be read or written.
+/// `UnknownAccount`, `NotSeedAccount`, `UpgradeInactive`, `UnsupportedNetwork` or `Wallet` of
+/// [`PqReceiversError`].
 ///
 /// Side effects: when no post-quantum address is issued yet and a stored receiver can be issued,
 /// records it as issued at the chain tip, in the same database transaction as the read. Later

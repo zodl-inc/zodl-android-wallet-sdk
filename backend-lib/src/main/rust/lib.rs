@@ -1261,15 +1261,7 @@ fn throw_if_quantum_safe_unavailable(
     }
 }
 
-/// Stores the account's post-quantum P2SH receivers that the wallet lacks, derived from `seed`
-/// under ZIP 333 (see [`quantum_safe::receivers::provision_pq_receivers`]). Calling it again is
-/// harmless.
-///
-/// `seed` is held in a `SecretVec`, erased when the call returns, and never logged.
-///
-/// Throws `QuantumSafeUnavailableException` when a Quantum Safe condition does not hold for the
-/// account, and a `RuntimeException` for every other failure: an unknown account, a seed that is
-/// not the account's, or a wallet that cannot be read or written.
+/// See [`quantum_safe::receivers::provision_pq_receivers`].
 #[unsafe(no_mangle)]
 pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_provisionPqReceivers<
     'local,
@@ -1295,13 +1287,7 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_provision
     unwrap_exc_or(&mut env, res, ())
 }
 
-/// Returns the account's most recently issued post-quantum-only Unified Address, issuing the
-/// first one from its stored receivers when none is issued yet, or `null` when the account's
-/// receivers are not provisioned (see [`quantum_safe::receivers::pq_address`]).
-///
-/// Throws `QuantumSafeUnavailableException` when a Quantum Safe condition does not hold for the
-/// account, and a `RuntimeException` for an unknown account or a wallet that cannot be read or
-/// written.
+/// See [`quantum_safe::receivers::pq_address`]; `None` is `null`.
 #[unsafe(no_mangle)]
 pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_getPqTransparentAddress<
     'local,

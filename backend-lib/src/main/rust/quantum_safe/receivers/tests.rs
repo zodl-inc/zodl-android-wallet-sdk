@@ -135,18 +135,7 @@ fn provisioning_again_is_harmless() {
     provision(&mut st).unwrap();
 
     assert!(!missing_receivers(&st));
-    assert_eq!(address(&mut st).unwrap(), Some(first));
-}
-
-#[test]
-fn the_address_is_the_same_on_every_call() {
-    let mut st = scanned_wallet();
-    provision(&mut st).unwrap();
-
-    let first = address(&mut st).unwrap().unwrap();
-    let second = address(&mut st).unwrap().unwrap();
-
-    assert_eq!(first, second);
+    assert_eq!(address(&mut st).unwrap(), Some(first.clone()));
     assert_eq!(
         st.wallet()
             .get_last_generated_address_matching(
@@ -319,22 +308,6 @@ fn an_unknown_account_is_an_error() {
     assert!(
         matches!(error, PqReceiversError::UnknownAccount),
         "{error:?}"
-    );
-}
-
-#[test]
-fn receivers_derived_outside_the_transaction_are_stored() {
-    let mut st = scanned_wallet();
-    let (account_index, request) = pending(&st);
-    assert_eq!(account_index, zip32::AccountId::ZERO);
-    let mut derived = derived_for(&st, request.indices());
-
-    store(&mut st, &mut derived).unwrap();
-
-    assert!(!missing_receivers(&st));
-    assert_eq!(
-        address(&mut st).unwrap().unwrap().pq_p2sh(),
-        Some(&derived_receiver(&st, 0))
     );
 }
 

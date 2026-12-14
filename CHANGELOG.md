@@ -50,20 +50,16 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   hardware-wallet and view-only accounts are not movable) and reports mainnet as not supported; when the wrapped
   synchronizer cannot answer, it reports the account as not derived from the seed.
 - `Synchronizer.provisionPqReceivers(account, seed: FirstClassByteArray)` stores the account's post-quantum receivers,
-  derived under ZIP 333 from the seed the account came from, in one database transaction: a failed call stores
-  nothing. The seed is not kept; do not log it either: `FirstClassByteArray.toString()` prints every byte as hex.
-  `getPqTransparentAddress` needs it to have run first, and calling it again is harmless. `getPqTransparentAddress`
-  returns the account's most recently issued post-quantum address and issues the first one when none is issued yet,
-  `null` before provisioning. `SdkSynchronizer` does both only while the move is available for the account; until
-  librustzcash tracks post-quantum coins the move is never available, so it still answers `null` and throws
-  `TransactionEncoderException.PqMigrationNotActiveException`. Once available, an account the wallet does not know, a
-  wallet whose conditions cannot be read, an account not derived from the seed, NU8 not active or mainnet all count
-  as not available: `provisionPqReceivers` throws `PqMigrationNotActiveException` and `getPqTransparentAddress`
-  answers `null`. Past that check, `provisionPqReceivers` throws `RustLayerException.ProvisionPqReceiversException`
-  for a seed the account was not derived from or a wallet that fails while the receivers are stored, and
-  `getPqTransparentAddress` throws `RustLayerException.GetAddressException` for a wallet that fails while the
-  address is read or issued. `SlipstreamSynchronizer` throws
-  `PqMigrationNotActiveException`. `PqMockSynchronizer` succeeds and stores nothing, except on mainnet.
+  derived under ZIP 333 from the seed the account came from; `getPqTransparentAddress` needs it to have run first.
+  Calling it again is harmless, and the receivers are stored atomically: a failed call stores nothing. The seed is not
+  kept; do not log it either: `FirstClassByteArray.toString()` prints every byte as hex. While the move is not
+  available for the account, which `SdkSynchronizer` reports until librustzcash tracks post-quantum coins,
+  `getPqTransparentAddress` answers `null` and `provisionPqReceivers` throws
+  `TransactionEncoderException.PqMigrationNotActiveException`, as before. `SlipstreamSynchronizer` always does;
+  `PqMockSynchronizer` succeeds and stores nothing, except on mainnet. Once the move is available,
+  `provisionPqReceivers` throws the new `RustLayerException.ProvisionPqReceiversException` for a seed the account was
+  not derived from or a wallet failure, and `getPqTransparentAddress`, now declared
+  `@Throws(RustLayerException.GetAddressException::class)`, throws `GetAddressException` for a wallet failure.
   `getQuantumSafeConditions` and `provisionPqReceivers` have defaults that throw `PqMigrationNotActiveException`, so
   other `Synchronizer` implementations keep compiling.
 - `AccountBalance.pqTransparent` (`PqTransparentBalance`), `TransactionOverview.pqTransparentReceived`,
@@ -108,7 +104,8 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - `TransactionPool` has a new `PQ_TRANSPARENT` value, so an exhaustive `when` over it needs a branch.
 - `RustLayerException` has new subclasses, `SingleUseAddressGapLimitReachedException`,
-  `QuantumSafeConditionsException` and `ProvisionPqReceiversException`, so an exhaustive `when` over it stops compiling until the new cases are handled.
+  `QuantumSafeConditionsException` and `ProvisionPqReceiversException`, so an exhaustive `when` over it stops
+  compiling until the new cases are handled.
   Code that catches `GetAddressException` from `Synchronizer.getSingleUseTransparentAddress` no longer sees a reached
   gap limit: catch the new exception for it.
 - The Rust backend builds on the unreleased librustzcash NU8 pre-release generation (librustzcash `d067be10`:

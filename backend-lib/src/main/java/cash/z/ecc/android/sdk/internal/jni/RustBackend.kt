@@ -213,6 +213,10 @@ class RustBackend private constructor(
             )
         }
 
+    /**
+     * Runs on [SdkDispatchers.DATABASE_IO], a single thread, so every other database call of the SDK waits while
+     * the receivers are derived.
+     */
     override suspend fun provisionPqReceivers(
         accountUuid: ByteArray,
         seed: ByteArray

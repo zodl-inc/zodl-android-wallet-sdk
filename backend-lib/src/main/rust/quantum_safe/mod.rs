@@ -62,15 +62,6 @@ pub(crate) struct QuantumSafeConditions {
     pub(crate) network_support: NetworkSupport,
 }
 
-impl QuantumSafeConditions {
-    /// Whether all three conditions hold.
-    pub(crate) fn all_hold(&self) -> bool {
-        self.account_origin == AccountOrigin::Seed
-            && self.nu8_status == Nu8Status::Active
-            && self.network_support == NetworkSupport::Supported
-    }
-}
-
 /// Why [`quantum_safe_conditions`] could not compute the conditions.
 #[derive(Debug)]
 pub(crate) enum ConditionsError<E> {
