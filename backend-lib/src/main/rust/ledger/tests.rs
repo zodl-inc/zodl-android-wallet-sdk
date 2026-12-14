@@ -934,16 +934,13 @@ fn tagged_wallet(key_source: Option<&str>) -> LedgerWallet {
 /// The test chain with every upgrade through NU8 active from height 100,000, so a transaction
 /// built past the wallet's birthday is built for the NU8 consensus branch.
 fn nu8_network() -> LocalNetwork {
-    let at = TestBuilder::<(), ()>::DEFAULT_NETWORK.nu5;
-    LocalNetwork {
-        nu6: at,
-        nu6_1: at,
-        nu6_2: at,
-        nu6_3: at,
-        nu7: at,
-        nu8: at,
-        ..TestBuilder::<(), ()>::DEFAULT_NETWORK
-    }
+    let default = TestBuilder::<(), ()>::DEFAULT_NETWORK;
+    let at = default
+        .activation_height(NetworkUpgrade::Nu5)
+        .expect("the default test network activates NU5");
+    default
+        .activating_through(NetworkUpgrade::Nu8, at)
+        .expect("NU6 through NU8 activate at the NU5 height")
 }
 
 /// A [`LedgerWallet`] on `network`, its account imported under `key_source`.

@@ -129,7 +129,7 @@ fn immediate_lane_has_no_proposal_time_size_gate() {
     // The error the build step reports, which reaches Kotlin as main's
     // `TransactionNotCreatedException` (see `TransactionEncoderImplAnchorNotFoundTest`).
     assert!(matches!(
-        proposal.check_transaction_size(),
+        proposal.check_transaction_size(st.network()),
         Err(ProposalError::TransactionTooLarge { .. })
     ));
 }
@@ -191,7 +191,7 @@ fn engine_lane_has_no_proposal_time_size_gate() {
     // The error the build step reports, which reaches Kotlin as main's
     // `TransactionNotCreatedException` (see `TransactionEncoderImplAnchorNotFoundTest`).
     assert!(matches!(
-        proposal.check_transaction_size(),
+        proposal.check_transaction_size(st.network()),
         Err(ProposalError::TransactionTooLarge { .. })
     ));
 }

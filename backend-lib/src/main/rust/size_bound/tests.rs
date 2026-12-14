@@ -167,7 +167,7 @@ fn consensus_accepts_what_consensus_accepts() {
     let recipient = external_recipient(&st);
     let proposal = propose_max_to(&mut st, recipient);
 
-    assert!(proposal.check_transaction_size().is_ok());
+    assert!(proposal.check_transaction_size(st.network()).is_ok());
     assert_eq!(
         check(&st, &proposal, &TransactionSizeBound::CONSENSUS),
         Ok(())
@@ -354,7 +354,7 @@ fn a_byte_limit_below_a_block_is_reported_as_too_large() {
     let mut st = funded_wallet(Received::Orchard);
     let recipient = external_recipient(&st);
     let proposal = propose_max_to(&mut st, recipient);
-    let size = proposal.estimated_serialized_size();
+    let size = proposal.estimated_serialized_size(st.network());
 
     assert_eq!(
         check(
@@ -482,14 +482,14 @@ fn a_byte_limit_holds_each_transaction_of_a_multi_step_proposal() {
     let recipient = tex_recipient(&st);
     let proposal = propose_max_to(&mut st, recipient);
 
-    let sizes = step_serialized_sizes(&proposal);
+    let sizes = step_serialized_sizes(&proposal, st.network());
     assert_eq!(sizes.len(), 2);
     assert_eq!(
         sizes.iter().sum::<usize>(),
-        proposal.estimated_serialized_size()
+        proposal.estimated_serialized_size(st.network())
     );
     let largest = *sizes.iter().max().unwrap();
-    assert!(largest < proposal.estimated_serialized_size());
+    assert!(largest < proposal.estimated_serialized_size(st.network()));
 
     assert_eq!(
         check(

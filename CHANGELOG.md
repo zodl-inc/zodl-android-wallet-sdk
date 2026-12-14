@@ -13,9 +13,10 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   transaction built now, pass the block after the chain tip. They follow the ZIP 2009 fee reduction.
 - `Zip317.pqCoinSpendFee(network, targetHeight)`: the ZIP 317 fee of a transaction that spends one post-quantum
   transparent coin with a single-key body in full to one transparent address, from librustzcash's own PQ input size
-  and fee rule: 53 logical actions, so 265,000 zatoshi before the ZIP 2009 fee reduction and 53,000 from it. A shielded
-  destination or shielded change costs more and is not priced. It is not gated on NU8 and fails like
-  `Zip317.marginalFee(network, targetHeight)`.
+  and fee rule: 53 logical actions before NU8, so 265,000 zatoshi before the ZIP 2009 fee reduction and 53,000 from
+  it, and 10 logical actions (10,000 zatoshi) from the NU8 activation height, where ZIP 317 Revision 3 counts a PQ
+  input byte as one fifth of a legacy input byte. A shielded destination or shielded change costs more and is not
+  priced. It fails like `Zip317.marginalFee(network, targetHeight)`.
 - Post-quantum (PQ) transparent migration on `Synchronizer`: `getPqTransparentAddress(account)` (nullable) and
   `proposePqMigration(account, sources)`, which moves funds of an account to its own PQ transparent address in one
   transaction. `sources` maps each pool to `PqDraw.All` or `PqDraw.Amount`; submit the returned `Proposal` with
@@ -59,9 +60,8 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `AccountBalance.pqTransparent` (`PqTransparentBalance`), `TransactionOverview.pqTransparentReceived`,
   `Proposal.amountDrawnFrom(pool)` and `Proposal.changeAmount()`. The new constructor parameters default, so existing
   calls keep compiling.
-- `ZcashNetwork.nu8ActivationHeight`, read from the consensus rules of the linked librustzcash: 4,726,000 on
-  testnet, unset on mainnet until NU8 is scheduled there, and null on a custom network or while the native library is
-  not loaded. It is a property, not a constructor parameter, so the constructor keeps its four parameters. Also
+- `ZcashNetwork.nu8ActivationHeight`, read from the consensus rules of the linked librustzcash: 3,685,000 on
+  mainnet and 4,726,000 on testnet, and null on a custom network or while the native library is not loaded. It is a property, not a constructor parameter, so the constructor keeps its four parameters. Also
   `ZcashNetwork.NU8_CONSENSUS_BRANCH_ID`.
 - `Proposal.usesPqTransparentInputs()` and `Synchronizer.supportsPqSpending`: hooks for the warning before a payment spends PQ transparent funds. Both report "no" until core can spend those funds.
 - `TransactionEncoderException.PqMigration*Exception` for the typed failures of a PQ migration proposal.
@@ -102,18 +102,18 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `QuantumSafeConditionsException`, so an exhaustive `when` over it stops compiling until the new cases are handled.
   Code that catches `GetAddressException` from `Synchronizer.getSingleUseTransparentAddress` no longer sees a reached
   gap limit: catch the new exception for it.
-- The Rust backend builds on the unreleased librustzcash NU8 pre-release generation (librustzcash `e7a3eb01`:
+- The Rust backend builds on the unreleased librustzcash NU8 pre-release generation (librustzcash `d067be10`:
   `zcash_protocol` 0.12.0-pre.1, `zcash_keys` 0.18.0-pre.1, `zcash_primitives` 0.32.0-pre.1, `zcash_transparent`
   0.13.0-pre.1, `zcash_address` 0.15.0-pre.1, `orchard` 0.17.0-pre.0, `sapling-crypto` 0.10.0-pre.0), with
-  `zodl-slipstream` 0.8.0 (zodl-inc/slipstream-internal `feature/nu8` at `288a2d2e`), `pczt_ledger`
+  `zodl-slipstream` 0.8.0 (zodl-inc/slipstream-internal `386e0a79`), `pczt_ledger`
   (zodl-inc/pczt-ledger `e23057d3`, the head of pull request #34) and `zcash_voting` (zodl-inc/zcash_voting `bee69b7a`) taken by
   `[patch.crates-io]` git revisions. `voting-circuits` and `voting-crypto-deps` (zodl-inc/voting-circuits `37095fe6`)
   and `zakura-wallet-lib` (zodl-inc/zakura-wallet-libraries `6db36418`) come from git the same way. This state must
   not be released. The pinned crates now carry ZIP 333 post-quantum transparent key derivation; the SDK does not use
   it yet. The move also brings:
-  - Two wallet database migrations from upstream, `address_reservation_expiry` and
-    `transparent_utxo_queue_backfill`, run on the first open. Like the earlier one they are irreversible: older builds
-    can no longer open a database a build with them has opened.
+  - Three wallet database migrations from upstream, `address_reservation_expiry`, `transparent_utxo_queue_backfill`
+    and `pq_external_addresses` (the addresses table admits post-quantum receivers), run on the first open. Like the
+    earlier one they are irreversible: older builds can no longer open a database a build with them has opened.
   - Single-use (swap) transparent addresses: a reservation never expires, because the deposit comes from outside the
     wallet, and a paid address frees its place in the gap only after its payment has 100 confirmations.
   - The same 100-confirmation rule applies to the ephemeral addresses of TEX sends, whose gap limit is 10. An 11th
@@ -132,18 +132,25 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `createTransactionFromPczt`, the PCZT transaction id, the Keystone batch and the Ledger signing session) fails
     cleanly on an invalid PCZT, never with a crash. The Ledger session reports it as `InvalidInput`, not as a
     malformed device reply.
-  - NU8 activates on testnet at height 4,726,000 in the Rust layer (mainnet NU8 is still unscheduled), so testnet
-    transactions are now built for the NU8 consensus branch (`0x42E13092`). `ZcashNetwork.nu8ActivationHeight` reads
-    that height from the Rust layer, so the post-quantum migration entry points see NU8 as active on testnet from
-    4,726,000.
+  - NU8 activates in the Rust layer on mainnet at height 3,685,000 and on testnet at 4,726,000, so transactions
+    targeting those heights or later are built for the NU8 consensus branch (`0x42E13092`).
+    `ZcashNetwork.nu8ActivationHeight` reads those heights from the Rust layer, so the post-quantum migration entry
+    points see NU8 as active from them; on mainnet `Synchronizer.getQuantumSafeConditions` still reports the network
+    as not supported. A running Orchard to Ironwood migration whose transactions were built for NU7 is interrupted at
+    the NU8 height on mainnet too (`MigrationAdvanceStep.InterruptedByNetworkUpgrade`), as it already was on testnet.
+  - From NU8, ZIP 317 Revision 3 weighs transparent inputs differently: a legacy input counts 160 bytes per logical
+    action instead of 150, a P2PKH input in a version 7 transaction is charged as 151 bytes, and a post-quantum input
+    byte counts as one fifth of a legacy byte. Fees of proposals with transparent inputs that target the NU8 height or
+    later change accordingly, and the transaction size estimate that `proposeTransfer`, `proposeSendMax` and the
+    other proposal calls check counts the version 7 framing.
   - A new wallet database migration, `orchard_ironwood_migration_planned_state`. It is irreversible: once a build
     with it has opened a wallet database, older builds can no longer open that database.
   - All-uppercase Bech32 and Bech32m addresses and keys (Sapling, TEX, unified addresses and viewing keys, Sapling
     keys) are accepted, as BIP 173, BIP 350, ZIP 173 and ZIP 320 require (upstream `e2755472f7`).
-  - On testnet from the NU8 height, ZIP 219 applies: the transaction builder refuses a transaction that adds value to
-    the Sapling pool (its Sapling outputs are worth more than its Sapling spends), for example a payment to a Sapling
-    address funded from Orchard or Ironwood. Creating such a transaction fails in the builder
-    (`SaplingPoolDeposit`). The rule was already in the builder; the testnet NU8 height is what turns it on.
+  - From the NU8 height, on mainnet and testnet, ZIP 219 applies: the transaction builder refuses a transaction that
+    adds value to the Sapling pool (its Sapling outputs are worth more than its Sapling spends), for example a payment
+    to a Sapling address funded from Orchard or Ironwood. Creating such a transaction fails in the builder
+    (`SaplingPoolDeposit`). The rule was already in the builder; the NU8 heights are what turn it on.
   - A Revision 0 unified address (`u1...`, `utest1...`) that holds a post-quantum P2SH receiver (ZIP 273 typecode
     `0x04`) next to an Orchard receiver now decodes, as ZIP 273 now requires of a consumer (upstream `38232e227`), so
     address validation reports it as a valid unified address. One that holds the PQ P2SH receiver next to a P2PKH,

@@ -2,7 +2,7 @@
 
 use zcash_client_backend::fees::StandardFeeRule;
 use zcash_primitives::transaction::fees::{FeeRule, transparent::InputSize, zip317::GRACE_ACTIONS};
-use zcash_protocol::consensus::{BlockHeight, Network};
+use zcash_protocol::consensus::{BlockHeight, Network, NetworkUpgrade, Parameters as _};
 
 use super::*;
 
@@ -116,7 +116,8 @@ fn the_fees_fit_the_jni_return_type() {
 }
 
 /// One single-key PQ coin spent in full to one transparent address costs ZIP 273's 53 logical
-/// actions: 265,000 zatoshis before ZIP 2009 and 53,000 from it, on both networks.
+/// actions before NU8: 265,000 zatoshis before ZIP 2009 and 53,000 from it, on both networks. Both
+/// heights are before the NU8 activation height of either network.
 #[test]
 fn the_pq_coin_spend_fee_is_53_logical_actions() {
     for (network, before, from) in heights_around_the_reduction() {
@@ -134,5 +135,25 @@ fn the_pq_coin_spend_fee_is_53_logical_actions() {
                 "{network:?} at {height:?}"
             );
         }
+    }
+}
+
+/// From NU8, ZIP 317 Revision 3 counts a post-quantum input byte as one fifth of a legacy input
+/// byte, against 160 legacy input bytes per logical action: the 7,903-byte single-key input counts
+/// as 10 logical actions, so the coin costs 10,000 zatoshis, and 53 actions at the block before.
+#[test]
+fn the_pq_coin_spend_fee_is_10_logical_actions_from_nu8() {
+    for network in [Network::MainNetwork, Network::TestNetwork] {
+        let nu8 = network
+            .activation_height(NetworkUpgrade::Nu8)
+            .expect("NU8 has an activation height on both networks");
+        let fee = |height| {
+            pq_coin_spend_fee(&network, height)
+                .expect("the fee is computable")
+                .into_u64()
+        };
+        assert_eq!(fee(nu8), 10_000, "{network:?}");
+        assert_eq!(fee(nu8), 10 * marginal_fee_zatoshis(&network, nu8));
+        assert_eq!(fee(nu8 - 1), 53 * marginal_fee_zatoshis(&network, nu8 - 1));
     }
 }

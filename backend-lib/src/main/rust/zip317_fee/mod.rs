@@ -1,7 +1,8 @@
 //! The ZIP 317 fees, exposed so that clients do not restate them.
 //!
 //! The fees depend on the network and on the height at which a transaction is expected to be
-//! mined: ZIP 2009 reduces the marginal fee from a fixed height on each network.
+//! mined: ZIP 2009 reduces the marginal fee from a fixed height on each network, and from NU8
+//! ZIP 317 Revision 3 counts a post-quantum input byte as one fifth of a legacy input byte.
 //!
 //! [`pq_coin_spend_fee`] gives, for a network and a height, the fee to spend one post-quantum
 //! transparent coin.
@@ -20,7 +21,10 @@ use transparent::{
         pq::{self, bonsai},
     },
 };
-use zcash_primitives::transaction::fees::{FeeRule, transparent::InputView, zip317};
+use zcash_primitives::transaction::{
+    TxVersion,
+    fees::{FeeRule, transparent::InputView, zip317},
+};
 use zcash_protocol::{
     consensus::{self, BlockHeight},
     value::Zatoshis,
@@ -84,9 +88,12 @@ impl std::error::Error for PqCoinSpendFeeError {
 /// describes.
 ///
 /// The input is librustzcash's own [`PqInputInfo`], so its size is the one the fee rule of a real
-/// proposal would see ([`InputView::serialized_size`]); the fee is what
-/// [`zip317::FeeRule::standard`] charges for it and one P2PKH-standard output. Nothing here is
-/// gated on NU8.
+/// proposal would see ([`InputView::serialized_size`], for the version 7 transaction that is the
+/// only one a post-quantum input can occur in); the fee is what [`zip317::FeeRule::standard`]
+/// charges for it and one P2PKH-standard output. The fee rule follows the NU8 activation height
+/// of `params`: before it, the input's 7,903 bytes count as 53 logical actions; from it, ZIP 317
+/// Revision 3 (<https://zips.z.cash/zip-0317>) counts each post-quantum input byte as one fifth
+/// of a legacy input byte against 160 legacy input bytes per action, so the input counts as 10.
 pub(crate) fn pq_coin_spend_fee<P: consensus::Parameters>(
     params: &P,
     target_height: BlockHeight,
@@ -107,7 +114,7 @@ pub(crate) fn pq_coin_spend_fee<P: consensus::Parameters>(
         .fee_required(
             params,
             target_height,
-            [InputView::serialized_size(&input)],
+            [InputView::serialized_size(&input, TxVersion::V7)],
             [zip317::P2PKH_STANDARD_OUTPUT_SIZE],
             0,
             0,
