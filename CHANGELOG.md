@@ -105,7 +105,7 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The Rust backend builds on the unreleased librustzcash NU8 pre-release generation (librustzcash `d067be10`:
   `zcash_protocol` 0.12.0-pre.1, `zcash_keys` 0.18.0-pre.1, `zcash_primitives` 0.32.0-pre.1, `zcash_transparent`
   0.13.0-pre.1, `zcash_address` 0.15.0-pre.1, `orchard` 0.17.0-pre.0, `sapling-crypto` 0.10.0-pre.0), with
-  `zodl-slipstream` 0.8.0 (zodl-inc/slipstream-internal `386e0a79`), `pczt_ledger`
+  `zodl-slipstream` 0.8.0 (zodl-inc/slipstream-internal `9a8bb6d0`), `pczt_ledger`
   (zodl-inc/pczt-ledger `e23057d3`, the head of pull request #34) and `zcash_voting` (zodl-inc/zcash_voting `bee69b7a`) taken by
   `[patch.crates-io]` git revisions. `voting-circuits` and `voting-crypto-deps` (zodl-inc/voting-circuits `37095fe6`)
   and `zakura-wallet-lib` (zodl-inc/zakura-wallet-libraries `6db36418`) come from git the same way. This state must

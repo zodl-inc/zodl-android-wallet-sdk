@@ -9188,7 +9188,7 @@ dependencies = [
 [[package]]
 name = "zodl-slipstream"
 version = "0.8.0"
-source = "git+ssh://git@github.com/zodl-inc/slipstream-internal.git?rev=386e0a79235c1aaf8dcb3c095667e88be3c9db4d#386e0a79235c1aaf8dcb3c095667e88be3c9db4d"
+source = "git+ssh://git@github.com/zodl-inc/slipstream-internal.git?rev=9a8bb6d01a42b90f696cea27e17722e70145ea9f#9a8bb6d01a42b90f696cea27e17722e70145ea9f"
 dependencies = [
  "arti-client",
  "bytes",
