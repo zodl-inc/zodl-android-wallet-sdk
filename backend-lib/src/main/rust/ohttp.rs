@@ -1948,7 +1948,20 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustOhttpTool_nativeC
         });
         if let Err(e) = configured {
             // A pending exception wins over the generic one `unwrap_exc_or` would throw.
-            let _ = env.throw_new("java/lang/IllegalArgumentException", e.to_string());
+            // Settings refused because the sync engine holds the ones in force are not a value
+            // that breaks its rule: `IllegalStateException`, as a different base configuration.
+            #[cfg(feature = "slipstream")]
+            let class = match &e {
+                Error::Setup { rule, .. }
+                    if *rule == crate::slipstream::envelope::ENGINE_HOLDS_SETTINGS =>
+                {
+                    "java/lang/IllegalStateException"
+                }
+                _ => "java/lang/IllegalArgumentException",
+            };
+            #[cfg(not(feature = "slipstream"))]
+            let class = "java/lang/IllegalArgumentException";
+            let _ = env.throw_new(class, e.to_string());
             return Err(e.into());
         }
         Ok(())

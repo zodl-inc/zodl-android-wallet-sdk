@@ -604,6 +604,8 @@ class RustOhttpTool private constructor() : OhttpCodec {
          *
          * @throws IllegalArgumentException when a value breaks its rule (the message names the field and the
          *   rule, never a value); nothing changes then
+         * @throws IllegalStateException when different settings are set already (in libraries built with the sync
+         *   engine, once the base configuration is installed); nothing changes then
          */
         fun configureEnvelopeV2Native(
             stateDirectory: String?,

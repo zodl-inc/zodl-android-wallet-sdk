@@ -28,7 +28,7 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   third-party host list refresh), which read the version 2 envelope through the SDK's own verifier of the network
   (one anti-rollback state, one verification budget); an engine route that cannot get the verifier fails instead
   of reading the version 1 envelope. Once the engine has them, the post-quantum settings are set for the rest of
-  the process, as the base configuration is: different ones are refused with `IllegalArgumentException`. The keys
+  the process, as the base configuration is: different ones are refused with `IllegalStateException`. The keys
   and the floor are typed (`OhttpEnvelopeV2Ed25519Key`, `OhttpEnvelopeV2SlhDsaKey`,
   `OhttpRelayWeightsMlDsaKey`, `OhttpPqFloor`; the form of a key is checked by the native library when the
   configuration is installed), and the suite of a key or a sealing is an `OhttpSuite`.
@@ -40,7 +40,8 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Ohttp.resetUnreadableEnvelopeV2State(isTestnet)` repairs an `UNREADABLE` state by removing it (never a readable
   state, one of the other network, or a storage that fails; returns whether it removed it): what the state recorded
   is dropped and the release's compiled floors apply alone until the next envelope is accepted, and the network's
-  next request fetches the envelope afresh (for up to 10 minutes a fetch may still be refused for the verification
+  next request fetches the envelope afresh (an engine client created before the repair may keep reporting the
+  failure until its session restarts or for up to 10 minutes; for up to 10 minutes a fetch may still be refused for the verification
   budget the failures used). `envelopeV2State` reads the state; it does not record errors (a storage that reads but
   cannot be written shows `READY`).
   Sender-context pool policy: up to 16 contexts per network, filled after Ohttp.warmSenderPool() (the app's
@@ -82,15 +83,17 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   they used only the first relay. An outer `400`/`422` no longer makes the engine fetch the key configuration and
   send the request again: the request fails and the next one fetches the configuration afresh. Engine error and
   log text no longer quotes text written by the relay. No call site changes.
-- TLS: the native library now runs the sync engine's TLS on the aws-lc-rs provider of rustls (non-FIPS), whose
+- TLS (libraries built with the sync engine): the native library now runs the sync engine's TLS on the aws-lc-rs
+  provider of rustls (non-FIPS), whose
   TLS 1.3 handshakes offer the hybrid post-quantum key exchange X25519MLKEM768 first, with an X25519 share
   alongside (a server without it completes in one round trip as before). The library installs this provider as
-  the process-wide rustls default when it loads, before any other TLS use, so the TLS clients built on that default
+  the process-wide rustls default when it loads, before any other TLS use (a provider installed earlier in the
+  process stays), so the TLS clients built on that default
   (Arti's TLS to Tor relays among them) offer X25519MLKEM768 too. This concerns TLS only: the OHTTP suite still
   follows the key configuration and the floor (above), certificate signatures stay classical, and trust anchors and
   certificate checks are unchanged. Nothing to change at a call site. Native code that shares the process and builds its own rustls 0.23 client on the process-wide
   default now gets this provider.
-- The native library is larger by the aws-lc-rs cryptography: see the per-ABI sizes below.
+- The native library is larger with the engine update, the aws-lc-rs cryptography included (stripped, per ABI): arm64-v8a +2.7 MiB, armeabi-v7a +1.5 MiB, x86 +2.2 MiB, x86_64 +3.6 MiB.
 
 ## [8.3.0] - 2026-12-08
 

@@ -65,8 +65,9 @@ object Ohttp {
      * @throws IllegalArgumentException when the library is loaded and a value breaks its rule or the two
      *   networks share a value. The message names the network, the field and the rule, never the value.
      *   Nothing is installed, so the call may be repeated with a corrected configuration.
-     * @throws IllegalStateException when a different configuration is already installed, or when the SDK
-     *   read the OHTTP state before this first call
+     * @throws IllegalStateException when a different configuration is already installed (its post-quantum
+     *   settings included: in libraries built with the sync engine they are set once the configuration is
+     *   installed), or when the SDK read the OHTTP state before this first call
      */
     @JvmStatic
     @OptIn(InternalOhttpApi::class)
@@ -129,11 +130,10 @@ object Ohttp {
 
     /**
      * Resets the post-quantum settings to the defaults after the base configuration was refused. The native
-     * library refuses that only once the sync engine reads the version 2 envelope (an earlier configuration was
-     * installed, and its post-quantum settings were kept as they are, since different settings are refused then
-     * too); the refusal of the base configuration is what the caller gets. Any other refusal is thrown.
+     * library refuses that with [IllegalStateException] only when the settings are set already (an earlier
+     * configuration was installed, and its post-quantum settings stay as they are); the refusal of the base
+     * configuration is what the caller gets. Any other refusal is thrown.
      */
-    @OptIn(ExperimentalPostQuantumOhttp::class)
     @Suppress("SwallowedException")
     private fun resetEnvelopeV2Native() {
         try {
@@ -144,9 +144,8 @@ object Ohttp {
                 testnet = null,
                 testnetMinSigningGeneration = 0,
             )
-        } catch (e: IllegalArgumentException) {
-            if (e.message?.contains(ENGINE_HOLDS_SETTINGS) != true) throw e
-            Twig.warn { "OHTTP post-quantum settings kept: the sync engine reads the version 2 envelope" }
+        } catch (_: IllegalStateException) {
+            Twig.warn { "OHTTP post-quantum settings kept: they are set once the configuration is installed" }
         }
     }
 
@@ -223,7 +222,8 @@ object Ohttp {
      * in), nor one of the other network, nor a storage that fails. Removing it drops what it recorded (the accepted
      * position, the signed floor and revocation floor): the release's compiled floors apply alone until the next
      * envelope is accepted. The network's next request, in the SDK's transport and in the sync engine, fetches the
-     * envelope afresh (an engine session retries a failed pass by itself); the verifications the failures used up
+     * envelope afresh (an engine session retries a failed pass by itself; an engine client created before the
+     * repair may keep reporting the failure for up to 10 minutes); the verifications the failures used up
      * are not given back, so for up to 10 minutes a fetch may still be refused for the verification budget. False
      * while the native library is not loaded.
      *
@@ -269,10 +269,6 @@ object Ohttp {
             failClosed(e)
         }
     }
-
-    /** The rule the native library names when it refuses changed post-quantum settings under the engine. */
-    private const val ENGINE_HOLDS_SETTINGS =
-        "are set once per process once the sync engine reads the version 2 envelope"
 
     @OptIn(InternalOhttpApi::class)
     private fun failClosed(e: RuntimeException) {

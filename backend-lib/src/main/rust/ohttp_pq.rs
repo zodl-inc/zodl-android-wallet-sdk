@@ -1375,7 +1375,10 @@ pub(crate) fn reset_unreadable_envelope_v2_state(
     let path = rollback_state_path(&dir, network);
     let mut tmp = path.clone().into_os_string();
     tmp.push(".tmp");
-    for file in [path, PathBuf::from(tmp)] {
+    // The temporary file first: while the state is unreadable no writer reaches its
+    // compare-and-swap, so a `.tmp` can only be stale, and a failure here leaves the unreadable
+    // state in place for a retry.
+    for file in [PathBuf::from(tmp), path] {
         files.remove_file(&file).map_err(|_| Error::Setup {
             what: "anti-rollback state",
             rule: "must be a file the app can remove",

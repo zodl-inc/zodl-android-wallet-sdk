@@ -7,7 +7,7 @@ Migration to the post-quantum sync engine (Unreleased)
 ---------------------------------
 Nothing changes at a call site; three things change around it.
 
-- **TLS provider.** The native library installs the sync engine's rustls provider (aws-lc-rs, X25519MLKEM768 offered
+- **TLS provider** (libraries built with the sync engine). The native library installs the sync engine's rustls provider (aws-lc-rs, X25519MLKEM768 offered
   first) as the process-wide default when it loads, before any other TLS use. An app that ships its own native code
   on rustls 0.23 in the same process and installs a provider of its own must do so before the SDK's library loads,
   or its install is refused (`CryptoProvider::install_default` returns an error, it does not panic) and the SDK's

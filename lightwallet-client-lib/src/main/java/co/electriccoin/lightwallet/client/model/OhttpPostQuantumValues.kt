@@ -17,8 +17,8 @@ enum class OhttpPqFloor(
 
     /**
      * Only the post-quantum hybrid suite: a key configuration without it is refused, never sealed classic, on the
-     * SDK's own OHTTP transport and on the routes the sync engine makes on its own (see
-     * [OhttpNetworkConfiguration]).
+     * SDK's own OHTTP transport and, in libraries built with the sync engine, on the routes the engine makes on its own
+     * (see [OhttpNetworkConfiguration]).
      */
     PQ1("pq1");
 

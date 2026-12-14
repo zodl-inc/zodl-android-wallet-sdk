@@ -71,9 +71,10 @@ impl Handed {
     }
 
     /// Applies new post-quantum settings with `configure` (`ohttp_pq::configure_envelope_v2`),
-    /// unless the engine reads the version 2 envelope of a network already and the settings differ
-    /// from the ones in force (refused, nothing changes: once handed over, the settings are set for
-    /// the rest of the process, as the base configuration is). With `base_installed`, the
+    /// unless the base configuration is installed or the engine reads the version 2 envelope of a
+    /// network already, and the settings differ from the ones in force (refused, nothing changes:
+    /// from then on the settings are set for the rest of the process, as the base configuration
+    /// is; the app installs them before the base configuration). With `base_installed`, the
     /// verifiers are then handed to `engine`. Under the hand-over's lock, so that no hand-over runs
     /// between the check and the settings it checked.
     pub(crate) fn configure(
@@ -86,7 +87,8 @@ impl Handed {
         configure: impl FnOnce() -> Result<(), Error>,
     ) -> Result<(), Error> {
         let mut handed = self.lock();
-        if handed.iter().any(Option::is_some)
+        let base_installed = base_installed();
+        if (base_installed || handed.iter().any(Option::is_some))
             && !crate::ohttp_pq::envelope_v2_settings_are(state_dir, mainnet, testnet)
         {
             return Err(Error::Setup {
@@ -96,7 +98,7 @@ impl Handed {
         }
         configure()?;
         // Every engine entry point hands over again first and fails closed meanwhile.
-        if base_installed()
+        if base_installed
             && let Err(reason) = sync(&mut handed, engine, crate::ohttp_pq::envelope_v2)
         {
             tracing::error!(%reason, "OHTTP version 2 settings not taken by the sync engine");
@@ -134,8 +136,8 @@ impl Handed {
     }
 }
 
-/// The rule of the refusal of new settings once the engine has them. Kotlin's reset of the
-/// post-quantum settings after a refused base configuration recognises it by this text.
+/// The rule of the refusal of different settings once they are set; thrown to Kotlin as
+/// `IllegalStateException` (every other refusal of the settings is `IllegalArgumentException`).
 pub(crate) const ENGINE_HOLDS_SETTINGS: &str =
     "are set once per process once the sync engine reads the version 2 envelope";
 
@@ -242,12 +244,33 @@ mod tests {
         )
     }
 
+    /// The SDK's order: the post-quantum settings, then the base configuration and the hand-over.
+    fn install(handed: &Handed, engine: &Fake, dir: &Path) {
+        apply(handed, engine, false, Some(dir), Some(&values(1))).unwrap();
+        assert!(handed.sync(engine, envelope_v2).unwrap());
+    }
+
+    #[test]
+    fn different_settings_are_refused_once_the_base_is_installed() {
+        let _installed = crate::ohttp_config::lock_installed();
+        let (handed, engine) = (Handed::new(), Fake::default());
+        let dir = temp_dir("handoff-base-once");
+        // Version 2 off and the base installed: turning it on now is refused too.
+        configure_envelope_v2(&SystemStateFiles, None, None, None).unwrap();
+        let refused = apply(&handed, &engine, true, Some(&dir), Some(&values(1))).unwrap_err();
+        assert!(refused.to_string().contains(ENGINE_HOLDS_SETTINGS));
+        assert!(envelope_v2(Network::Testnet).is_none());
+        assert_eq!(engine.count(), 0);
+        // The same (off) settings are accepted.
+        apply(&handed, &engine, true, None, None).unwrap();
+    }
+
     #[test]
     fn the_engine_gets_the_verifier_the_sdk_uses() {
         let _installed = crate::ohttp_config::lock_installed();
         let (handed, engine) = (Handed::new(), Fake::default());
         let dir = temp_dir("handoff-same");
-        apply(&handed, &engine, true, Some(&dir), Some(&values(1))).unwrap();
+        install(&handed, &engine, &dir);
         let ours = envelope_v2(Network::Testnet).unwrap();
         let theirs = handed.holds(Network::Testnet).unwrap();
         assert!(Arc::ptr_eq(&ours, &theirs));
@@ -270,7 +293,7 @@ mod tests {
         let _installed = crate::ohttp_config::lock_installed();
         let (handed, engine) = (Handed::new(), Fake::default());
         let dir = temp_dir("handoff-once");
-        apply(&handed, &engine, true, Some(&dir), Some(&values(1))).unwrap();
+        install(&handed, &engine, &dir);
         let before = envelope_v2(Network::Testnet).unwrap();
         let lower_floor = EnvelopeV2Values {
             pq_floor: PqFloor::None,
