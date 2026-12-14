@@ -55,6 +55,17 @@ sealed class RustLayerException(
             cause
         )
 
+    /**
+     * `Synchronizer.getQuantumSafeConditions` could not read the conditions: the account is not in the wallet, or
+     * the wallet cannot be read.
+     */
+    class QuantumSafeConditionsException(
+        cause: Throwable
+    ) : RustLayerException(
+            "Error while reading the Quantum Safe conditions of an account from the Rust layer over JNI.",
+            cause
+        )
+
     class GetFullyScannedHeight(
         cause: Throwable
     ) : RustLayerException(

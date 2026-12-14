@@ -43,6 +43,7 @@ import cash.z.ecc.android.sdk.model.AccountUuid
 import cash.z.ecc.android.sdk.model.BlockHeight
 import cash.z.ecc.android.sdk.model.CreatedTransaction
 import cash.z.ecc.android.sdk.model.FastestServersResult
+import cash.z.ecc.android.sdk.model.FirstClassByteArray
 import cash.z.ecc.android.sdk.model.MemoContent
 import cash.z.ecc.android.sdk.model.ObserveFiatCurrencyResult
 import cash.z.ecc.android.sdk.model.OvkPolicy
@@ -50,6 +51,7 @@ import cash.z.ecc.android.sdk.model.Pczt
 import cash.z.ecc.android.sdk.model.PercentDecimal
 import cash.z.ecc.android.sdk.model.PqDraw
 import cash.z.ecc.android.sdk.model.Proposal
+import cash.z.ecc.android.sdk.model.QuantumSafeConditions
 import cash.z.ecc.android.sdk.model.RawTransaction
 import cash.z.ecc.android.sdk.model.RecipientAddress
 import cash.z.ecc.android.sdk.model.SdkFlags
@@ -470,12 +472,62 @@ interface Synchronizer {
     suspend fun getTransparentAddress(account: Account): String
 
     /**
+     * Returns the three conditions behind the availability of the move to a post-quantum (Quantum Safe) address for
+     * [account]: the account is derived from the wallet's seed, NU8 is active at the block after the wallet's chain
+     * tip, and the network is not mainnet.
+     *
+     * The conditions are read from the wallet and do not depend on librustzcash being able to build the move, so the
+     * move can stay unavailable ([getPqTransparentAddress] answers `null`, [proposePqMigration] throws
+     * [TransactionEncoderException.PqMigrationNotActiveException]) while every condition holds. Before the wallet
+     * has scanned, [QuantumSafeConditions.isUpgradeActive] is `false`.
+     *
+     * The default implementation throws [TransactionEncoderException.PqMigrationNotActiveException], so other
+     * `Synchronizer` implementations keep compiling.
+     *
+     * @param account the account to ask about.
+     *
+     * @throws RustLayerException.QuantumSafeConditionsException when [account] is not in the wallet, or the wallet
+     * cannot be read
+     */
+    @Throws(RustLayerException.QuantumSafeConditionsException::class)
+    suspend fun getQuantumSafeConditions(account: Account): QuantumSafeConditions =
+        throw TransactionEncoderException.PqMigrationNotActiveException
+
+    /**
      * Gets the account's PQ transparent address, the one-time target of the post-quantum migration and the Receive
      * screen's PQ card. It is always the same address; there is no rotation at launch.
      *
-     * @return the address, or `null` while it is not available: before NU8, or while this wallet cannot derive it.
+     * [provisionPqReceivers] must have stored the account's post-quantum receivers first: this call reads them from
+     * the wallet and cannot derive them.
+     *
+     * @return the address, or `null` while it is not available: before NU8, before the account's receivers are
+     * provisioned, or while this wallet cannot derive it.
      */
     suspend fun getPqTransparentAddress(account: Account): String? = null
+
+    /**
+     * Stores the post-quantum receivers of [account] in the wallet, so that [getPqTransparentAddress] can read them.
+     *
+     * Only the holder of the seed can derive these receivers: none can be derived from public data, so the wallet
+     * cannot make them on its own. [seed] must be the seed [account] was derived from; it is used for the derivation
+     * only, is not kept and is never logged. Calling this again is harmless: it stores only the receivers the wallet
+     * does not have yet.
+     *
+     * This is a stand-in until librustzcash can store post-quantum receivers: the SDK's own synchronizer always
+     * throws [TransactionEncoderException.PqMigrationNotActiveException], and so does the default implementation.
+     *
+     * RUST-PQ(provision), UPSTREAM(lrz): store post-quantum receivers (zcash/librustzcash#3586, COR-3356).
+     *
+     * @param account the account to provision.
+     * @param seed the seed [account] was derived from.
+     *
+     * @throws TransactionEncoderException.PqMigrationNotActiveException while post-quantum receivers cannot be stored
+     */
+    @Throws(TransactionEncoderException.PqMigrationNotActiveException::class)
+    suspend fun provisionPqReceivers(
+        account: Account,
+        seed: FirstClassByteArray
+    ): Unit = throw TransactionEncoderException.PqMigrationNotActiveException
 
     /**
      * Proposes moving funds of [account] to its own PQ transparent address, in one transaction.
@@ -752,6 +804,10 @@ interface Synchronizer {
      *         notes to fit in a block, the failure is the one it always was, and
      *         [cash.z.ecc.android.sdk.exception.proposalTooLargeReason] on it returns the
      *         [TransactionEncoderException.ProposalTooLargeException].
+     *
+     * UPSTREAM(lrz): spend post-quantum transparent coins (COR-3360). Signing them will need post-quantum keys
+     * derived from the seed (ZIP 333), which a [UnifiedSpendingKey] does not carry, so spending post-quantum coins
+     * will need more than [usk].
      */
     suspend fun createProposedTransactions(
         proposal: Proposal,

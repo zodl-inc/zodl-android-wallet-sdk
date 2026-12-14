@@ -68,6 +68,7 @@ import cash.z.ecc.android.sdk.model.OvkPolicy
 import cash.z.ecc.android.sdk.model.Pczt
 import cash.z.ecc.android.sdk.model.PercentDecimal
 import cash.z.ecc.android.sdk.model.Proposal
+import cash.z.ecc.android.sdk.model.QuantumSafeConditions
 import cash.z.ecc.android.sdk.model.RawTransaction
 import cash.z.ecc.android.sdk.model.RecipientAddress
 import cash.z.ecc.android.sdk.model.SdkFlags
@@ -1165,6 +1166,18 @@ class SlipstreamSynchronizer internal constructor(
             val ua = backend.getCurrentAddress(account.accountUuid.value)
             requireNotNull(backend.getTransparentReceiver(ua)) { "No transparent receiver for this account's address" }
         }
+
+    /**
+     * A read-only lookup, so it waits only for the wallet database ([awaitDbReady]), like [getAccounts]: a database
+     * that never becomes ready fails with [SlipstreamNotReadyException], not with
+     * [RustLayerException.QuantumSafeConditionsException].
+     */
+    override suspend fun getQuantumSafeConditions(account: Account): QuantumSafeConditions {
+        awaitDbReady()
+        return runCatchingCancellable {
+            QuantumSafeConditions.new(backend.getQuantumSafeConditions(account.accountUuid.value))
+        }.getOrElse { throw RustLayerException.QuantumSafeConditionsException(it) }
+    }
 
     /**
      * Gated on full readiness like [getSingleUseTransparentAddress]: it takes a new address, so it writes to the

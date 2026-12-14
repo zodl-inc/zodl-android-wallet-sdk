@@ -15,6 +15,7 @@ import cash.z.ecc.android.sdk.model.Pczt
 import cash.z.ecc.android.sdk.model.PqDraw
 import cash.z.ecc.android.sdk.model.PqTransparentBalance
 import cash.z.ecc.android.sdk.model.Proposal
+import cash.z.ecc.android.sdk.model.QuantumSafeConditions
 import cash.z.ecc.android.sdk.model.TransactionId
 import cash.z.ecc.android.sdk.model.TransactionOverview
 import cash.z.ecc.android.sdk.model.TransactionPool
@@ -175,6 +176,27 @@ class PqMockSynchronizer(
      */
     override suspend fun getPqTransparentAddress(account: Account): String? =
         inner.getPqTransparentAddress(account) ?: pqAddress
+
+    /**
+     * RUST-PQ(mock): reports that every condition holds, except that the network is reported as it is: on mainnet
+     * [QuantumSafeConditions.isNetworkSupported] is `false`. Nothing is read from [inner]'s wallet, so it answers for
+     * any account.
+     */
+    override suspend fun getQuantumSafeConditions(account: Account): QuantumSafeConditions =
+        QuantumSafeConditions(
+            isSeedAccount = true,
+            isUpgradeActive = true,
+            isNetworkSupported = !inner.network.isMainnet()
+        )
+
+    /**
+     * RUST-PQ(mock), RUST-PQ(provision): succeeds without storing anything, however often it is called; the mock's
+     * address needs no receivers. [seed] is not read.
+     */
+    override suspend fun provisionPqReceivers(
+        account: Account,
+        seed: FirstClassByteArray
+    ) = Unit
 
     /**
      * RUST-PQ(proposal): core builds the real proposal here (see `SdkSynchronizer`). Expected: the same shape the

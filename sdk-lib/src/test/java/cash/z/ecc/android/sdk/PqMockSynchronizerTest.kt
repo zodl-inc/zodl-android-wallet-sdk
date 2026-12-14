@@ -6,11 +6,13 @@ import cash.z.ecc.android.sdk.model.AccountBalance
 import cash.z.ecc.android.sdk.model.AccountUuid
 import cash.z.ecc.android.sdk.model.BlockHeight
 import cash.z.ecc.android.sdk.model.CreatedTransaction
+import cash.z.ecc.android.sdk.model.FirstClassByteArray
 import cash.z.ecc.android.sdk.model.OvkPolicy
 import cash.z.ecc.android.sdk.model.Pczt
 import cash.z.ecc.android.sdk.model.PqDraw
 import cash.z.ecc.android.sdk.model.PqTransparentBalance
 import cash.z.ecc.android.sdk.model.Proposal
+import cash.z.ecc.android.sdk.model.QuantumSafeConditions
 import cash.z.ecc.android.sdk.model.TransactionPool
 import cash.z.ecc.android.sdk.model.TransactionSizeBound
 import cash.z.ecc.android.sdk.model.TransactionState
@@ -113,6 +115,11 @@ class PqMockSynchronizerTest {
 
     private val usk = mock(UnifiedSpendingKey::class.java)
 
+    private val seed = FirstClassByteArray(ByteArray(64) { it.toByte() })
+
+    /** The calls [inner] received to the method called [name]. */
+    private fun innerCalls(name: String) = Mockito.mockingDetails(inner).invocations.filter { it.method.name == name }
+
     @Test
     fun the_address_is_fixed_and_not_null() =
         runTest {
@@ -153,6 +160,54 @@ class PqMockSynchronizerTest {
             assertFailsWith<TransactionEncoderException.PqMigrationNotActiveException> {
                 synchronizer.proposePqMigration(account, mapOf(TransactionPool.TRANSPARENT to PqDraw.All))
             }
+            assertFailsWith<TransactionEncoderException.PqMigrationNotActiveException> {
+                synchronizer.getQuantumSafeConditions(account)
+            }
+            assertFailsWith<TransactionEncoderException.PqMigrationNotActiveException> {
+                synchronizer.provisionPqReceivers(account, seed)
+            }
+        }
+
+    @Test
+    fun every_condition_holds_on_testnet() =
+        runTest {
+            val mock = PqMockSynchronizer(inner, backgroundScope, moveFee = moveFee)
+
+            val conditions = mock.getQuantumSafeConditions(account)
+
+            assertEquals(
+                QuantumSafeConditions(isSeedAccount = true, isUpgradeActive = true, isNetworkSupported = true),
+                conditions
+            )
+            assertTrue(conditions.allHold)
+            assertTrue(innerCalls("getQuantumSafeConditions").isEmpty())
+        }
+
+    @Test
+    fun mainnet_is_reported_as_not_supported() =
+        runTest {
+            `when`(inner.network).thenReturn(ZcashNetwork.Mainnet)
+            val mock = PqMockSynchronizer(inner, backgroundScope, moveFee = moveFee)
+
+            val conditions = mock.getQuantumSafeConditions(account)
+
+            assertEquals(
+                QuantumSafeConditions(isSeedAccount = true, isUpgradeActive = true, isNetworkSupported = false),
+                conditions
+            )
+            assertFalse(conditions.allHold)
+        }
+
+    @Test
+    fun provisioning_succeeds_every_time_without_reaching_the_wrapped_synchronizer() =
+        runTest {
+            val mock = PqMockSynchronizer(inner, backgroundScope, moveFee = moveFee)
+
+            mock.provisionPqReceivers(account, seed)
+            mock.provisionPqReceivers(account, seed)
+
+            assertTrue(innerCalls("provisionPqReceivers").isEmpty())
+            assertEquals(PqMockSynchronizer.MOCK_PQ_ADDRESS, mock.getPqTransparentAddress(account))
         }
 
     @Test

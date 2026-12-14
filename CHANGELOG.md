@@ -35,6 +35,21 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `TransactionEncoderException.PqMigrationNotActiveException`. Core cannot build PQ transactions yet:
   `SdkSynchronizer` returns no address and throws `PqMigrationNotActiveException`; `PqMockSynchronizer` stands in for
   development and uses the wrapped synchronizer's PQ address when there is one. `docs/pq-core-dependencies.md` lists what core must deliver.
+- `Synchronizer.getQuantumSafeConditions(account)` returns `QuantumSafeConditions` (`isSeedAccount`,
+  `isUpgradeActive`, `isNetworkSupported` and `allHold`): whether the account is derived from the wallet's seed, NU8 is
+  active at the block after the wallet's chain tip (`false` before the wallet has scanned), and the network is not
+  mainnet, as the wallet reports them. The move to the PQ address can stay unavailable while all three hold, because
+  it also needs librustzcash to build it. It throws `RustLayerException.QuantumSafeConditionsException` for an account
+  the wallet does not know or a wallet that cannot be read. `QuantumSafeConditions` has a public constructor, so tests
+  and app-side simulators can build one. `PqMockSynchronizer` reports every condition as holding, except that it
+  reports mainnet as not supported.
+- `Synchronizer.provisionPqReceivers(account, seed: FirstClassByteArray)` stores the account's post-quantum receivers,
+  derived from the seed the account came from; the seed is used for the derivation only and is not kept or logged.
+  `getPqTransparentAddress` needs it to have run first, and calling it again is harmless. `SdkSynchronizer` and
+  `SlipstreamSynchronizer` throw `TransactionEncoderException.PqMigrationNotActiveException` until librustzcash can
+  store post-quantum receivers. `PqMockSynchronizer` succeeds and stores nothing.
+  `getQuantumSafeConditions` and `provisionPqReceivers` have defaults that throw `PqMigrationNotActiveException`, so
+  other `Synchronizer` implementations keep compiling.
 - `AccountBalance.pqTransparent` (`PqTransparentBalance`), `TransactionOverview.pqTransparentReceived`,
   `Proposal.amountDrawnFrom(pool)` and `Proposal.changeAmount()`. The new constructor parameters default, so existing
   calls keep compiling.
@@ -66,8 +81,8 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - `TransactionPool` has a new `PQ_TRANSPARENT` value, so an exhaustive `when` over it needs a branch.
-- `RustLayerException` has a new subclass, `SingleUseAddressGapLimitReachedException`, so an exhaustive `when` over
-  it stops compiling until the new case is handled. Code that catches `GetAddressException` from
+- `RustLayerException` has new subclasses, `SingleUseAddressGapLimitReachedException` and
+  `QuantumSafeConditionsException`, so an exhaustive `when` over it stops compiling until the new cases are handled. Code that catches `GetAddressException` from
   `Synchronizer.getSingleUseTransparentAddress` no longer sees a reached gap limit: catch the new exception for it.
 - The Rust backend builds on the unreleased librustzcash NU8 pre-release generation (librustzcash `e7a3eb01`:
   `zcash_protocol` 0.12.0-pre.1, `zcash_keys` 0.18.0-pre.1, `zcash_primitives` 0.32.0-pre.1, `zcash_transparent`
