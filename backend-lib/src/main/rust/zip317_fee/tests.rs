@@ -114,3 +114,25 @@ fn the_fees_fit_the_jni_return_type() {
         }
     }
 }
+
+/// One single-key PQ coin spent in full to one transparent address costs ZIP 273's 53 logical
+/// actions: 265,000 zatoshis before ZIP 2009 and 53,000 from it, on both networks.
+#[test]
+fn the_pq_coin_spend_fee_is_53_logical_actions() {
+    for (network, before, from) in heights_around_the_reduction() {
+        let fee = |height| {
+            pq_coin_spend_fee(&network, height)
+                .expect("the fee is computable")
+                .into_u64()
+        };
+        assert_eq!(fee(before), 265_000, "{network:?}");
+        assert_eq!(fee(from), 53_000, "{network:?}");
+        for height in [before, from] {
+            assert_eq!(
+                fee(height),
+                53 * marginal_fee_zatoshis(&network, height),
+                "{network:?} at {height:?}"
+            );
+        }
+    }
+}
