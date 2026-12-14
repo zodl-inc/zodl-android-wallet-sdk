@@ -55,10 +55,10 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   kept; do not log it either: `FirstClassByteArray.toString()` prints every byte as hex. While the move is not
   available for the account, which `SdkSynchronizer` reports until librustzcash tracks post-quantum coins,
   `getPqTransparentAddress` answers `null` and `provisionPqReceivers` throws
-  `TransactionEncoderException.PqMigrationNotActiveException`, as before. `SlipstreamSynchronizer` always does;
+  `TransactionEncoderException.PqMigrationNotActiveException`. `SlipstreamSynchronizer` always does;
   `PqMockSynchronizer` succeeds and stores nothing, except on mainnet. Once the move is available,
-  `provisionPqReceivers` throws the new `RustLayerException.ProvisionPqReceiversException` for a seed the account was
-  not derived from or a wallet failure, and `getPqTransparentAddress`, now declared
+  `provisionPqReceivers` throws `RustLayerException.ProvisionPqReceiversException` for a seed the account was not
+  derived from or a wallet failure, and `getPqTransparentAddress`, declared
   `@Throws(RustLayerException.GetAddressException::class)`, throws `GetAddressException` for a wallet failure.
   `getQuantumSafeConditions` and `provisionPqReceivers` have defaults that throw `PqMigrationNotActiveException`, so
   other `Synchronizer` implementations keep compiling.
