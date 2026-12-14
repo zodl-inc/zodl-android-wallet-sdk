@@ -155,10 +155,22 @@ class PqMockSynchronizerTest {
         }
 
     @Test
-    fun the_default_of_the_synchronizer_interface_reports_the_migration_as_not_active() =
+    fun the_post_quantum_recipient_check_is_the_wrapped_synchronizer_answer() =
+        runTest {
+            val recipient = "tutest1recipient"
+            `when`(inner.isPqTransparentAddress(recipient)).thenReturn(true)
+            val mock = PqMockSynchronizer(inner, backgroundScope, moveFee = moveFee)
+
+            assertTrue(mock.isPqTransparentAddress(recipient))
+            assertEquals(listOf(recipient), innerCalls("isPqTransparentAddress").map { it.arguments.first() })
+        }
+
+    @Test
+    fun the_defaults_of_the_synchronizer_interface_keep_the_post_quantum_features_off() =
         runTest {
             val synchronizer = mock(Synchronizer::class.java, Mockito.CALLS_REAL_METHODS)
 
+            assertFalse(synchronizer.isPqTransparentAddress("tutest1recipient"))
             assertFailsWith<TransactionEncoderException.PqMigrationNotActiveException> {
                 synchronizer.proposePqMigration(account, mapOf(TransactionPool.TRANSPARENT to PqDraw.All))
             }

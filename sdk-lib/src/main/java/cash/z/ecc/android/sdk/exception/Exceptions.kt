@@ -767,14 +767,15 @@ sealed class TransactionEncoderException(
         )
 
     /**
-     * Signals that a proposal could not be created because a payment is below the smallest amount a post-quantum
-     * output may carry (the relay dust threshold of ZIP 273, 57 zatoshis at the time of writing). Neither the amount
+     * Signals that a proposal could not be created because a payment is below the smallest amount its output may
+     * carry: below the relay dust threshold of ZIP 273 (57 zatoshis at the time of writing) for a post-quantum output,
+     * or zero for a recipient paid only through a transparent output, which consensus forbids. Neither the amount
      * nor the recipient is part of the message. Propose again with a larger amount.
      */
     data class ProposalInvalidAmountException(
         val rootCause: Throwable
     ) : TransactionEncoderException(
-            "The proposal could not be created because an amount is below the smallest a post-quantum output may carry",
+            "The proposal could not be created because an amount is below the smallest amount its output may carry",
             rootCause
         )
 

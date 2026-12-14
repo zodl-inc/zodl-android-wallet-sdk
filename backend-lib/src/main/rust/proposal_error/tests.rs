@@ -241,10 +241,49 @@ fn a_uri_with_a_memo_to_a_transparent_recipient_is_classified_as_a_transparent_m
     );
 }
 
+/// The JNI `proposeTransfer` builds its single payment before proposing it, so a zero payment to
+/// a recipient paid only through a transparent output fails there, as an invalid amount.
+#[test]
+fn a_zero_payment_to_a_transparent_recipient_is_classified_as_an_invalid_amount() {
+    let error = Payment::new(
+        transparent_recipient(),
+        Some(Zatoshis::ZERO),
+        None,
+        None,
+        None,
+        vec![],
+    )
+    .expect_err("consensus forbids a zero-valued transparent output");
+
+    assert_eq!(error, PaymentError::ZeroValuedTransparentOutput);
+    assert_eq!(
+        classify_payment_error(error),
+        ProposalRejection::InvalidAmount
+    );
+}
+
+/// The JNI `proposeTransferFromUri` parses the request before proposing it, so a URI asking for
+/// a zero payment to a recipient paid only through a transparent output fails there, as an
+/// invalid amount whose message names neither the payment's index nor the recipient.
+#[test]
+fn a_uri_with_a_zero_payment_to_a_transparent_recipient_is_classified_as_an_invalid_amount() {
+    let recipient = transparent_recipient().encode();
+    let uri = format!("zcash:{recipient}?amount=0");
+
+    let error = TransactionRequest::from_uri(&uri).expect_err("the zero payment is refused");
+
+    assert_eq!(error, Zip321Error::ZeroValuedTransparentOutput(0));
+    let classified = classify_zip321_error(error);
+    assert_eq!(classified, ProposalRejection::InvalidAmount);
+    let rendered = classified.to_string();
+    assert!(!rendered.contains(&recipient), "{rendered}");
+    assert!(!rendered.contains('0'), "{rendered}");
+}
+
 #[test]
 fn other_request_failures_keep_their_description() {
     assert!(matches!(
-        classify_payment_error(PaymentError::ZeroValuedTransparentOutput),
+        classify_payment_error(PaymentError::SproutAddress),
         ProposalRejection::Other(_)
     ));
     assert!(matches!(

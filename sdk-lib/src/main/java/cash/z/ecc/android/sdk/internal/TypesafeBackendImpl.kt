@@ -491,6 +491,8 @@ internal class TypesafeBackendImpl(
 
     override fun isValidTexAddr(addr: String): Boolean = backend.isValidTexAddr(addr)
 
+    override fun isPqTransparentAddr(addr: String): Boolean = backend.isPqTransparentAddr(addr)
+
     override suspend fun deleteAccount(accountUuid: AccountUuid) = backend.deleteAccount(accountUuid.value)
 
     override suspend fun setAccountName(

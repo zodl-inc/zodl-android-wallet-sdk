@@ -44,7 +44,7 @@ use zcash_primitives::{
 };
 use zcash_protocol::{
     PoolType,
-    consensus::{BlockHeight, NetworkUpgrade},
+    consensus::{BlockHeight, NetworkType, NetworkUpgrade},
     local_consensus::LocalNetwork,
     memo::MemoBytes,
     value::Zatoshis,
@@ -217,29 +217,55 @@ struct Shape(
 );
 
 /// The Orchard spending key of an account outside the test wallet.
-fn outside_orchard_key() -> orchard::keys::SpendingKey {
+pub(crate) fn outside_orchard_key() -> orchard::keys::SpendingKey {
     orchard::keys::SpendingKey::from_bytes([9; 32]).unwrap()
 }
 
+/// An Orchard receiver of the account of [`outside_orchard_key`].
+pub(crate) fn outside_orchard() -> orchard::Address {
+    orchard::keys::FullViewingKey::from(&outside_orchard_key())
+        .address_at(0u32, orchard::keys::Scope::External)
+}
+
+/// A Sapling receiver of an account outside the test wallet.
+pub(crate) fn outside_sapling() -> sapling::PaymentAddress {
+    sapling::zip32::ExtendedSpendingKey::master(&[9; 32])
+        .expect("a valid seed")
+        .default_address()
+        .1
+}
+
 /// The transparent receiver of an account outside the test wallet.
-const OUTSIDE_TRANSPARENT: [u8; 20] = [7; 20];
+pub(crate) const OUTSIDE_TRANSPARENT: [u8; 20] = [7; 20];
+
+/// The post-quantum P2SH receiver (ZIP 273) of nobody in the test wallet.
+pub(crate) fn outside_pq_receiver() -> unified::PqP2shReceiver {
+    unified::PqP2shReceiver::from_parts(unified::PqScheme::BONSAI, [0x5A; 32])
+}
+
+/// A revision 2 unified address for `network` whose only receiver is [`outside_pq_receiver`].
+pub(crate) fn post_quantum_only(network: NetworkType) -> String {
+    unified::Address::try_from_items(
+        unified::Revision::R2,
+        vec![unified::Uitem::Data(unified::Receiver::PqP2sh(
+            outside_pq_receiver(),
+        ))],
+    )
+    .expect("a post-quantum P2SH receiver alone is valid at revision 2")
+    .encode(&network)
+}
 
 /// An Orchard-only unified address that belongs to nobody in the test wallet.
 pub(crate) fn external_recipient(st: &TestWallet) -> ZcashAddress {
-    let address = orchard::keys::FullViewingKey::from(&outside_orchard_key())
-        .address_at(0u32, orchard::keys::Scope::External);
     unified(
         st,
-        UnifiedAddress::from_receivers(Some(address), None, None, None, None),
+        UnifiedAddress::from_receivers(Some(outside_orchard()), None, None, None, None),
     )
 }
 
 /// A Sapling address that belongs to nobody in the test wallet.
 pub(crate) fn sapling_recipient(st: &TestWallet) -> ZcashAddress {
-    let (_, address) = sapling::zip32::ExtendedSpendingKey::master(&[9; 32])
-        .expect("a valid seed")
-        .default_address();
-    Address::Sapling(Box::new(address)).to_zcash_address(st.network())
+    Address::Sapling(Box::new(outside_sapling())).to_zcash_address(st.network())
 }
 
 /// A transparent P2PKH address that belongs to nobody in the test wallet.
@@ -262,17 +288,10 @@ fn transparent_only_unified_recipient(st: &TestWallet) -> ZcashAddress {
     )
 }
 
-/// A revision 2 unified address whose only receiver is a post-quantum P2SH receiver (ZIP 273),
-/// parsed from its encoding as the JNI `proposeSendMaxTransfer` parses a recipient.
-fn post_quantum_only_recipient(st: &TestWallet) -> ZcashAddress {
-    let ua = unified::Address::try_from_items(
-        unified::Revision::R2,
-        vec![unified::Uitem::Data(unified::Receiver::PqP2sh(
-            unified::PqP2shReceiver::from_parts(unified::PqScheme::BONSAI, [0x5A; 32]),
-        ))],
-    )
-    .expect("a post-quantum P2SH receiver alone is valid at revision 2");
-    ua.encode(&st.network().network_type())
+/// [`post_quantum_only`] for the test wallet's network, parsed from its encoding as the JNI
+/// `proposeTransfer` and `proposeSendMaxTransfer` parse a recipient.
+pub(crate) fn post_quantum_only_recipient(st: &TestWallet) -> ZcashAddress {
+    post_quantum_only(st.network().network_type())
         .parse()
         .expect("the address parses")
 }

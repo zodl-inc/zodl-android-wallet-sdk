@@ -138,6 +138,7 @@ mod payment_uri;
 mod pczt_txid;
 #[cfg(test)]
 mod pczt_validation_tests;
+mod pq_recipient;
 mod proposal_error;
 mod proving;
 mod quantum_safe;
@@ -1664,6 +1665,30 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_isValidTe
                 Address::Tex(_) => Ok(JNI_TRUE),
             },
             None => Err(anyhow!("Address is for the wrong network")),
+        }
+    });
+    unwrap_exc_or(&mut env, res, JNI_FALSE)
+}
+
+/// See [`pq_recipient::recipient_route`]. Text that is not an address returns false; only a bad
+/// network id or string throws.
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_isPqTransparentAddress<
+    'local,
+>(
+    mut env: JNIEnv<'local>,
+    _: JClass<'local>,
+    addr: JString<'local>,
+    network_id: jint,
+) -> jboolean {
+    let res = catch_unwind(&mut env, |env| {
+        let _span = tracing::info_span!("RustBackend.isPqTransparentAddress").entered();
+        let network = parse_network(network_id)?;
+        let addr = utils::java_string_to_rust(env, &addr)?;
+
+        match pq_recipient::recipient_route(&network, &addr) {
+            pq_recipient::RecipientRoute::PostQuantum => Ok(JNI_TRUE),
+            pq_recipient::RecipientRoute::Other => Ok(JNI_FALSE),
         }
     });
     unwrap_exc_or(&mut env, res, JNI_FALSE)

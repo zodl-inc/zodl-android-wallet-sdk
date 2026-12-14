@@ -267,6 +267,9 @@ class FakeRustBackend(
         error("Intentionally not implemented in mocked FakeRustBackend implementation.")
     }
 
+    override fun isPqTransparentAddr(addr: String): Boolean =
+        error("Intentionally not implemented in mocked FakeRustBackend implementation.")
+
     override suspend fun getCurrentAddress(accountUuid: ByteArray): String {
         error("Intentionally not implemented yet.")
     }

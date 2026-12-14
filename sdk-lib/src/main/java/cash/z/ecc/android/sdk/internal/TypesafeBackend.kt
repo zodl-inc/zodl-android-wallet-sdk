@@ -406,6 +406,14 @@ internal interface TypesafeBackend {
     @Throws(RuntimeException::class)
     fun isValidTexAddr(addr: String): Boolean
 
+    /**
+     * See [Backend.isPqTransparentAddr].
+     *
+     * @throws RuntimeException as a common indicator of the operation failure
+     */
+    @Throws(RuntimeException::class)
+    fun isPqTransparentAddr(addr: String): Boolean
+
     suspend fun deleteAccount(accountUuid: AccountUuid): Boolean
 
     suspend fun setAccountName(

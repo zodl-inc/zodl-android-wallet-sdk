@@ -50,8 +50,10 @@ pub(crate) enum ProposalRejection {
     /// The recipient has no receiver this wallet is able to pay. Before NU8 that includes a
     /// unified address whose only receiver is post-quantum.
     UnsupportedAddress,
-    /// A payment is below the smallest amount a post-quantum output may carry (the relay dust
-    /// threshold of ZIP 273). Neither the amount nor the payment's index is reported.
+    /// A payment is below the smallest amount its output may carry: below the relay dust threshold
+    /// of ZIP 273 for a post-quantum output, or zero for a recipient paid only through a
+    /// transparent output (consensus forbids a zero-valued transparent output). Neither the
+    /// amount nor the payment's index is reported.
     InvalidAmount,
     /// The wallet has not scanned enough of the chain to propose a transaction.
     SyncRequired,
@@ -121,7 +123,7 @@ impl fmt::Display for ProposalRejection {
             ProposalRejection::InvalidAmount => {
                 write!(
                     f,
-                    "The amount is below the smallest a post-quantum output may carry"
+                    "The amount is below the smallest amount its output may carry"
                 )
             }
             ProposalRejection::SyncRequired => {
@@ -193,6 +195,7 @@ pub(crate) fn classify_proposal_error(error: ProposalError) -> ProposalRejection
 pub(crate) fn classify_payment_error(error: PaymentError) -> ProposalRejection {
     match error {
         PaymentError::TransparentMemo => ProposalRejection::TransparentMemo,
+        PaymentError::ZeroValuedTransparentOutput => ProposalRejection::InvalidAmount,
         other => ProposalRejection::Other(other.to_string()),
     }
 }
@@ -202,6 +205,7 @@ pub(crate) fn classify_payment_error(error: PaymentError) -> ProposalRejection {
 pub(crate) fn classify_zip321_error(error: Zip321Error) -> ProposalRejection {
     match error {
         Zip321Error::TransparentMemo(_) => ProposalRejection::TransparentMemo,
+        Zip321Error::ZeroValuedTransparentOutput(_) => ProposalRejection::InvalidAmount,
         other => ProposalRejection::Other(other.to_string()),
     }
 }

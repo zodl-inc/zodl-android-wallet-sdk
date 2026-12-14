@@ -48,6 +48,8 @@ private const val PORT = 9067
 
 private const val PQ_ADDRESS = "tutest1pqaddress"
 
+private const val ORDINARY_ADDRESS = "utest1ordinaryaddress"
+
 /**
  * [SdkSynchronizer.getPqTransparentAddress], [SdkSynchronizer.provisionPqReceivers],
  * [SdkSynchronizer.proposePqMigration] and [SdkSynchronizer.getPqMoveFee] do not read the Quantum Safe conditions
@@ -271,6 +273,20 @@ class SdkSynchronizerQuantumSafeTest {
                 }
             assertSame(cancellation, fromProvisioning)
             assertSame(cancellation, fromAddress)
+        }
+
+    @Test
+    fun the_post_quantum_recipient_check_is_the_backend_answer_for_the_address() =
+        withSynchronizer("pq_recipient") { synchronizer, backend ->
+            `when`(backend.isPqTransparentAddr(PQ_ADDRESS)).thenReturn(true)
+            `when`(backend.isPqTransparentAddr(ORDINARY_ADDRESS)).thenReturn(false)
+
+            assertTrue(synchronizer.isPqTransparentAddress(PQ_ADDRESS))
+            assertFalse(synchronizer.isPqTransparentAddress(ORDINARY_ADDRESS))
+            assertEquals(
+                listOf(PQ_ADDRESS, ORDINARY_ADDRESS),
+                backendCalls(backend, "isPqTransparentAddr").map { it.arguments.single() }
+            )
         }
 
     private fun backendCalls(

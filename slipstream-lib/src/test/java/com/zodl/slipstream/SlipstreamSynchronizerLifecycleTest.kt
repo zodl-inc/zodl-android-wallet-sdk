@@ -181,6 +181,23 @@ class SlipstreamSynchronizerLifecycleTest {
     }
 
     @Test
+    fun the_post_quantum_recipient_check_is_the_backend_answer_for_the_address() {
+        val backend = mock(Backend::class.java)
+        val synchronizer = buildSynchronizer(backend = backend)
+        val recipient = "tutest1recipient"
+        try {
+            runBlocking {
+                `when`(backend.isPqTransparentAddr(recipient)).thenReturn(true)
+
+                assertTrue(synchronizer.isPqTransparentAddress(recipient))
+                assertFalse(synchronizer.isPqTransparentAddress("utest1other"))
+            }
+        } finally {
+            synchronizer.close()
+        }
+    }
+
+    @Test
     fun quantum_safe_conditions_are_read_from_the_backend_and_mapped() {
         val backend = mock(Backend::class.java)
         val synchronizer = buildSynchronizer(backend = backend)
