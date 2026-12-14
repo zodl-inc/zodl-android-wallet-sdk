@@ -23,7 +23,10 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   implementations keep compiling; the default of `proposePqMigration` throws
   `TransactionEncoderException.PqMigrationNotActiveException`. Core cannot build PQ transactions yet:
   `SdkSynchronizer` returns no address and throws `PqMigrationNotActiveException`; `PqMockSynchronizer` stands in for
-  development and uses the wrapped synchronizer's PQ address when there is one. `docs/pq-core-dependencies.md` lists what core must deliver.
+  development and uses the wrapped synchronizer's PQ address when there is one. On mainnet `PqMockSynchronizer` fakes
+  nothing and answers like `SdkSynchronizer`: no address, and `proposePqMigration` and `provisionPqReceivers` throw
+  `PqMigrationNotActiveException`; its `demoTransparent` balance is not added there either.
+  `docs/pq-core-dependencies.md` lists what core must deliver.
 - `PqMockSynchronizer.reset()` forgets the faked move (balances, pending amount, fake transactions, proposals) so the
   PQ flow can be run again.
 - `PqMockSynchronizer` prices its fake move with its `moveFee: suspend (ZcashNetwork, BlockHeight) -> Zatoshi`
@@ -50,8 +53,9 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `FirstClassByteArray.toString()` prints every byte as hex. `getPqTransparentAddress` needs it to have run first, and
   calling it again is harmless. `SdkSynchronizer` and `SlipstreamSynchronizer` throw
   `TransactionEncoderException.PqMigrationNotActiveException` until librustzcash can store post-quantum receivers.
-  `PqMockSynchronizer` succeeds and stores nothing. `getQuantumSafeConditions` and `provisionPqReceivers` have defaults
-  that throw `PqMigrationNotActiveException`, so other `Synchronizer` implementations keep compiling.
+  `PqMockSynchronizer` succeeds and stores nothing, except on mainnet. `getQuantumSafeConditions` and
+  `provisionPqReceivers` have defaults that throw `PqMigrationNotActiveException`, so other `Synchronizer`
+  implementations keep compiling.
 - `AccountBalance.pqTransparent` (`PqTransparentBalance`), `TransactionOverview.pqTransparentReceived`,
   `Proposal.amountDrawnFrom(pool)` and `Proposal.changeAmount()`. The new constructor parameters default, so existing
   calls keep compiling.

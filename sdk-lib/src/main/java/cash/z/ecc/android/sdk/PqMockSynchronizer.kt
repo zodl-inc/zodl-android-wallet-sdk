@@ -54,6 +54,11 @@ import java.util.concurrent.atomic.AtomicInteger
  * the effect of the fake move: the drawn funds leave their pools at once, arrive as `pqTransparent.pending` and become
  * `pqTransparent.spendable` after [confirmationDelayMillis]. Nothing reaches the chain.
  *
+ * On mainnet, where the move is not supported, the mock fakes nothing: it answers like `SdkSynchronizer` does while
+ * the move is not available. [getPqTransparentAddress] returns `null`, [proposePqMigration] and [provisionPqReceivers]
+ * throw [TransactionEncoderException.PqMigrationNotActiveException], and no demo transparent balance is added. Only
+ * [getQuantumSafeConditions] keeps its fake `isUpgradeActive`, and it reports the network as not supported.
+ *
  * The mock recognises its proposals by object identity, because [Proposal] has no `equals`/`hashCode`: callers must
  * pass back the same instance [proposePqMigration] returned.
  *
@@ -80,7 +85,8 @@ class PqMockSynchronizer(
     private val moveFee: suspend (ZcashNetwork, BlockHeight) -> Zatoshi = Zip317::minimumFee,
     /**
      * When set, an account whose real transparent balance is below it shows this much instead, so a tester with only
-     * shielded funds still sees the Transparent row of Select Funds. The extra amount is as fake as the PQ address.
+     * shielded funds still sees the Transparent row of Select Funds. The extra amount is as fake as the PQ address,
+     * and like it is never shown on mainnet.
      */
     private val demoTransparent: Zatoshi? = null
 ) : Synchronizer by inner {
@@ -173,10 +179,17 @@ class PqMockSynchronizer(
      * RUST-PQ(address): core returns the account's real PQ address here (see `SdkSynchronizer`).
      * Expected: a `tu...` unified address with only the PQ P2SH receiver. The mock returns [inner]'s address when it
      * has one, and the fixed mock address otherwise. Only the address passes through: proposing and submitting stay
-     * faked even then.
+     * faked even then. On mainnet it returns `null`, like `SdkSynchronizer` while the move is not available.
      */
     override suspend fun getPqTransparentAddress(account: Account): String? =
-        inner.getPqTransparentAddress(account) ?: pqAddress
+        if (isMainnet()) {
+            null
+        } else {
+            inner.getPqTransparentAddress(account) ?: pqAddress
+        }
+
+    /** The move is not supported on mainnet, so there the mock fakes none of it. */
+    private fun isMainnet() = inner.network.isMainnet()
 
     /**
      * RUST-PQ(mock): fakes only [QuantumSafeConditions.isUpgradeActive], which is always `true`.
@@ -207,12 +220,15 @@ class PqMockSynchronizer(
 
     /**
      * RUST-PQ(mock), RUST-PQ(provision): succeeds without storing anything, however often it is called; the mock's
-     * address needs no receivers. [seed] is not read.
+     * address needs no receivers. [seed] is not read. On mainnet it throws
+     * [TransactionEncoderException.PqMigrationNotActiveException], like `SdkSynchronizer`.
      */
     override suspend fun provisionPqReceivers(
         account: Account,
         seed: FirstClassByteArray
-    ) = Unit
+    ) {
+        if (isMainnet()) throw TransactionEncoderException.PqMigrationNotActiveException
+    }
 
     /**
      * RUST-PQ(proposal): core builds the real proposal here (see `SdkSynchronizer`). Expected: the same shape the
@@ -226,6 +242,9 @@ class PqMockSynchronizer(
      *
      * A new proposal means the account gave up retrying its failed moves, so the transactions of those and their
      * proposals are forgotten: they can no longer be submitted and turn a failed move into a moved one.
+     *
+     * On mainnet [getPqTransparentAddress] resolves no address, so this throws
+     * [TransactionEncoderException.PqMigrationNotActiveException] like `SdkSynchronizer` and mints nothing.
      */
     override suspend fun proposePqMigration(
         account: Account,
@@ -475,7 +494,7 @@ class PqMockSynchronizer(
         }
 
     private fun withDemoTransparent(balance: AccountBalance) =
-        if (demoTransparent != null && balance.unshielded.value < demoTransparent.value) {
+        if (demoTransparent != null && balance.unshielded.value < demoTransparent.value && !isMainnet()) {
             balance.copy(unshielded = demoTransparent)
         } else {
             balance

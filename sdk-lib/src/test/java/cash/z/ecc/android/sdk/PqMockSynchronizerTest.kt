@@ -232,6 +232,49 @@ class PqMockSynchronizerTest {
         }
 
     @Test
+    fun on_mainnet_there_is_no_address_and_no_proposal_even_with_one_from_the_wrapped_synchronizer() =
+        runTest {
+            `when`(inner.network).thenReturn(ZcashNetwork.Mainnet)
+            `when`(inner.getPqTransparentAddress(account)).thenReturn("tu1pqrealaddress")
+            val mock = PqMockSynchronizer(inner, backgroundScope, moveFee = moveFee)
+
+            assertNull(mock.getPqTransparentAddress(account))
+            assertFailsWith<TransactionEncoderException.PqMigrationNotActiveException> {
+                mock.proposePqMigration(account, mapOf(TransactionPool.TRANSPARENT to PqDraw.All))
+            }
+            assertTrue(feeRequests.isEmpty())
+        }
+
+    @Test
+    fun on_mainnet_provisioning_fails_like_the_real_synchronizer() =
+        runTest {
+            `when`(inner.network).thenReturn(ZcashNetwork.Mainnet)
+            val mock = PqMockSynchronizer(inner, backgroundScope, moveFee = moveFee)
+
+            assertFailsWith<TransactionEncoderException.PqMigrationNotActiveException> {
+                mock.provisionPqReceivers(account, seed)
+            }
+            assertTrue(innerCalls("provisionPqReceivers").isEmpty())
+        }
+
+    @Test
+    fun on_mainnet_no_demo_transparent_balance_is_shown() =
+        runTest {
+            `when`(inner.network).thenReturn(ZcashNetwork.Mainnet)
+            innerBalances.value = mapOf(uuid to balance.copy(unshielded = Zatoshi(0)))
+            val mock =
+                PqMockSynchronizer(inner, backgroundScope, moveFee = moveFee, demoTransparent = Zatoshi(10_000_000))
+            runCurrent()
+
+            assertEquals(
+                Zatoshi(0),
+                mock.walletBalances.value!!
+                    .getValue(uuid)
+                    .unshielded
+            )
+        }
+
+    @Test
     fun provisioning_succeeds_every_time_without_reaching_the_wrapped_synchronizer() =
         runTest {
             val mock = PqMockSynchronizer(inner, backgroundScope, moveFee = moveFee)
