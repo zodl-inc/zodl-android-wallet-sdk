@@ -27,8 +27,9 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the sync engine, the routes the engine makes on its own (the Slipstream sync, OHTTP over Tor, voting, the
   third-party host list refresh), which read the version 2 envelope through the SDK's own verifier of the network
   (one anti-rollback state, one verification budget); an engine route that cannot get the verifier fails instead
-  of reading the version 1 envelope. Once the engine has them, the post-quantum settings are set for the rest of
-  the process, as the base configuration is: different ones are refused with `IllegalStateException`. The keys
+  of reading the version 1 envelope. In those libraries the post-quantum settings are set for the rest of the
+  process once the configuration is installed, as the base configuration is: different ones are refused with
+  `IllegalStateException`. The keys
   and the floor are typed (`OhttpEnvelopeV2Ed25519Key`, `OhttpEnvelopeV2SlhDsaKey`,
   `OhttpRelayWeightsMlDsaKey`, `OhttpPqFloor`; the form of a key is checked by the native library when the
   configuration is installed), and the suite of a key or a sealing is an `OhttpSuite`.

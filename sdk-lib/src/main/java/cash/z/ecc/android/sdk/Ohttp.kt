@@ -254,7 +254,8 @@ object Ohttp {
         }
 
     /**
-     * Starts the sync engine's sealing statistics afresh, before the sync a measurement measures. Returns whether
+     * Starts the sync engine's sealing statistics afresh, before the sync a measurement measures (a separate call
+     * from [engineSealStatsJson]: a sealing between the two is in neither read). Returns whether
      * it did: false in libraries built without the OHTTP trace feature (release builds) or while the native library
      * is not loaded.
      */

@@ -1018,19 +1018,20 @@ pub extern "C" fn Java_com_zodl_slipstream_SlipstreamNative_restoreAnchor<'local
         };
         let tor_dir_opt = tor_dir.map(PathBuf::from);
 
+        // The engine's clients read the version 2 envelope through the SDK's verifiers, never
+        // without them: without the hand-over the anchor resolves OFFLINE, as without Tor. Also
+        // for an endpoint that is not an OHTTP gateway, on purpose: a refused hand-over is not
+        // expected and is process-wide, so nothing engine-side is trusted after it.
+        if let Err(error) = envelope::hand_off() {
+            tracing::warn!(%error, "restore anchor: OHTTP hand-over failed — resolving OFFLINE");
+            return restore_anchor_object(env, offline_anchor(intent));
+        }
         let runtime = Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
             .build()
             .map_err(|e| anyhow!("tokio runtime: {e}"))?;
 
-        // The engine's clients read the version 2 envelope through the SDK's verifiers, never
-        // without them: without the hand-over the anchor resolves OFFLINE, as without Tor.
-        if let Err(error) = envelope::hand_off() {
-            tracing::warn!(%error, "restore anchor: OHTTP hand-over failed — resolving OFFLINE");
-            let anchor = offline_anchor(intent);
-            return restore_anchor_object(env, anchor);
-        }
         let anchor = runtime.block_on(async {
             let tor_conn = match &tor_dir_opt {
                 Some(dir) => match TorConn::bootstrap(dir, false, None).await {

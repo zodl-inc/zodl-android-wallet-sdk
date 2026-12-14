@@ -51,8 +51,8 @@ import java.util.Locale
  * and its key fetches) and, in libraries built with the sync engine, the routes the engine makes on its own (the
  * Slipstream sync, OHTTP over Tor, voting and the third-party host list refresh). The engine reads the version 2
  * envelope through the SDK's own verifier of the network, so both share one anti-rollback state;
- * [OhttpPqFloor.PQ1] means "never classic" on all of them. Once the engine has them, the post-quantum settings
- * are set for the rest of the process.
+ * [OhttpPqFloor.PQ1] means "never classic" on all of them. In libraries built with the sync engine the post-quantum
+ * settings are set for the rest of the process once the configuration is installed.
  *
  * @param signingPublicKeyV2Ed25519 the Ed25519 half of the key pair the gateway's version 2 envelope is
  *   signed with, or null (the default): no version 2 envelope.

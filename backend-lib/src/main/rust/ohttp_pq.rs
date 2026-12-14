@@ -1376,7 +1376,7 @@ pub(crate) enum ConfigureError {
     /// The settings in force are set for the process (the base configuration is installed, or
     /// the sync engine reads them), and these differ (`IllegalStateException` in Kotlin).
     #[cfg_attr(not(feature = "slipstream"), allow(dead_code))]
-    #[error("post-quantum settings: are set once per process once the configuration is installed")]
+    #[error("post-quantum settings: set for the process once the configuration is installed")]
     SetOnce,
     /// A value breaks its rule (`IllegalArgumentException` in Kotlin); the text names the field
     /// and the rule, never a value.

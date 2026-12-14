@@ -61,7 +61,11 @@ impl Engine for Slipstream {
 pub(crate) enum HandOffError {
     /// The engine refused `network`'s verifier (not expected: the verifier is the network's and
     /// its floors are its own). The engine keeps what it had, and the caller must not use it.
-    #[error("OHTTP version 2 settings of {} not taken by the sync engine", network.as_str())]
+    // The engine's reason names a field and a rule, never a value.
+    #[error(
+        "OHTTP version 2 settings of {} not taken by the sync engine: {source}",
+        network.as_str()
+    )]
     EngineRefused {
         network: Network,
         #[source]
@@ -130,7 +134,7 @@ impl Handed {
         if base_installed
             && let Err(error) = sync(&mut handed, engine, crate::ohttp_pq::envelope_v2)
         {
-            tracing::error!(%error, source = %error_source(&error), "OHTTP hand-over failed");
+            tracing::error!(%error, "OHTTP hand-over failed");
         }
         Ok(())
     }
@@ -169,13 +173,6 @@ impl Handed {
     #[cfg(test)]
     pub(crate) fn holds(&self, network: Network) -> Option<Arc<EnvelopeV2Verifier>> {
         self.lock()[slot(network)].clone()
-    }
-}
-
-/// The engine's own reason, for a log line.
-fn error_source(error: &HandOffError) -> &SettingsError {
-    match error {
-        HandOffError::EngineRefused { source, .. } => source,
     }
 }
 
@@ -227,7 +224,7 @@ pub(crate) fn hand_off() -> Result<HandOff, HandOffError> {
 /// of the same verifier ([`Handed::reinstall`]).
 pub(crate) fn after_state_reset(network: Network) {
     if let Err(error) = HANDED.reinstall(&Slipstream, network) {
-        tracing::error!(%error, source = %error_source(&error), "OHTTP hand-over after a repair failed");
+        tracing::error!(%error, "OHTTP hand-over after a repair failed");
     }
 }
 
