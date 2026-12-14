@@ -11,8 +11,11 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `Zip317.marginalFee(network, targetHeight)` and `Zip317.minimumFee(network, targetHeight)`: the ZIP 317 marginal
   and minimum fee for a transaction expected to be mined at `targetHeight` on `network`, from librustzcash. For a
   transaction built now, pass the block after the chain tip. They follow the ZIP 2009 fee reduction.
-- `PqMockSynchronizer.reset()` forgets the faked move (balances, pending amount, fake transactions, proposals) so the
-  PQ flow can be run again.
+- `Zip317.pqCoinSpendFee(network, targetHeight)`: the ZIP 317 fee of a transaction that spends one post-quantum
+  transparent coin with a single-key body in full to one transparent address, from librustzcash's own PQ input size
+  and fee rule: 53 logical actions, so 265,000 zatoshi before the ZIP 2009 fee reduction and 53,000 from it. A shielded
+  destination or shielded change costs more and is not priced. It is not gated on NU8 and fails like
+  `Zip317.marginalFee(network, targetHeight)`.
 - Post-quantum (PQ) transparent migration on `Synchronizer`: `getPqTransparentAddress(account)` (nullable) and
   `proposePqMigration(account, sources)`, which moves funds of an account to its own PQ transparent address in one
   transaction. `sources` maps each pool to `PqDraw.All` or `PqDraw.Amount`; submit the returned `Proposal` with
@@ -21,6 +24,34 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `TransactionEncoderException.PqMigrationNotActiveException`. Core cannot build PQ transactions yet:
   `SdkSynchronizer` returns no address and throws `PqMigrationNotActiveException`; `PqMockSynchronizer` stands in for
   development and uses the wrapped synchronizer's PQ address when there is one. `docs/pq-core-dependencies.md` lists what core must deliver.
+- `PqMockSynchronizer.reset()` forgets the faked move (balances, pending amount, fake transactions, proposals) so the
+  PQ flow can be run again.
+- `PqMockSynchronizer` prices its fake move with its `moveFee: suspend (ZcashNetwork, BlockHeight) -> Zatoshi`
+  constructor parameter, called with the block after the wrapped synchronizer's chain tip (the Sapling activation
+  height while the tip is unknown). The default, `Zip317.minimumFee`, follows the ZIP 2009 reduction and needs the
+  native library, so JVM unit tests and Compose previews must inject `moveFee`.
+- `PqMockSynchronizer` records a submit failed by `failNextSubmit` as a fake transaction in `TransactionState.Expired`,
+  so the failed move shows in the transaction history; balances stay as they were. Resubmitting the same transaction
+  replaces that row, and a new transaction from the same proposal gets its own row next to it. A new proposal for the
+  account forgets the failed transaction and its proposal, so the abandoned move can no longer be submitted; its row
+  stays in the history as failed.
+- `Synchronizer.getQuantumSafeConditions(account)` returns `QuantumSafeConditions` (`isSeedAccount`,
+  `isUpgradeActive`, `isNetworkSupported` and `allHold`): whether the account is derived from the wallet's seed, NU8 is
+  active at the block after the wallet's chain tip (`false` before the wallet has scanned), and the network is not
+  mainnet, as the wallet reports them. The move to the PQ address can stay unavailable while all three hold. It throws
+  `RustLayerException.QuantumSafeConditionsException` for an account the wallet does not know or a wallet that cannot
+  be read, and `SlipstreamSynchronizer` throws `SlipstreamNotReadyException` when its wallet database never became
+  ready. `QuantumSafeConditions` has a public constructor, so tests and app-side simulators can build one.
+  `PqMockSynchronizer` reports `isUpgradeActive` as `true`, takes `isSeedAccount` from the wrapped synchronizer (so
+  hardware-wallet and view-only accounts are not movable) and reports mainnet as not supported; when the wrapped
+  synchronizer cannot answer, it reports the account as not derived from the seed.
+- `Synchronizer.provisionPqReceivers(account, seed: FirstClassByteArray)` stores the account's post-quantum receivers,
+  derived from the seed the account came from. The seed is not kept; do not log it either:
+  `FirstClassByteArray.toString()` prints every byte as hex. `getPqTransparentAddress` needs it to have run first, and
+  calling it again is harmless. `SdkSynchronizer` and `SlipstreamSynchronizer` throw
+  `TransactionEncoderException.PqMigrationNotActiveException` until librustzcash can store post-quantum receivers.
+  `PqMockSynchronizer` succeeds and stores nothing. `getQuantumSafeConditions` and `provisionPqReceivers` have defaults
+  that throw `PqMigrationNotActiveException`, so other `Synchronizer` implementations keep compiling.
 - `AccountBalance.pqTransparent` (`PqTransparentBalance`), `TransactionOverview.pqTransparentReceived`,
   `Proposal.amountDrawnFrom(pool)` and `Proposal.changeAmount()`. The new constructor parameters default, so existing
   calls keep compiling.
@@ -52,9 +83,10 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - `TransactionPool` has a new `PQ_TRANSPARENT` value, so an exhaustive `when` over it needs a branch.
-- `RustLayerException` has a new subclass, `SingleUseAddressGapLimitReachedException`, so an exhaustive `when` over
-  it stops compiling until the new case is handled. Code that catches `GetAddressException` from
-  `Synchronizer.getSingleUseTransparentAddress` no longer sees a reached gap limit: catch the new exception for it.
+- `RustLayerException` has new subclasses, `SingleUseAddressGapLimitReachedException` and
+  `QuantumSafeConditionsException`, so an exhaustive `when` over it stops compiling until the new cases are handled.
+  Code that catches `GetAddressException` from `Synchronizer.getSingleUseTransparentAddress` no longer sees a reached
+  gap limit: catch the new exception for it.
 - The Rust backend builds on the unreleased librustzcash NU8 pre-release generation (librustzcash `e7a3eb01`:
   `zcash_protocol` 0.12.0-pre.1, `zcash_keys` 0.18.0-pre.1, `zcash_primitives` 0.32.0-pre.1, `zcash_transparent`
   0.13.0-pre.1, `zcash_address` 0.15.0-pre.1, `orchard` 0.17.0-pre.0, `sapling-crypto` 0.10.0-pre.0), with
@@ -93,6 +125,14 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     with it has opened a wallet database, older builds can no longer open that database.
   - All-uppercase Bech32 and Bech32m addresses and keys (Sapling, TEX, unified addresses and viewing keys, Sapling
     keys) are accepted, as BIP 173, BIP 350, ZIP 173 and ZIP 320 require (upstream `e2755472f7`).
+  - On testnet from the NU8 height, ZIP 219 applies: the transaction builder refuses a transaction that adds value to
+    the Sapling pool (its Sapling outputs are worth more than its Sapling spends), for example a payment to a Sapling
+    address funded from Orchard or Ironwood. Creating such a transaction fails in the builder
+    (`SaplingPoolDeposit`). The rule was already in the builder; the testnet NU8 height is what turns it on.
+  - A Revision 0 unified address (`u1...`, `utest1...`) that holds a post-quantum P2SH receiver (ZIP 273 typecode
+    `0x04`) next to an Orchard receiver now decodes, as ZIP 273 now requires of a consumer (upstream `38232e227`), so
+    address validation reports it as a valid unified address. One that holds the PQ P2SH receiver next to a P2PKH,
+    P2SH or Sapling receiver, or without an Orchard receiver, is still rejected.
 - Fees: proposals and the Orchard to Ironwood migration engine now use the height-based ZIP 317 fee from upstream.
   The ZIP 2009 reduction (mainnet 3,590,000, testnet 4,465,026, both already passed) makes sends and migrations pay
   1,000 zatoshi per logical action instead of 5,000.

@@ -333,18 +333,6 @@ class GiftCardRedeemerTest {
         assertIs<GiftCardRedeemer.Status.Ready>(card.toStatus(Zatoshi(2_000)))
     }
 
-    /** A redemption is built for the block after the chain tip; without a tip, for a height with the highest fee. */
-    @Test
-    fun theRedemptionTargetHeightIsTheBlockAfterTheChainTip() {
-        assertEquals(
-            BlockHeight.new(3_600_001),
-            redemptionTargetHeight(BlockHeight.new(3_600_000), ZcashNetwork.Mainnet)
-        )
-        for (network in listOf(ZcashNetwork.Mainnet, ZcashNetwork.Testnet)) {
-            assertEquals(network.saplingActivationHeight, redemptionTargetHeight(null, network))
-        }
-    }
-
     @Test
     fun redeemBeforeCheckIsRefusedWithoutTouchingTheCardWallet() =
         runBlocking<Unit> {

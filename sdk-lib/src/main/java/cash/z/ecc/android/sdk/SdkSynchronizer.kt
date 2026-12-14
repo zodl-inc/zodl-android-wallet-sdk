@@ -15,6 +15,7 @@ import cash.z.ecc.android.sdk.block.processor.CompactBlockProcessor.State.Synced
 import cash.z.ecc.android.sdk.block.processor.CompactBlockProcessor.State.Syncing
 import cash.z.ecc.android.sdk.exception.CompactBlockProcessorException
 import cash.z.ecc.android.sdk.exception.InitializeException
+import cash.z.ecc.android.sdk.exception.RustLayerException
 import cash.z.ecc.android.sdk.exception.TorInitializationErrorException
 import cash.z.ecc.android.sdk.exception.TorUnavailableException
 import cash.z.ecc.android.sdk.exception.TransactionEncoderException
@@ -81,6 +82,7 @@ import cash.z.ecc.android.sdk.model.Pczt
 import cash.z.ecc.android.sdk.model.PercentDecimal
 import cash.z.ecc.android.sdk.model.PqDraw
 import cash.z.ecc.android.sdk.model.Proposal
+import cash.z.ecc.android.sdk.model.QuantumSafeConditions
 import cash.z.ecc.android.sdk.model.RawTransaction
 import cash.z.ecc.android.sdk.model.RecipientAddress
 import cash.z.ecc.android.sdk.model.SdkFlags
@@ -1260,24 +1262,44 @@ class SdkSynchronizer private constructor(
      *
      * @param isMoveBuildable [QuantumSafeGate.IS_MOVE_BUILDABLE]; a parameter only so tests can turn the switch on.
      */
-    @Suppress("TooGenericExceptionCaught")
     @VisibleForTesting
     internal suspend fun isQuantumSafeAvailable(
         account: Account,
         isMoveBuildable: Boolean = QuantumSafeGate.IS_MOVE_BUILDABLE
     ): Boolean {
         if (!isMoveBuildable) return false
-        val conditions =
-            try {
-                backend.getQuantumSafeConditions(account.accountUuid)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: RuntimeException) {
-                Twig.warn { "Unable to read the Quantum Safe conditions: ${e::class.simpleName}" }
-                null
-            }
-        return conditions?.allHold == true
+        return try {
+            getQuantumSafeConditions(account).allHold
+        } catch (e: RustLayerException.QuantumSafeConditionsException) {
+            Twig.warn { "Unable to read the Quantum Safe conditions: ${e.cause?.let { it::class.simpleName }}" }
+            false
+        }
     }
+
+    /**
+     * Reads the conditions from the backend's `quantumSafeConditions`. The backend's JNI failures are plain
+     * `RuntimeException`s; cancellation is one too, so it is rethrown first.
+     */
+    @Suppress("TooGenericExceptionCaught")
+    override suspend fun getQuantumSafeConditions(account: Account): QuantumSafeConditions =
+        try {
+            backend.getQuantumSafeConditions(account.accountUuid)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: RuntimeException) {
+            throw RustLayerException.QuantumSafeConditionsException(e)
+        }
+
+    /**
+     * RUST-PQ(provision), UPSTREAM(lrz): store post-quantum receivers (zcash/librustzcash#3586, COR-3356). Once
+     * librustzcash can store them, derive the account's post-quantum receivers from [seed] and store them through the
+     * backend. Until then this always throws [TransactionEncoderException.PqMigrationNotActiveException], and [seed] is
+     * not read.
+     */
+    override suspend fun provisionPqReceivers(
+        account: Account,
+        seed: FirstClassByteArray
+    ): Unit = throw TransactionEncoderException.PqMigrationNotActiveException
 
     /**
      * `null` while the move is not available for [account] (see [isQuantumSafeAvailable]); that is always the case
@@ -1418,6 +1440,9 @@ class SdkSynchronizer private constructor(
      * at the primitives level (librustzcash #3556, #3558 merged); core's wallet layer must still sign PQ inputs and
      * produce the PQ output (librustzcash #3435 open). Expected: the same `Flow` of
      * `TransactionSubmitResult` as any other proposal, one `Success` for the single migration transaction.
+     *
+     * UPSTREAM(lrz): spend post-quantum transparent coins (COR-3360). Signing them will need post-quantum keys
+     * derived from the seed (ZIP 333), which a [UnifiedSpendingKey] does not carry.
      */
     @Throws(
         TransactionEncoderException.AnchorNotFoundException::class,

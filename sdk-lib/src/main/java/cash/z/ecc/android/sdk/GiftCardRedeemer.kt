@@ -6,6 +6,7 @@ import cash.z.ecc.android.sdk.exception.TransactionEncoderException
 import cash.z.ecc.android.sdk.ext.ZcashSdk
 import cash.z.ecc.android.sdk.internal.Twig
 import cash.z.ecc.android.sdk.internal.db.DatabaseCoordinator
+import cash.z.ecc.android.sdk.internal.nextBlockTargetHeight
 import cash.z.ecc.android.sdk.internal.requireNotMainWalletAlias
 import cash.z.ecc.android.sdk.model.Account
 import cash.z.ecc.android.sdk.model.AccountBalance
@@ -1319,8 +1320,9 @@ internal interface GiftCardWallets {
     /**
      * The smallest fee a ZIP 317 transaction pays when the card wallet behind [synchronizer] builds
      * it now (`zip317::minimum_fee` in `zcash_primitives`: the marginal fee times the grace
-     * actions, at the height from [redemptionTargetHeight]). A card whose spendable balance does
-     * not exceed it cannot pay the recipient anything.
+     * actions, at the height from [nextBlockTargetHeight]). A card whose spendable balance does
+     * not exceed it cannot pay the recipient anything. Even while the card wallet does not know
+     * the chain tip, a card is never reported redeemable for less than a redemption can cost.
      */
     suspend fun minimumFee(
         synchronizer: Synchronizer,
@@ -1392,7 +1394,7 @@ internal interface GiftCardWallets {
         override suspend fun minimumFee(
             synchronizer: Synchronizer,
             network: ZcashNetwork
-        ): Zatoshi = Zip317.minimumFee(network, redemptionTargetHeight(synchronizer.networkHeight.value, network))
+        ): Zatoshi = Zip317.minimumFee(network, nextBlockTargetHeight(synchronizer.networkHeight.value, network))
 
         override suspend fun deriveSpendingKey(
             seed: ByteArray,
@@ -1461,18 +1463,6 @@ internal fun AccountBalance.toGiftCardBalance(): GiftCardRedeemer.Balance {
     val pending = pools.fold(Zatoshi(0)) { sum, pool -> sum + pool.pending }
     return GiftCardRedeemer.Balance(total = spendable + pending, spendable = spendable, pending = pending)
 }
-
-/**
- * The height at which a redemption built now is expected to be mined: the block after
- * [networkHeight], the chain tip the card wallet reports. When the card wallet does not know the
- * chain tip, this is the Sapling activation height of [network]: the ZIP 317 fees are the highest
- * there (the fees before ZIP 2009), so a card is never reported redeemable for less than a
- * redemption can cost.
- */
-internal fun redemptionTargetHeight(
-    networkHeight: BlockHeight?,
-    network: ZcashNetwork
-): BlockHeight = networkHeight?.plus(1) ?: network.saplingActivationHeight
 
 /**
  * What [GiftCardRedeemer.check] reports for a card with this balance, judged by the minimum fee
