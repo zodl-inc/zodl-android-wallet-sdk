@@ -279,6 +279,17 @@ class FakeRustBackend(
         error("Intentionally not implemented in mocked FakeRustBackend implementation.")
     }
 
+    override suspend fun provisionPqReceivers(
+        accountUuid: ByteArray,
+        seed: ByteArray
+    ) {
+        error("Intentionally not implemented in mocked FakeRustBackend implementation.")
+    }
+
+    override suspend fun getPqTransparentAddress(accountUuid: ByteArray): String? {
+        error("Intentionally not implemented in mocked FakeRustBackend implementation.")
+    }
+
     override suspend fun getNextAvailableAddress(
         accountUuid: ByteArray,
         receiverFlags: Int

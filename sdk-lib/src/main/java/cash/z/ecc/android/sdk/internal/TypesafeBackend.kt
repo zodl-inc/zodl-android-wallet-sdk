@@ -196,6 +196,29 @@ internal interface TypesafeBackend {
      */
     suspend fun getQuantumSafeConditions(accountUuid: AccountUuid): QuantumSafeConditions
 
+    /**
+     * Stores the account's post-quantum receivers that the wallet lacks, derived from [seed] (see
+     * [cash.z.ecc.android.sdk.internal.Backend.provisionPqReceivers]).
+     *
+     * @throws cash.z.ecc.android.sdk.internal.jni.QuantumSafeUnavailableException when a Quantum Safe condition does
+     * not hold for the account
+     * @throws RuntimeException for every other failure
+     */
+    suspend fun provisionPqReceivers(
+        accountUuid: AccountUuid,
+        seed: FirstClassByteArray
+    )
+
+    /**
+     * Returns the account's post-quantum address, issuing the first one when none is issued yet, or `null` before its
+     * receivers are provisioned (see [cash.z.ecc.android.sdk.internal.Backend.getPqTransparentAddress]).
+     *
+     * @throws cash.z.ecc.android.sdk.internal.jni.QuantumSafeUnavailableException when a Quantum Safe condition does
+     * not hold for the account
+     * @throws RuntimeException for every other failure
+     */
+    suspend fun getPqTransparentAddress(accountUuid: AccountUuid): String?
+
     @Throws(RustLayerException.GetAddressException::class)
     suspend fun getNextAvailableAddress(
         account: Account,

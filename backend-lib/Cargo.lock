@@ -8989,6 +8989,7 @@ dependencies = [
  "secp256k1 0.33.1",
  "sha2 0.10.9",
  "zcash_script",
+ "zeroize",
  "zpq-blake2-160",
 ]
 

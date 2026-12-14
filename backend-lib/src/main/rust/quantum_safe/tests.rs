@@ -16,7 +16,7 @@ use super::*;
 use crate::send_max::tests::{TestWallet, nu8_network, scanned_wallet_on, unscanned_wallet};
 
 /// A wallet on [`nu8_network`] that has scanned one empty block, so it knows its chain tip.
-fn scanned_wallet() -> TestWallet {
+pub(super) fn scanned_wallet() -> TestWallet {
     scanned_wallet_on(nu8_network())
 }
 
@@ -34,7 +34,7 @@ fn chain_tip(st: &TestWallet) -> BlockHeight {
 /// Parameters that are NU8 from `nu8`, and otherwise those of [`nu8_network`]. A network's upgrades
 /// activate in order, so when `nu8` is below the NU7 height of [`nu8_network`], Blossom through NU7
 /// activate at `nu8` as well; the conditions read only the NU8 height.
-fn network_with_nu8_at(nu8: Option<BlockHeight>) -> LocalNetwork {
+pub(super) fn network_with_nu8_at(nu8: Option<BlockHeight>) -> LocalNetwork {
     let base = nu8_network();
     let height = |upgrade| {
         base.activation_height(upgrade)

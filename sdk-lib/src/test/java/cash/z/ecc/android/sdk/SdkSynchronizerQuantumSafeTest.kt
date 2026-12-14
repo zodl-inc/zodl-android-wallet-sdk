@@ -7,6 +7,7 @@ import cash.z.ecc.android.sdk.exception.TransactionEncoderException
 import cash.z.ecc.android.sdk.fixture.AccountFixture
 import cash.z.ecc.android.sdk.internal.FastestServerFetcher
 import cash.z.ecc.android.sdk.internal.TypesafeBackend
+import cash.z.ecc.android.sdk.internal.jni.QuantumSafeUnavailableException
 import cash.z.ecc.android.sdk.internal.repository.DerivedDataRepository
 import cash.z.ecc.android.sdk.internal.storage.preference.api.PreferenceProvider
 import cash.z.ecc.android.sdk.internal.transaction.OutboundTransactionManager
@@ -44,16 +45,25 @@ import kotlin.test.assertTrue
 
 private const val PORT = 9067
 
+private const val PQ_ADDRESS = "tutest1pqaddress"
+
 /**
- * [SdkSynchronizer.getPqTransparentAddress] and [SdkSynchronizer.proposePqMigration] do not read the Quantum Safe
- * conditions from the backend while [cash.z.ecc.android.sdk.internal.model.QuantumSafeGate] keeps the move
- * unbuildable, and a failed read once it is buildable counts as "not available".
+ * [SdkSynchronizer.getPqTransparentAddress], [SdkSynchronizer.provisionPqReceivers] and
+ * [SdkSynchronizer.proposePqMigration] do not read the Quantum Safe conditions from the backend while
+ * [cash.z.ecc.android.sdk.internal.model.QuantumSafeGate] keeps the move unbuildable, and a failed read once it is
+ * buildable counts as "not available". Once it is buildable, provisioning and the address reach the backend only
+ * while every condition holds.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class SdkSynchronizerQuantumSafeTest {
     private val account = AccountFixture.new()
 
     private val allHold = QuantumSafeConditions(isSeedAccount = true, isUpgradeActive = true, isNetworkSupported = true)
+
+    private val upgradeInactive =
+        QuantumSafeConditions(isSeedAccount = true, isUpgradeActive = false, isNetworkSupported = true)
+
+    private val seed = FirstClassByteArray(ByteArray(64))
 
     @Before
     fun setUp() {
@@ -129,15 +139,120 @@ class SdkSynchronizerQuantumSafeTest {
         }
 
     @Test
-    fun provisioning_is_not_supported_yet_and_does_not_reach_the_backend() =
+    fun an_unbuildable_move_provisions_nothing_and_does_not_reach_the_backend() =
         withSynchronizer("pq_provision") { synchronizer, backend ->
             val before = Mockito.mockingDetails(backend).invocations.size
 
             assertFailsWith<TransactionEncoderException.PqMigrationNotActiveException> {
-                synchronizer.provisionPqReceivers(account, FirstClassByteArray(ByteArray(64)))
+                synchronizer.provisionPqReceivers(account, seed)
             }
             assertEquals(before, Mockito.mockingDetails(backend).invocations.size)
         }
+
+    @Test
+    fun a_buildable_move_provisions_the_receivers_through_the_backend() =
+        withSynchronizer("pq_provision_on") { synchronizer, backend ->
+            `when`(backend.getQuantumSafeConditions(account.accountUuid)).thenReturn(allHold)
+
+            synchronizer.provisionPqReceivers(account, seed, isMoveBuildable = true)
+
+            val call = backendCalls(backend, "provisionPqReceivers").single()
+            assertEquals(account.accountUuid, call.arguments[0])
+            assertSame(seed, call.arguments[1])
+        }
+
+    @Test
+    fun provisioning_is_refused_without_the_backend_while_a_condition_does_not_hold() =
+        withSynchronizer("pq_provision_inactive") { synchronizer, backend ->
+            `when`(backend.getQuantumSafeConditions(account.accountUuid)).thenReturn(upgradeInactive)
+
+            assertFailsWith<TransactionEncoderException.PqMigrationNotActiveException> {
+                synchronizer.provisionPqReceivers(account, seed, isMoveBuildable = true)
+            }
+            assertTrue(backendCalls(backend, "provisionPqReceivers").isEmpty())
+        }
+
+    @Test
+    fun a_condition_the_backend_finds_broken_is_not_active() =
+        withSynchronizer("pq_provision_unavailable") { synchronizer, backend ->
+            `when`(backend.getQuantumSafeConditions(account.accountUuid)).thenReturn(allHold)
+            `when`(backend.provisionPqReceivers(account.accountUuid, seed))
+                .thenThrow(QuantumSafeUnavailableException("NU8 is not active"))
+
+            assertFailsWith<TransactionEncoderException.PqMigrationNotActiveException> {
+                synchronizer.provisionPqReceivers(account, seed, isMoveBuildable = true)
+            }
+        }
+
+    @Test
+    fun a_failed_provisioning_is_a_typed_exception() =
+        withSynchronizer("pq_provision_failure") { synchronizer, backend ->
+            val failure = RuntimeException("The seed is not the one the account was derived from.")
+            `when`(backend.getQuantumSafeConditions(account.accountUuid)).thenReturn(allHold)
+            `when`(backend.provisionPqReceivers(account.accountUuid, seed)).thenThrow(failure)
+
+            val thrown =
+                assertFailsWith<RustLayerException.ProvisionPqReceiversException> {
+                    synchronizer.provisionPqReceivers(account, seed, isMoveBuildable = true)
+                }
+            assertSame(failure, thrown.cause)
+        }
+
+    @Test
+    fun a_buildable_move_reads_the_address_from_the_backend() =
+        withSynchronizer("pq_address_on") { synchronizer, backend ->
+            `when`(backend.getQuantumSafeConditions(account.accountUuid)).thenReturn(allHold)
+            `when`(backend.getPqTransparentAddress(account.accountUuid)).thenReturn(PQ_ADDRESS)
+
+            assertEquals(PQ_ADDRESS, synchronizer.getPqTransparentAddress(account, isMoveBuildable = true))
+        }
+
+    @Test
+    fun an_unprovisioned_account_has_no_address() =
+        withSynchronizer("pq_address_unprovisioned") { synchronizer, backend ->
+            `when`(backend.getQuantumSafeConditions(account.accountUuid)).thenReturn(allHold)
+            `when`(backend.getPqTransparentAddress(account.accountUuid)).thenReturn(null)
+
+            assertNull(synchronizer.getPqTransparentAddress(account, isMoveBuildable = true))
+        }
+
+    @Test
+    fun the_address_is_not_read_while_a_condition_does_not_hold() =
+        withSynchronizer("pq_address_inactive") { synchronizer, backend ->
+            `when`(backend.getQuantumSafeConditions(account.accountUuid)).thenReturn(upgradeInactive)
+
+            assertNull(synchronizer.getPqTransparentAddress(account, isMoveBuildable = true))
+            assertTrue(backendCalls(backend, "getPqTransparentAddress").isEmpty())
+        }
+
+    @Test
+    fun a_condition_the_backend_finds_broken_has_no_address() =
+        withSynchronizer("pq_address_unavailable") { synchronizer, backend ->
+            `when`(backend.getQuantumSafeConditions(account.accountUuid)).thenReturn(allHold)
+            `when`(backend.getPqTransparentAddress(account.accountUuid))
+                .thenThrow(QuantumSafeUnavailableException("NU8 is not active"))
+
+            assertNull(synchronizer.getPqTransparentAddress(account, isMoveBuildable = true))
+        }
+
+    @Test
+    fun a_failed_read_of_the_address_is_a_typed_exception() =
+        withSynchronizer("pq_address_failure") { synchronizer, backend ->
+            val failure = RuntimeException("database is locked")
+            `when`(backend.getQuantumSafeConditions(account.accountUuid)).thenReturn(allHold)
+            `when`(backend.getPqTransparentAddress(account.accountUuid)).thenThrow(failure)
+
+            val thrown =
+                assertFailsWith<RustLayerException.GetAddressException> {
+                    synchronizer.getPqTransparentAddress(account, isMoveBuildable = true)
+                }
+            assertSame(failure, thrown.cause)
+        }
+
+    private fun backendCalls(
+        backend: TypesafeBackend,
+        method: String
+    ) = Mockito.mockingDetails(backend).invocations.filter { it.method.name == method }
 
     private fun withSynchronizer(
         alias: String,

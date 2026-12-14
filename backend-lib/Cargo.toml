@@ -63,7 +63,10 @@ zcash_client_backend = { version = "=0.25.0", features = [
     "pczt",
 ] }
 zcash_client_sqlite = { version = "=0.23.0", features = ["orchard", "transparent-inputs", "unstable", "serde"] }
-zcash_keys = "=0.18.0-pre.1"
+# `pq-transparent`: ZIP 333 derivation of the account's post-quantum receivers from the seed
+# (`quantum_safe::receivers`). It adds the Bonsai signer of `zcash_transparent` (`pq-signing`),
+# which the move will need once the wallet can spend post-quantum coins.
+zcash_keys = { version = "=0.18.0-pre.1", features = ["pq-transparent"] }
 zcash_note_encryption = "0.5.1"
 zcash_primitives = "=0.32.0-pre.1"
 zcash_proofs = "=0.32.0-pre.0"

@@ -50,13 +50,20 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   hardware-wallet and view-only accounts are not movable) and reports mainnet as not supported; when the wrapped
   synchronizer cannot answer, it reports the account as not derived from the seed.
 - `Synchronizer.provisionPqReceivers(account, seed: FirstClassByteArray)` stores the account's post-quantum receivers,
-  derived from the seed the account came from. The seed is not kept; do not log it either:
-  `FirstClassByteArray.toString()` prints every byte as hex. `getPqTransparentAddress` needs it to have run first, and
-  calling it again is harmless. `SdkSynchronizer` and `SlipstreamSynchronizer` throw
-  `TransactionEncoderException.PqMigrationNotActiveException` until librustzcash can store post-quantum receivers.
-  `PqMockSynchronizer` succeeds and stores nothing, except on mainnet. `getQuantumSafeConditions` and
-  `provisionPqReceivers` have defaults that throw `PqMigrationNotActiveException`, so other `Synchronizer`
-  implementations keep compiling.
+  derived under ZIP 333 from the seed the account came from, in one database transaction: a failed call stores
+  nothing. The seed is not kept; do not log it either: `FirstClassByteArray.toString()` prints every byte as hex.
+  `getPqTransparentAddress` needs it to have run first, and calling it again is harmless. `getPqTransparentAddress`
+  returns the account's most recently issued post-quantum address and issues the first one when none is issued yet,
+  `null` before provisioning; it throws `RustLayerException.GetAddressException` when the wallet cannot be read or
+  written. `SdkSynchronizer` does both only while the move is available for the account; until librustzcash tracks
+  post-quantum coins the move is never available, so it still answers `null` and throws
+  `TransactionEncoderException.PqMigrationNotActiveException`. Once available, `provisionPqReceivers` throws
+  `PqMigrationNotActiveException` when the account is not derived from the seed, NU8 is not active or the network is
+  mainnet, and `RustLayerException.ProvisionPqReceiversException` for an unknown account, a seed the account was not
+  derived from, or a wallet that cannot be read or written. `SlipstreamSynchronizer` throws
+  `PqMigrationNotActiveException`. `PqMockSynchronizer` succeeds and stores nothing, except on mainnet.
+  `getQuantumSafeConditions` and `provisionPqReceivers` have defaults that throw `PqMigrationNotActiveException`, so
+  other `Synchronizer` implementations keep compiling.
 - `AccountBalance.pqTransparent` (`PqTransparentBalance`), `TransactionOverview.pqTransparentReceived`,
   `Proposal.amountDrawnFrom(pool)` and `Proposal.changeAmount()`. The new constructor parameters default, so existing
   calls keep compiling.

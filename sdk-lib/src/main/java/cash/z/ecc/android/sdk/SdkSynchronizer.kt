@@ -35,6 +35,7 @@ import cash.z.ecc.android.sdk.internal.exchange.UsdExchangeRateFetcher
 import cash.z.ecc.android.sdk.internal.ext.existsSuspend
 import cash.z.ecc.android.sdk.internal.ext.requireSingleStepForPczt
 import cash.z.ecc.android.sdk.internal.ext.tryNull
+import cash.z.ecc.android.sdk.internal.jni.QuantumSafeUnavailableException
 import cash.z.ecc.android.sdk.internal.jni.RustBackend
 import cash.z.ecc.android.sdk.internal.ledger.LedgerPcztSigner
 import cash.z.ecc.android.sdk.internal.ledger.TypesafeLedgerBackendImpl
@@ -1292,41 +1293,101 @@ class SdkSynchronizer private constructor(
         }
 
     /**
-     * RUST-PQ(provision), UPSTREAM(lrz): store post-quantum receivers (zcash/librustzcash#3586, COR-3356). Once
-     * librustzcash can store them, derive the account's post-quantum receivers from [seed] and store them through the
-     * backend. Until then this always throws [TransactionEncoderException.PqMigrationNotActiveException], and [seed] is
-     * not read.
+     * Throws [TransactionEncoderException.PqMigrationNotActiveException] while the move is not available for [account]
+     * (see [isQuantumSafeAvailable]); that is always the case until [QuantumSafeGate.IS_MOVE_BUILDABLE] is switched on.
+     * Otherwise the backend derives the receivers the wallet lacks from [seed] under ZIP 333 and stores them in one
+     * database transaction (librustzcash `pq_p2sh_receiver_request` and `store_pq_p2sh_receivers`).
      */
     override suspend fun provisionPqReceivers(
         account: Account,
         seed: FirstClassByteArray
-    ): Unit = throw TransactionEncoderException.PqMigrationNotActiveException
+    ) = provisionPqReceivers(account, seed, QuantumSafeGate.IS_MOVE_BUILDABLE)
+
+    /**
+     * [provisionPqReceivers] with the switch as a parameter.
+     *
+     * A condition that stops holding between the gate and the backend call is reported as not available, like the
+     * gate itself. The backend's other JNI failures are plain `RuntimeException`s; cancellation is one too, so it is
+     * rethrown first.
+     *
+     * @param isMoveBuildable [QuantumSafeGate.IS_MOVE_BUILDABLE]; a parameter only so tests can turn the switch on.
+     */
+    @VisibleForTesting
+    @Suppress("TooGenericExceptionCaught")
+    internal suspend fun provisionPqReceivers(
+        account: Account,
+        seed: FirstClassByteArray,
+        isMoveBuildable: Boolean
+    ) {
+        if (!isQuantumSafeAvailable(account, isMoveBuildable)) {
+            throw TransactionEncoderException.PqMigrationNotActiveException
+        }
+        try {
+            backend.provisionPqReceivers(account.accountUuid, seed)
+        } catch (e: RuntimeException) {
+            throw provisioningFailure(e)
+        }
+    }
+
+    /**
+     * What [provisionPqReceivers] throws for a failure of the backend call: cancellation as it is, a condition that
+     * stopped holding as [TransactionEncoderException.PqMigrationNotActiveException], and everything else as
+     * [RustLayerException.ProvisionPqReceiversException].
+     */
+    private fun provisioningFailure(e: RuntimeException): Exception =
+        when (e) {
+            is CancellationException -> e
+            is QuantumSafeUnavailableException -> TransactionEncoderException.PqMigrationNotActiveException
+            else -> RustLayerException.ProvisionPqReceiversException(e)
+        }
 
     /**
      * `null` while the move is not available for [account] (see [isQuantumSafeAvailable]); that is always the case
-     * until [QuantumSafeGate.IS_MOVE_BUILDABLE] is switched on.
-     *
-     * RUST-PQ(address), UPSTREAM(lrz): account post-quantum address in the wallet (COR-3357). Once available, return
-     * the backend's account address built from `UnifiedAddressRequest::PQ_P2SH_ONLY` (zcash_keys, ZIP 273: a Revision 2
-     * unified address with only the typecode 0x04 receiver, encoded `tu...`). Always the same address. Until
-     * librustzcash keeps that address in the wallet there is none to return, so an available move still yields `null`:
-     * both branches below answer `null` on purpose, and the available one is where the backend call goes.
+     * until [QuantumSafeGate.IS_MOVE_BUILDABLE] is switched on. Otherwise the backend returns the account's most
+     * recently issued post-quantum-only address (librustzcash `UnifiedAddressRequest::PQ_P2SH_ONLY`, ZIP 273: only the
+     * typecode 0x04 receiver, a Revision 2 address encoded `tu...` on mainnet and `tutest...` on testnet), issuing the
+     * first one from the provisioned receivers when none is issued yet, or `null` before [provisionPqReceivers].
      */
     override suspend fun getPqTransparentAddress(account: Account): String? =
-        if (isQuantumSafeAvailable(account)) {
+        getPqTransparentAddress(account, QuantumSafeGate.IS_MOVE_BUILDABLE)
+
+    /**
+     * [getPqTransparentAddress] with the switch as a parameter.
+     *
+     * A condition that stops holding between the gate and the backend call answers `null`, like the gate itself. The
+     * backend's other JNI failures are plain `RuntimeException`s; cancellation is one too, so it is rethrown first.
+     *
+     * @param isMoveBuildable [QuantumSafeGate.IS_MOVE_BUILDABLE]; a parameter only so tests can turn the switch on.
+     */
+    @VisibleForTesting
+    @Suppress("TooGenericExceptionCaught", "SwallowedException")
+    internal suspend fun getPqTransparentAddress(
+        account: Account,
+        isMoveBuildable: Boolean
+    ): String? {
+        if (!isQuantumSafeAvailable(account, isMoveBuildable)) return null
+        return try {
+            backend.getPqTransparentAddress(account.accountUuid)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: QuantumSafeUnavailableException) {
             null
-        } else {
-            null
+        } catch (e: RuntimeException) {
+            throw RustLayerException.GetAddressException(e)
         }
+    }
 
     /**
      * Throws [TransactionEncoderException.PqMigrationNotActiveException] while the move is not available for [account]
      * (see [isQuantumSafeAvailable]); that is always the case until [QuantumSafeGate.IS_MOVE_BUILDABLE] is switched on.
      *
-     * RUST-PQ(proposal), UPSTREAM(lrz): the move (COR-3362). Once available, replace with the backend call that
-     * proposes the migration. Core needs (1) a PQ output in the builder for the account's own post-quantum address
-     * (librustzcash pays a post-quantum receiver in a V7 transaction after NU8 at e7a3eb01, but the wallet has no such
-     * address of its own yet, COR-3357), (2) PQ transparent funds visible to the wallet for the source side.
+     * RUST-PQ(proposal), UPSTREAM(lrz): post-quantum wallet coins (zcash/librustzcash#3614) and the move (COR-3362).
+     * librustzcash can pay the account's own post-quantum address in a V7 transaction after NU8, and the address
+     * exists ([getPqTransparentAddress]), but the wallet records that output only as a payment to an outside address:
+     * the moved value would leave [cash.z.ecc.android.sdk.model.AccountBalance] and could not be spent until
+     * librustzcash tracks post-quantum coins.
+     * The contract below also needs per-pool amounts and the fee taken from what arrives (fee-included transfer,
+     * zcash/librustzcash#3185), which the input selector cannot express yet.
      * Expected: one-step proposal whose inputs are the chosen pools (so [Proposal.amountDrawnFrom] works), one payment
      * to [getPqTransparentAddress], fee in [Proposal.totalFeeRequired] (ZIP 317, about 2_000 to 15_000 zatoshi), change
      * back to Ironwood for a partial shielded move. Run [validatePqSources] before the call, it needs no core support.
