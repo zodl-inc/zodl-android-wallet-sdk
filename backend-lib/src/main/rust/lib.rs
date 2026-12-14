@@ -362,6 +362,16 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_initOnLoa
     let registry = registry.with(android_layer);
     registry.with(trace_event_layer).init();
 
+    // Before any TLS in the process (Tor, voting, lightwalletd, the sync engine): the rustls
+    // process-wide default provider. The sync engine compiles aws-lc-rs in beside the ring that
+    // Tor support keeps, so rustls no longer picks a default by itself and a TLS client built on
+    // the default would panic. The engine's provider is installed unless one is installed
+    // already (offering X25519MLKEM768 first, also on Arti's TLS to Tor relays); installing it
+    // again, or another library trying to install ring later, changes nothing and never panics.
+    // The engine logs which provider is the default, once.
+    #[cfg(feature = "slipstream")]
+    slipstream_core::tls::install_default_crypto_provider();
+
     // Log panics instead of writing them to stderr.
     log_panics::init();
 

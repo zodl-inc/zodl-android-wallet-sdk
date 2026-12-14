@@ -1852,6 +1852,48 @@ fn string_array(
     Ok(Some(values))
 }
 
+/// Applies the networks' post-quantum settings for the process. The sync engine reads the version 2
+/// envelope through the same verifiers (`slipstream/envelope.rs`): settings that would turn it off
+/// under the engine are refused, and new ones reach the engine once the base configuration is
+/// installed.
+#[cfg(feature = "slipstream")]
+fn apply_envelope_v2(
+    state_dir: Option<&std::path::Path>,
+    mainnet: Option<&ohttp_pq::EnvelopeV2Values>,
+    testnet: Option<&ohttp_pq::EnvelopeV2Values>,
+) -> Result<(), Error> {
+    crate::slipstream::envelope::HANDED.configure(
+        &crate::slipstream::envelope::Slipstream,
+        crate::ohttp_config::is_installed,
+        state_dir,
+        mainnet,
+        testnet,
+        || {
+            ohttp_pq::configure_envelope_v2(
+                &crate::ohttp_state_files::SystemStateFiles,
+                state_dir,
+                mainnet,
+                testnet,
+            )
+        },
+    )
+}
+
+/// Applies the networks' post-quantum settings for the process (no sync engine in this build).
+#[cfg(not(feature = "slipstream"))]
+fn apply_envelope_v2(
+    state_dir: Option<&std::path::Path>,
+    mainnet: Option<&ohttp_pq::EnvelopeV2Values>,
+    testnet: Option<&ohttp_pq::EnvelopeV2Values>,
+) -> Result<(), Error> {
+    ohttp_pq::configure_envelope_v2(
+        &crate::ohttp_state_files::SystemStateFiles,
+        state_dir,
+        mainnet,
+        testnet,
+    )
+}
+
 /// Installs the networks' post-quantum settings: for each network null (the defaults: version 1,
 /// no floor) or its six values `[signingPublicKeyV2Ed25519, signingPublicKeyPq,
 /// signingPublicKeyV2Ed25519Next, signingPublicKeyPqNext, pqFloor, relayWeightsPublicKeyPq]`
@@ -1898,8 +1940,7 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustOhttpTool_nativeC
         let testnet = string_array(env, &testnet)?;
         let configured = values(mainnet, mainnet_min_signing_generation).and_then(|mainnet| {
             let testnet = values(testnet, testnet_min_signing_generation)?;
-            ohttp_pq::configure_envelope_v2(
-                &crate::ohttp_state_files::SystemStateFiles,
+            apply_envelope_v2(
                 state_dir.as_deref().map(std::path::Path::new),
                 mainnet.as_ref(),
                 testnet.as_ref(),
@@ -1959,7 +2000,7 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustOhttpTool_nativeP
 }
 
 /// Drops every prepared sender context (the keys stay) and stops refilling until the next warm:
-/// when the app goes to the background.
+/// when the app goes to the background. The sync engine's pool too.
 #[unsafe(no_mangle)]
 pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustOhttpTool_nativePoolClear<'local>(
     mut env: JNIEnv<'local>,
@@ -1967,9 +2008,93 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustOhttpTool_nativeP
 ) {
     let res = catch_unwind(&mut env, |_| {
         ohttp_pq::POOL.clear();
+        // The sync engine's own pool of the same kind (its OHTTP clients, OHTTP over Tor and
+        // voting): emptied with its fill threads stopped; it fills again at its next key load or
+        // request, never on a timer.
+        #[cfg(feature = "slipstream")]
+        slipstream_core::ohttp::sender_pool::clear();
         Ok(())
     });
     unwrap_exc_or(&mut env, res, ())
+}
+
+fn network_of_flag(is_testnet: jboolean) -> Network {
+    if is_testnet == JNI_FALSE {
+        Network::Mainnet
+    } else {
+        Network::Testnet
+    }
+}
+
+/// The condition of testnet's (`isTestnet`) or mainnet's version 2 anti-rollback state
+/// (`ohttp_pq::EnvelopeV2State::code`): 0 off, 1 ready, 2 unreadable, 3 of the other network,
+/// 4 storage failure. The SDK's transport and the sync engine read the same state, so this is
+/// the answer for both: an `OhttpEnvelopeStateException` from the transport, or a sync error of
+/// the engine, with 2, 3 or 4 here is that state's failure.
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustOhttpTool_nativeEnvelopeV2State<
+    'local,
+>(
+    mut env: JNIEnv<'local>,
+    _: JClass<'local>,
+    is_testnet: jboolean,
+) -> jint {
+    let res = catch_unwind(&mut env, |_| {
+        Ok(ohttp_pq::envelope_v2_state(network_of_flag(is_testnet)).code())
+    });
+    unwrap_exc_or(&mut env, res, ohttp_pq::EnvelopeV2State::Off.code())
+}
+
+/// Removes testnet's (`isTestnet`) or mainnet's anti-rollback state file only when the state is
+/// unreadable (`ohttp_pq::reset_unreadable_envelope_v2_state`); returns whether it did. Its next
+/// request fetches the envelope afresh, in the SDK's transport and in the sync engine. Throws
+/// `IllegalStateException` when the file cannot be removed.
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustOhttpTool_nativeResetUnreadableEnvelopeV2State<
+    'local,
+>(
+    mut env: JNIEnv<'local>,
+    _: JClass<'local>,
+    is_testnet: jboolean,
+) -> jboolean {
+    let res = catch_unwind(&mut env, |env| {
+        match ohttp_pq::reset_unreadable_envelope_v2_state(
+            &crate::ohttp_state_files::SystemStateFiles,
+            network_of_flag(is_testnet),
+        ) {
+            Ok(removed) => Ok(if removed { JNI_TRUE } else { JNI_FALSE }),
+            Err(e) => {
+                // A pending exception wins over the generic one `unwrap_exc_or` would throw.
+                let _ = env.throw_new("java/lang/IllegalStateException", e.to_string());
+                Err(e.into())
+            }
+        }
+    });
+    unwrap_exc_or(&mut env, res, JNI_FALSE)
+}
+
+/// The sync engine's sealing statistics as one JSON object
+/// (`slipstream_core::ohttp::sender_pool::seal_stats_json`: counts and durations only, no request,
+/// host, key or transaction data), and with `reset` the statistics started afresh after they are
+/// read. Only in libraries built with the `ohttp-trace` feature (QA and E2E builds; Gradle refuses
+/// it for release builds): a release library has no such entry point.
+#[cfg(all(feature = "slipstream", feature = "ohttp-trace"))]
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustOhttpTool_nativeEngineSealStats<
+    'local,
+>(
+    mut env: JNIEnv<'local>,
+    _: JClass<'local>,
+    reset: jboolean,
+) -> jstring {
+    let res = catch_unwind(&mut env, |env| {
+        let json = slipstream_core::ohttp::sender_pool::seal_stats_json();
+        if reset != JNI_FALSE {
+            slipstream_core::ohttp::sender_pool::reset_seal_stats();
+        }
+        Ok(env.new_string(json)?.into_raw())
+    });
+    unwrap_exc_or(&mut env, res, ptr::null_mut())
 }
 
 /// The sealing benchmark (`ohttp_pq::seal_benchmark`), in nanoseconds: `[classic inline p50,

@@ -8,6 +8,7 @@ import co.electriccoin.lightwallet.client.InternalOhttpApi
 import co.electriccoin.lightwallet.client.OhttpSenderPoolStats
 import co.electriccoin.lightwallet.client.internal.OhttpEndpoints
 import co.electriccoin.lightwallet.client.model.OhttpConfiguration
+import co.electriccoin.lightwallet.client.model.OhttpEnvelopeV2State
 import co.electriccoin.lightwallet.client.model.OhttpNetworkConfiguration
 
 /**
@@ -20,6 +21,7 @@ import co.electriccoin.lightwallet.client.model.OhttpNetworkConfiguration
  * on its gateway host is a plain server, and the OHTTP HTTP client
  * (`co.electriccoin.lightwallet.client.OhttpHttpClient`) refuses every call for that network.
  */
+@Suppress("TooManyFunctions")
 object Ohttp {
     private val lock = Any()
 
@@ -48,11 +50,13 @@ object Ohttp {
      * off for the wallet's network, a voting session reaches the predefined vote and PIR servers like
      * custom ones (directly with Tor off); with it on they ride the gateway and fail closed.
      *
-     * The post-quantum values of a network (its version 2 envelope keys and its `pqFloor`) are read by the
-     * SDK's own OHTTP transport only: the light client calls through the gateway and the OHTTP HTTP client.
-     * The routes the released sync engine makes on its own (the Slipstream sync, OHTTP over Tor, voting, the
-     * third-party host list refresh) still read the version 1 envelope and may seal classic whatever the floor
-     * says, until the engine release that carries the post-quantum client.
+     * The post-quantum values of a network (its version 2 envelope keys, its `pqFloor` and its post-quantum
+     * relay weights key) hold for every OHTTP route of the process: the SDK's own transport (the light client
+     * calls through the gateway and the OHTTP HTTP client) and the routes the sync engine makes on its own (the
+     * Slipstream sync, OHTTP over Tor, voting, the third-party host list refresh). The engine reads the version 2
+     * envelope through the SDK's own verifier of the network (one verification budget, one anti-rollback state),
+     * handed to it once the configuration is installed. Once a network reads the version 2 envelope it keeps
+     * reading it for the rest of the process.
      *
      * Values are normalized by [co.electriccoin.lightwallet.client.model.OhttpNetworkConfiguration]
      * (trimmed, host names lower-cased) and checked by the native library, the only implementation of
@@ -118,6 +122,20 @@ object Ohttp {
         } catch (
             @Suppress("TooGenericExceptionCaught") e: RuntimeException
         ) {
+            resetEnvelopeV2Native()
+            throw e
+        }
+    }
+
+    /**
+     * Resets the post-quantum settings to the defaults after the base configuration was refused. The native
+     * library refuses it only once the sync engine reads the version 2 envelope (an earlier configuration was
+     * installed); its settings then stay, and the refusal of the base configuration is what the caller gets.
+     */
+    @OptIn(ExperimentalPostQuantumOhttp::class)
+    @Suppress("SwallowedException")
+    private fun resetEnvelopeV2Native() {
+        try {
             RustOhttpTool.configureEnvelopeV2Native(
                 stateDirectory = null,
                 mainnet = null,
@@ -125,7 +143,8 @@ object Ohttp {
                 testnet = null,
                 testnetMinSigningGeneration = 0,
             )
-            throw e
+        } catch (_: IllegalArgumentException) {
+            Twig.warn { "OHTTP post-quantum settings kept: the sync engine reads the version 2 envelope" }
         }
     }
 
@@ -170,13 +189,63 @@ object Ohttp {
 
     /**
      * Drops every prepared sender context and stops refilling until the next [warmSenderPool]: call it when the
-     * app goes to the background.
+     * app goes to the background, and before the process memory can be copied (a snapshot or restored state of the
+     * process). It empties the sync engine's pool too, which fills again at its next key load or request.
      */
     @JvmStatic
     @ExperimentalPostQuantumOhttp
     fun clearSenderPool() {
         if (RustBackend.isLoaded) RustOhttpTool.poolClearNative()
     }
+
+    /**
+     * The condition of the version 2 anti-rollback state of testnet ([isTestnet] true) or mainnet, read from its
+     * storage now. The SDK's transport and the sync engine read the same state, so after an
+     * [co.electriccoin.lightwallet.client.OhttpEnvelopeStateException] or a sync error this tells whether the state
+     * is the cause ([OhttpEnvelopeV2State.UNREADABLE], [OhttpEnvelopeV2State.OTHER_NETWORK] or
+     * [OhttpEnvelopeV2State.STORAGE_FAILED]: no envelope of the network is used until it is repaired).
+     * [OhttpEnvelopeV2State.OFF] while the native library is not loaded.
+     */
+    @JvmStatic
+    @ExperimentalPostQuantumOhttp
+    fun envelopeV2State(isTestnet: Boolean): OhttpEnvelopeV2State =
+        if (RustBackend.isLoaded) RustOhttpTool.envelopeV2StateNative(isTestnet) else OhttpEnvelopeV2State.OFF
+
+    /**
+     * Repairs an unreadable version 2 anti-rollback state of testnet ([isTestnet] true) or mainnet by removing it,
+     * and returns whether it did. Nothing is removed unless [envelopeV2State] is
+     * [OhttpEnvelopeV2State.UNREADABLE]: a readable state never (that would let an older key configuration back
+     * in), nor one of the other network, nor a storage that fails. After the removal the release's compiled floors
+     * apply alone until the next envelope is accepted, and the network's next request, in the SDK's transport and
+     * in the sync engine, fetches the envelope afresh (an engine session retries a failed pass by itself). False while
+     * the native library is not loaded.
+     *
+     * @throws IllegalStateException when the state file cannot be removed
+     */
+    @JvmStatic
+    @ExperimentalPostQuantumOhttp
+    fun resetUnreadableEnvelopeV2State(isTestnet: Boolean): Boolean =
+        RustBackend.isLoaded && RustOhttpTool.resetUnreadableEnvelopeV2StateNative(isTestnet)
+
+    /**
+     * For an on-device measurement of a sync burst: the sync engine's sealing statistics as one JSON object (seals
+     * per suite, pool hits and misses, a sealing latency histogram, burst sizes; counts and durations only), started
+     * afresh after the read with [reset]. Null in libraries built without the OHTTP trace feature (release builds)
+     * or while the native library is not loaded.
+     */
+    @JvmStatic
+    @ExperimentalPostQuantumOhttp
+    @Suppress("SwallowedException")
+    fun engineSealStatsJson(reset: Boolean = false): String? =
+        if (RustBackend.isLoaded) {
+            try {
+                RustOhttpTool.engineSealStatsNative(reset)
+            } catch (_: UnsatisfiedLinkError) {
+                null
+            }
+        } else {
+            null
+        }
 
     /**
      * The native part of a configuration installed before the library loaded. Installing an equal

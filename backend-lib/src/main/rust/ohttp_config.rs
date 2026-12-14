@@ -98,6 +98,16 @@ pub(crate) fn installed_third_party_hosts() -> Arc<HostLists> {
     read_installed().hosts
 }
 
+/// Whether the app's configuration is installed (by [`install`]; OHTTP may still be off for both
+/// networks).
+#[cfg(feature = "slipstream")]
+pub(crate) fn is_installed() -> bool {
+    INSTALLED
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .is_some()
+}
+
 fn read_installed() -> Installed {
     INSTALLED
         .read()
@@ -486,7 +496,12 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustOhttpTool_nativeC
             // A pending exception wins over the generic one `unwrap_exc_or` would throw.
             let _ = env.throw_new(class, &message);
             anyhow!(message)
-        })
+        })?;
+        // The configuration is complete now (the post-quantum settings come first): the sync
+        // engine gets the version 2 verifiers before anything can start it.
+        #[cfg(feature = "slipstream")]
+        crate::slipstream::envelope::hand_off();
+        Ok(())
     });
     unwrap_exc_or(&mut env, res, ())
 }

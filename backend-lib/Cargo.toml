@@ -251,9 +251,14 @@ halo2_poseidon = "0.2"
 # from under it (the dual-instance SIGBUS/disk-I/O hazard; see
 # docs/slipstream/android/worklog/ARCHIVE-phases-0-9.md for the full writeup). The engine is
 # the `zodl-slipstream` crate, built against the same librustzcash generation as the rest of this graph (verify
-# with `cargo tree -d` after any bump). 0.7.0 carries the gateway's third-party host lists and the
-# zodl-ohttp-client 2.x its configuration types come from.
-slipstream-core = { package = "zodl-slipstream", version = "=0.7.0", optional = true }
+# with `cargo tree -d` after any bump). 0.8.0 and later take a network's relay list in the sync
+# engine as the SDK's own transport does (a relay drawn per post, the key configuration through
+# every relay in turn). The engine is taken at a revision of its post-quantum work (the
+# `[patch.crates-io]` entry below, until it is released): the hybrid suite and its sender-context
+# pool, the version 2 envelope through the SDK's own verifier (`slipstream/envelope.rs`), version 2
+# relay weights, and TLS on the aws-lc-rs provider of rustls with X25519MLKEM768 offered first
+# (`tls::install_default_crypto_provider`, installed at library load).
+slipstream-core = { package = "zodl-slipstream", version = "=0.8.0", optional = true }
 # The module's owned engine runtime (HOSTING.md §3.1) and the logcat logging layer it wires up.
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"], optional = true }
 
@@ -373,6 +378,11 @@ crate-type = ["staticlib", "cdylib"]
 #zcash_protocol = { git = "https://github.com/zcash/librustzcash", rev = "REPLACE_ME" }
 #zcash_transparent = { git = "https://github.com/zcash/librustzcash", rev = "REPLACE_ME" }
 #zip321 = { git = "https://github.com/zcash/librustzcash", rev = "REPLACE_ME" }
+
+# The sync engine at the head of its post-quantum branch (zodl-inc/slipstream-internal#111), which
+# keeps the version 0.8.0 until it is released: remove this entry with the release that carries it.
+# The repository is private; CI fetches it with the App token of the setup action.
+zodl-slipstream = { git = "https://github.com/zodl-inc/slipstream-internal.git", rev = "78d60740bf25f756ca6ba1101482c6bed3b14604" }
 
 # Tor hotfix: librustzcash 0.25.0 (branch michal/zcb-0.25.0-arti-0.44) moved to Arti 0.44 (zodl-slipstream
 # comes from crates.io). Arti 0.43's guard sampler
