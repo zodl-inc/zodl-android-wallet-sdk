@@ -379,13 +379,13 @@ crate-type = ["staticlib", "cdylib"]
 #zcash_transparent = { git = "https://github.com/zcash/librustzcash", rev = "REPLACE_ME" }
 #zip321 = { git = "https://github.com/zcash/librustzcash", rev = "REPLACE_ME" }
 
-# The sync engine at the head of its post-quantum branch (zodl-inc/slipstream-internal#111), which
-# keeps the version 0.8.0 until it is released: remove this entry with the release that carries it.
-# The repository is private; CI fetches it with the App token of the setup action.
+# The sync engine at a revision of its post-quantum branch, which keeps the version 0.8.0 until it is
+# released. A private repository: this entry is removed with the release that carries the work, before
+# any release of this SDK.
 zodl-slipstream = { git = "https://github.com/zodl-inc/slipstream-internal.git", rev = "78d60740bf25f756ca6ba1101482c6bed3b14604" }
 
 # Tor hotfix: librustzcash 0.25.0 (branch michal/zcb-0.25.0-arti-0.44) moved to Arti 0.44 (zodl-slipstream
-# comes from crates.io). Arti 0.43's guard sampler
+# is built against the same revision). Arti 0.43's guard sampler
 # returns no guards while the Tor consensus omits its bandwidth-weights line, so Tor never builds a
 # circuit. Every librustzcash crate in the graph is pinned to the same revision, because they
 # depend on each other by path. Remove these pins once a librustzcash release ships Arti 0.44 or later.

@@ -48,10 +48,11 @@ import java.util.Locale
  *
  * **What the version 2 envelope and the floor cover.** Every OHTTP route of the process: the SDK's own
  * transport (the light client calls it makes through the gateway, `LightWalletClient`, unary and streaming,
- * and its key fetches) and the routes the sync engine makes on its own (the Slipstream sync, OHTTP over Tor,
- * voting and the third-party host list refresh). The engine reads the version 2 envelope through the SDK's own
- * verifier of the network, so both share one anti-rollback state; [OhttpPqFloor.PQ1] means "never classic" on
- * all of them. Once a network reads the version 2 envelope it keeps reading it for the rest of the process.
+ * and its key fetches) and, in libraries built with the sync engine, the routes the engine makes on its own (the
+ * Slipstream sync, OHTTP over Tor, voting and the third-party host list refresh). The engine reads the version 2
+ * envelope through the SDK's own verifier of the network, so both share one anti-rollback state;
+ * [OhttpPqFloor.PQ1] means "never classic" on all of them. Once the engine has them, the post-quantum settings
+ * are set for the rest of the process.
  *
  * @param signingPublicKeyV2Ed25519 the Ed25519 half of the key pair the gateway's version 2 envelope is
  *   signed with, or null (the default): no version 2 envelope.

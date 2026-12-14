@@ -1335,46 +1335,88 @@ pub(crate) fn envelope_v2_state(network: Network) -> EnvelopeV2State {
     }
 }
 
+/// Serializes the repairs of the anti-rollback state ([`reset_unreadable_envelope_v2_state`]).
+static STATE_REPAIR: Mutex<()> = Mutex::new(());
+
 /// Removes `network`'s anti-rollback state file when, and only when, the state stored there is
 /// unreadable ([`EnvelopeV2State::Unreadable`]); returns whether it did. A readable state is never
 /// removed (that would let an older envelope back in), nor one of the other network, nor a storage
-/// that fails. After the removal the release's compiled floors apply alone until the next envelope
-/// is accepted, the network's key is forgotten, so that its next request fetches the envelope
-/// afresh, and the record of the state's failure is cleared. The sync engine reads the same file
-/// through the same verifier, so it recovers with its next key fetch. The file is removed through
-/// `files`.
+/// that fails. Removing it also drops what the state recorded (the accepted position, the signed
+/// floor, the revocation floor, the time floor): the release's compiled floors apply alone until
+/// the next envelope is accepted. The network's key is forgotten and the record of the state's
+/// failure cleared, so that its next request fetches the envelope afresh. The verifications the
+/// failures used up are not given back: within the verifier's budget window
+/// (`ENVELOPE_V2_VERIFICATION_WINDOW`) a fetch may still be refused for the budget. The file (and
+/// a temporary file of an interrupted write) is removed through `files`.
+///
+/// Repairs are serialized, and no writer replaces an unreadable state (only this removal does), so
+/// the state cannot become readable between the check and the removal.
 pub(crate) fn reset_unreadable_envelope_v2_state(
     files: &dyn crate::ohttp_state_files::StateFiles,
     network: Network,
 ) -> Result<bool, Error> {
-    // Held for the whole check and removal, so that new settings cannot land in between.
-    let current = ENVELOPE_V2.read().unwrap_or_else(PoisonError::into_inner);
-    // `slot` is 0 or 1 (one per network), the length of the array.
-    let Some(slot_of) = current[slot(network)].as_ref() else {
+    let _repair = STATE_REPAIR.lock().unwrap_or_else(PoisonError::into_inner);
+    let Some((dir, verifier, state_failure)) =
+        ENVELOPE_V2.read().unwrap_or_else(PoisonError::into_inner)[slot(network)]
+            .as_ref()
+            .map(|s| {
+                (
+                    s.dir.clone(),
+                    Arc::clone(&s.verifier),
+                    Arc::clone(&s.state_failure),
+                )
+            })
+    else {
         return Ok(false);
     };
-    // No writer replaces an unreadable state, so it stays unreadable until it is removed.
-    if EnvelopeV2State::of(slot_of.verifier.rollback().state()) != EnvelopeV2State::Unreadable {
+    if EnvelopeV2State::of(verifier.rollback().state()) != EnvelopeV2State::Unreadable {
         return Ok(false);
     }
-    files
-        .remove_file(&rollback_state_path(&slot_of.dir, network))
-        .map_err(|_| Error::Setup {
+    let path = rollback_state_path(&dir, network);
+    let mut tmp = path.clone().into_os_string();
+    tmp.push(".tmp");
+    for file in [path, PathBuf::from(tmp)] {
+        files.remove_file(&file).map_err(|_| Error::Setup {
             what: "anti-rollback state",
             rule: "must be a file the app can remove",
         })?;
-    *slot_of
-        .state_failure
+    }
+    *state_failure
         .0
         .lock()
         .unwrap_or_else(PoisonError::into_inner) = None;
-    drop(current);
-    forget_key(network);
+    // The key only while the settings are still the ones the check was made under.
+    let current = envelope_v2(network).is_some_and(|v| Arc::ptr_eq(&v, &verifier));
+    if current {
+        forget_key(network);
+    }
     tracing::warn!(
         network = network.as_str(),
         "OHTTP version 2 anti-rollback state was unreadable and is removed; the compiled floors apply until the next envelope"
     );
     Ok(true)
+}
+
+/// Whether the post-quantum settings in force are exactly `state_dir`, `mainnet` and `testnet`
+/// (the networks with version 2 keys, in that state directory, with the same values).
+#[cfg(feature = "slipstream")]
+pub(crate) fn envelope_v2_settings_are(
+    state_dir: Option<&Path>,
+    mainnet: Option<&EnvelopeV2Values>,
+    testnet: Option<&EnvelopeV2Values>,
+) -> bool {
+    let current = ENVELOPE_V2.read().unwrap_or_else(PoisonError::into_inner);
+    let floors = FLOORS.read().unwrap_or_else(PoisonError::into_inner);
+    [(Network::Mainnet, mainnet), (Network::Testnet, testnet)]
+        .into_iter()
+        .all(|(network, values)| {
+            let wanted = state_dir.zip(values.filter(|v| v.keys.is_configured()));
+            let held = current[slot(network)]
+                .as_ref()
+                .map(|s| (s.dir.as_path(), &s.values));
+            let floor = values.map_or(PqFloor::None, |v| v.pq_floor);
+            wanted == held && floors[slot(network)] == floor
+        })
 }
 
 fn envelope_v2_any() -> bool {

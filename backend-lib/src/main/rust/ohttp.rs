@@ -2042,7 +2042,12 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustOhttpTool_nativeE
     let res = catch_unwind(&mut env, |_| {
         Ok(ohttp_pq::envelope_v2_state(network_of_flag(is_testnet)).code())
     });
-    unwrap_exc_or(&mut env, res, ohttp_pq::EnvelopeV2State::Off.code())
+    // A failure here reports a failing storage (fail closed), as an unknown code does in Kotlin.
+    unwrap_exc_or(
+        &mut env,
+        res,
+        ohttp_pq::EnvelopeV2State::StorageFailed.code(),
+    )
 }
 
 /// Removes testnet's (`isTestnet`) or mainnet's anti-rollback state file only when the state is
@@ -2062,7 +2067,15 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustOhttpTool_nativeR
             &crate::ohttp_state_files::SystemStateFiles,
             network_of_flag(is_testnet),
         ) {
-            Ok(removed) => Ok(if removed { JNI_TRUE } else { JNI_FALSE }),
+            Ok(removed) => {
+                // The engine reads the same state through the same verifier: a fresh
+                // installation of it there clears the engine's record of the failure.
+                #[cfg(feature = "slipstream")]
+                if removed {
+                    crate::slipstream::envelope::after_state_reset(network_of_flag(is_testnet));
+                }
+                Ok(if removed { JNI_TRUE } else { JNI_FALSE })
+            }
             Err(e) => {
                 // A pending exception wins over the generic one `unwrap_exc_or` would throw.
                 let _ = env.throw_new("java/lang/IllegalStateException", e.to_string());

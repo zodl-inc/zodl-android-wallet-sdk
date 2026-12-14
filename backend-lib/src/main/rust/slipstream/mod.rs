@@ -528,8 +528,8 @@ fn start_session(
     // relay weights key, whose state the SDK loaded when it installed the configuration. The
     // engine reads the version 2 envelope through the SDK's verifiers, handed over before the
     // session's first client is created (normally done already when the configuration was
-    // installed; this is the safety net).
-    envelope::hand_off();
+    // installed; this is the safety net). The session does not start without them.
+    envelope::hand_off().map_err(|reason| anyhow!(reason))?;
     let mut cfg = EngineConfig::new(
         h.network,
         h.wallet_db_path.clone(),

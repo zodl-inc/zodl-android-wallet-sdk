@@ -53,10 +53,10 @@ object Ohttp {
      * The post-quantum values of a network (its version 2 envelope keys, its `pqFloor` and its post-quantum
      * relay weights key) hold for every OHTTP route of the process: the SDK's own transport (the light client
      * calls through the gateway and the OHTTP HTTP client) and the routes the sync engine makes on its own (the
-     * Slipstream sync, OHTTP over Tor, voting, the third-party host list refresh). The engine reads the version 2
-     * envelope through the SDK's own verifier of the network (one verification budget, one anti-rollback state),
-     * handed to it once the configuration is installed. Once a network reads the version 2 envelope it keeps
-     * reading it for the rest of the process.
+     * Slipstream sync, OHTTP over Tor, voting, the third-party host list refresh), in libraries built with the sync
+     * engine. The engine reads the version 2 envelope through the SDK's own verifier of the network (one
+     * verification budget, one anti-rollback state), handed to it once the configuration is installed; an engine
+     * route that could not get it fails instead of reading the version 1 envelope.
      *
      * Values are normalized by [co.electriccoin.lightwallet.client.model.OhttpNetworkConfiguration]
      * (trimmed, host names lower-cased) and checked by the native library, the only implementation of
@@ -129,8 +129,9 @@ object Ohttp {
 
     /**
      * Resets the post-quantum settings to the defaults after the base configuration was refused. The native
-     * library refuses it only once the sync engine reads the version 2 envelope (an earlier configuration was
-     * installed); its settings then stay, and the refusal of the base configuration is what the caller gets.
+     * library refuses that only once the sync engine reads the version 2 envelope (an earlier configuration was
+     * installed, and its post-quantum settings were kept as they are, since different settings are refused then
+     * too); the refusal of the base configuration is what the caller gets. Any other refusal is thrown.
      */
     @OptIn(ExperimentalPostQuantumOhttp::class)
     @Suppress("SwallowedException")
@@ -143,7 +144,8 @@ object Ohttp {
                 testnet = null,
                 testnetMinSigningGeneration = 0,
             )
-        } catch (_: IllegalArgumentException) {
+        } catch (e: IllegalArgumentException) {
+            if (e.message?.contains(ENGINE_HOLDS_SETTINGS) != true) throw e
             Twig.warn { "OHTTP post-quantum settings kept: the sync engine reads the version 2 envelope" }
         }
     }
@@ -190,7 +192,8 @@ object Ohttp {
     /**
      * Drops every prepared sender context and stops refilling until the next [warmSenderPool]: call it when the
      * app goes to the background, and before the process memory can be copied (a snapshot or restored state of the
-     * process). It empties the sync engine's pool too, which fills again at its next key load or request.
+     * process). It empties the sync engine's pool too, which fills again at its next key load or request: stop the
+     * synchronizer first where the engine's pool must stay empty.
      */
     @JvmStatic
     @ExperimentalPostQuantumOhttp
@@ -200,11 +203,13 @@ object Ohttp {
 
     /**
      * The condition of the version 2 anti-rollback state of testnet ([isTestnet] true) or mainnet, read from its
-     * storage now. The SDK's transport and the sync engine read the same state, so after an
-     * [co.electriccoin.lightwallet.client.OhttpEnvelopeStateException] or a sync error this tells whether the state
-     * is the cause ([OhttpEnvelopeV2State.UNREADABLE], [OhttpEnvelopeV2State.OTHER_NETWORK] or
-     * [OhttpEnvelopeV2State.STORAGE_FAILED]: no envelope of the network is used until it is repaired).
-     * [OhttpEnvelopeV2State.OFF] while the native library is not loaded.
+     * storage now, for diagnostics. The SDK's transport and the sync engine read the same state, so after an
+     * [co.electriccoin.lightwallet.client.OhttpEnvelopeStateException] or a sync error
+     * [OhttpEnvelopeV2State.UNREADABLE], [OhttpEnvelopeV2State.OTHER_NETWORK] or
+     * [OhttpEnvelopeV2State.STORAGE_FAILED] names the state as the likely cause
+     * (no envelope of the network is used until it is repaired). It reads the state, it does not record the error:
+     * a storage that reads but cannot be written shows [OhttpEnvelopeV2State.READY]. [OhttpEnvelopeV2State.OFF] while
+     * the native library is not loaded, even when the version 2 envelope is configured.
      */
     @JvmStatic
     @ExperimentalPostQuantumOhttp
@@ -215,10 +220,12 @@ object Ohttp {
      * Repairs an unreadable version 2 anti-rollback state of testnet ([isTestnet] true) or mainnet by removing it,
      * and returns whether it did. Nothing is removed unless [envelopeV2State] is
      * [OhttpEnvelopeV2State.UNREADABLE]: a readable state never (that would let an older key configuration back
-     * in), nor one of the other network, nor a storage that fails. After the removal the release's compiled floors
-     * apply alone until the next envelope is accepted, and the network's next request, in the SDK's transport and
-     * in the sync engine, fetches the envelope afresh (an engine session retries a failed pass by itself). False while
-     * the native library is not loaded.
+     * in), nor one of the other network, nor a storage that fails. Removing it drops what it recorded (the accepted
+     * position, the signed floor and revocation floor): the release's compiled floors apply alone until the next
+     * envelope is accepted. The network's next request, in the SDK's transport and in the sync engine, fetches the
+     * envelope afresh (an engine session retries a failed pass by itself); the verifications the failures used up
+     * are not given back, so for up to 10 minutes a fetch may still be refused for the verification budget. False
+     * while the native library is not loaded.
      *
      * @throws IllegalStateException when the state file cannot be removed
      */
@@ -262,6 +269,10 @@ object Ohttp {
             failClosed(e)
         }
     }
+
+    /** The rule the native library names when it refuses changed post-quantum settings under the engine. */
+    private const val ENGINE_HOLDS_SETTINGS =
+        "are set once per process once the sync engine reads the version 2 envelope"
 
     @OptIn(InternalOhttpApi::class)
     private fun failClosed(e: RuntimeException) {

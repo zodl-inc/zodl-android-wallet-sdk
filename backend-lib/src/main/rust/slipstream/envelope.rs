@@ -13,11 +13,13 @@
 //!   configuration is installed nothing is handed over: the SDK resets its post-quantum settings
 //!   when the base configuration is refused, and the engine must never keep settings that the SDK
 //!   dropped.
-//! - **Once on, it stays on.** The engine cannot turn a network back to the version 1 envelope.
-//!   New settings that would turn it off for a network the engine reads it on are refused (nothing
-//!   changes); new keys or floors replace the verifier on both sides.
-//! - **Running sessions.** An engine session keeps the clients it created, so a session that runs
-//!   while the settings change keeps the earlier ones until it is restarted.
+//! - **Set once.** The engine cannot turn a network back to the version 1 envelope, and an engine
+//!   session keeps the clients it created. Once the engine reads a network's version 2 envelope,
+//!   post-quantum settings that differ from the ones in force are refused (nothing changes), as a
+//!   different base configuration is: no downgrade (version 1, a lower floor or minimum
+//!   generation, a fresh state directory) and no session left on older settings.
+//! - **Fail closed.** An engine entry point that cannot hand the verifiers over fails instead of
+//!   reading the version 1 envelope.
 
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -69,10 +71,11 @@ impl Handed {
     }
 
     /// Applies new post-quantum settings with `configure` (`ohttp_pq::configure_envelope_v2`),
-    /// unless they would turn the version 2 envelope off for a network the engine reads it on
-    /// (refused, nothing changes). With `base_installed`, the verifiers are then handed to
-    /// `engine`. Under the hand-over's lock, so that no hand-over runs between the check and the
-    /// settings it checked.
+    /// unless the engine reads the version 2 envelope of a network already and the settings differ
+    /// from the ones in force (refused, nothing changes: once handed over, the settings are set for
+    /// the rest of the process, as the base configuration is). With `base_installed`, the
+    /// verifiers are then handed to `engine`. Under the hand-over's lock, so that no hand-over runs
+    /// between the check and the settings it checked.
     pub(crate) fn configure(
         &self,
         engine: &dyn Engine,
@@ -83,31 +86,45 @@ impl Handed {
         configure: impl FnOnce() -> Result<(), Error>,
     ) -> Result<(), Error> {
         let mut handed = self.lock();
-        for (network, values) in [(Network::Mainnet, mainnet), (Network::Testnet, testnet)] {
-            let stays_on = state_dir.is_some() && values.is_some_and(|v| v.keys.is_configured());
-            if handed[slot(network)].is_some() && !stays_on {
-                return Err(Error::Setup {
-                    what: "signing_pubkey_v2_ed25519",
-                    rule: "may not be removed while the sync engine reads the version 2 envelope \
-                           (it stays on until the process ends)",
-                });
-            }
+        if handed.iter().any(Option::is_some)
+            && !crate::ohttp_pq::envelope_v2_settings_are(state_dir, mainnet, testnet)
+        {
+            return Err(Error::Setup {
+                what: "post-quantum settings",
+                rule: ENGINE_HOLDS_SETTINGS,
+            });
         }
         configure()?;
-        if base_installed() {
-            sync(&mut handed, engine, crate::ohttp_pq::envelope_v2);
+        // Every engine entry point hands over again first and fails closed meanwhile.
+        if base_installed()
+            && let Err(reason) = sync(&mut handed, engine, crate::ohttp_pq::envelope_v2)
+        {
+            tracing::error!(%reason, "OHTTP version 2 settings not taken by the sync engine");
         }
         Ok(())
     }
 
     /// Hands each network's verifier `current` gives to `engine`, unless it is the one handed
     /// already. Returns whether anything was handed.
+    #[cfg(test)]
     pub(crate) fn sync(
         &self,
         engine: &dyn Engine,
         current: impl Fn(Network) -> Option<Arc<EnvelopeV2Verifier>>,
-    ) -> bool {
+    ) -> Result<bool, String> {
         sync(&mut self.lock(), engine, current)
+    }
+
+    /// Installs `network`'s handed verifier in `engine` again, after its anti-rollback state was
+    /// repaired: the engine starts a fresh installation of it (its record of the state's failure
+    /// cleared, its clients created afterwards fetch the envelope afresh). Nothing for a network
+    /// the engine does not read the version 2 envelope of.
+    pub(crate) fn reinstall(&self, engine: &dyn Engine, network: Network) -> Result<(), String> {
+        let handed = self.lock();
+        match &handed[slot(network)] {
+            Some(verifier) => engine.install(network, Arc::clone(verifier)),
+            None => Ok(()),
+        }
     }
 
     /// Whether the engine reads `network`'s version 2 envelope.
@@ -117,15 +134,22 @@ impl Handed {
     }
 }
 
+/// The rule of the refusal of new settings once the engine has them. Kotlin's reset of the
+/// post-quantum settings after a refused base configuration recognises it by this text.
+pub(crate) const ENGINE_HOLDS_SETTINGS: &str =
+    "are set once per process once the sync engine reads the version 2 envelope";
+
+/// Hands every network's verifier over that is not the one handed already; an error when the
+/// engine refused one (the engine then keeps what it had, and the caller must not use it).
 fn sync(
     handed: &mut [Option<Arc<EnvelopeV2Verifier>>; 2],
     engine: &dyn Engine,
     current: impl Fn(Network) -> Option<Arc<EnvelopeV2Verifier>>,
-) -> bool {
+) -> Result<bool, String> {
     let mut changed = false;
     for network in [Network::Mainnet, Network::Testnet] {
-        // A network without a verifier keeps what the engine has: `configure` refuses turning
-        // the envelope off, and nothing was handed for a network that never had one.
+        // A network without a verifier keeps what the engine has: `configure` refuses changed
+        // settings once one is handed, and nothing was handed for a network that never had one.
         let Some(verifier) = current(network) else {
             continue;
         };
@@ -133,41 +157,39 @@ fn sync(
         if at.as_ref().is_some_and(|h| Arc::ptr_eq(h, &verifier)) {
             continue;
         }
-        let replaced = at.is_some();
-        match engine.install(network, Arc::clone(&verifier)) {
-            Ok(()) => {
-                *at = Some(verifier);
-                changed = true;
-                if replaced {
-                    tracing::info!(
-                        network = network.as_str(),
-                        "OHTTP version 2 settings of the sync engine replaced; a running session keeps the earlier ones until it restarts"
-                    );
-                } else {
-                    tracing::info!(
-                        network = network.as_str(),
-                        "OHTTP version 2 envelope on for the sync engine"
-                    );
-                }
-            }
-            // Not expected: the verifier is the network's and its floors are its own. The engine
-            // then keeps what it had (version 1, or the earlier verifier).
-            Err(reason) => tracing::error!(
-                network = network.as_str(),
-                %reason,
-                "OHTTP version 2 settings not taken by the sync engine"
-            ),
-        }
+        // Not expected to fail: the verifier is the network's and its floors are its own.
+        engine
+            .install(network, Arc::clone(&verifier))
+            .map_err(|reason| format!("{}: {reason}", network.as_str()))?;
+        *at = Some(verifier);
+        changed = true;
+        tracing::info!(
+            network = network.as_str(),
+            "OHTTP version 2 envelope on for the sync engine"
+        );
     }
-    changed
+    Ok(changed)
 }
 
 /// Hands the SDK's verifiers to the process-wide engine once the app's configuration is
-/// installed; nothing before that.
-pub(crate) fn hand_off() {
+/// installed (nothing before that). Every engine entry point calls it first (a session start, an
+/// OHTTP-over-Tor connection, a voting route) and fails closed on an error, so that no engine
+/// client reads the version 1 envelope of a network the SDK reads the version 2 one of.
+pub(crate) fn hand_off() -> Result<(), String> {
     let mut handed = HANDED.lock();
     if crate::ohttp_config::is_installed() {
-        sync(&mut handed, &Slipstream, crate::ohttp_pq::envelope_v2);
+        sync(&mut handed, &Slipstream, crate::ohttp_pq::envelope_v2).map_err(|reason| {
+            format!("OHTTP version 2 settings not taken by the sync engine: {reason}")
+        })?;
+    }
+    Ok(())
+}
+
+/// After `network`'s unreadable anti-rollback state was removed: the engine's fresh installation
+/// of the same verifier ([`Handed::reinstall`]).
+pub(crate) fn after_state_reset(network: Network) {
+    if let Err(reason) = HANDED.reinstall(&Slipstream, network) {
+        tracing::error!(%reason, "OHTTP version 2 settings not taken by the sync engine again");
     }
 }
 
@@ -238,57 +260,87 @@ mod tests {
         );
         // The same settings again, and the safety net: nothing is handed twice.
         apply(&handed, &engine, true, Some(&dir), Some(&values(1))).unwrap();
-        assert!(!handed.sync(&engine, envelope_v2));
+        assert!(!handed.sync(&engine, envelope_v2).unwrap());
         assert_eq!(engine.count(), 1);
         configure_envelope_v2(&SystemStateFiles, None, None, None).unwrap();
     }
 
     #[test]
-    fn new_keys_replace_the_engine_verifier() {
+    fn settings_are_set_once_the_engine_has_them() {
         let _installed = crate::ohttp_config::lock_installed();
         let (handed, engine) = (Handed::new(), Fake::default());
-        let dir = temp_dir("handoff-replace");
-        apply(&handed, &engine, true, Some(&dir), Some(&values(1))).unwrap();
-        let first = handed.holds(Network::Testnet).unwrap();
-        apply(&handed, &engine, true, Some(&dir), Some(&values(2))).unwrap();
-        let second = handed.holds(Network::Testnet).unwrap();
-        assert!(!Arc::ptr_eq(&first, &second));
-        assert!(Arc::ptr_eq(
-            &second,
-            &envelope_v2(Network::Testnet).unwrap()
-        ));
-        assert_eq!(engine.count(), 2);
-        configure_envelope_v2(&SystemStateFiles, None, None, None).unwrap();
-    }
-
-    #[test]
-    fn the_envelope_is_not_turned_off_under_the_engine() {
-        let _installed = crate::ohttp_config::lock_installed();
-        let (handed, engine) = (Handed::new(), Fake::default());
-        let dir = temp_dir("handoff-off");
+        let dir = temp_dir("handoff-once");
         apply(&handed, &engine, true, Some(&dir), Some(&values(1))).unwrap();
         let before = envelope_v2(Network::Testnet).unwrap();
-        // Neither without keys nor without the state directory; nothing changes.
-        for (dir, testnet) in [(Some(dir.as_path()), None), (None, Some(&values(1)))] {
-            let refused = apply(&handed, &engine, true, dir, testnet).unwrap_err();
-            assert!(refused.to_string().contains("signing_pubkey_v2_ed25519"));
+        let lower_floor = EnvelopeV2Values {
+            pq_floor: PqFloor::None,
+            ..values(1)
+        };
+        let other_dir = temp_dir("handoff-once-other");
+        // Version 1 (no keys, no state directory), other keys, a lower floor, a fresh state
+        // directory, the other network turned on: all refused, nothing changes.
+        let (one, two) = (values(1), values(2));
+        let refusals: [(
+            Option<&Path>,
+            Option<&EnvelopeV2Values>,
+            Option<&EnvelopeV2Values>,
+        ); 6] = [
+            (Some(&dir), None, None),
+            (None, None, Some(&one)),
+            (Some(&dir), None, Some(&two)),
+            (Some(&dir), None, Some(&lower_floor)),
+            (Some(&other_dir), None, Some(&one)),
+            (Some(&dir), Some(&one), Some(&one)),
+        ];
+        for (dir, mainnet, testnet) in refusals {
+            let refused = handed
+                .configure(
+                    &engine,
+                    || true,
+                    dir,
+                    mainnet,
+                    testnet,
+                    || configure_envelope_v2(&SystemStateFiles, dir, mainnet, testnet),
+                )
+                .unwrap_err();
+            assert!(refused.to_string().contains(ENGINE_HOLDS_SETTINGS));
             assert!(Arc::ptr_eq(
                 &before,
                 &envelope_v2(Network::Testnet).unwrap()
             ));
+            assert!(envelope_v2(Network::Mainnet).is_none());
         }
         assert_eq!(engine.count(), 1);
-        // Turning on the other network is no removal.
-        handed
-            .configure(
-                &engine,
-                || true,
-                Some(&dir),
-                Some(&values(1)),
-                Some(&values(1)),
-                || Ok(()),
-            )
-            .unwrap();
+        // The same settings are accepted and change nothing.
+        apply(&handed, &engine, true, Some(&dir), Some(&values(1))).unwrap();
+        assert!(Arc::ptr_eq(
+            &before,
+            &envelope_v2(Network::Testnet).unwrap()
+        ));
+        assert_eq!(engine.count(), 1);
+        configure_envelope_v2(&SystemStateFiles, None, None, None).unwrap();
+    }
+
+    #[test]
+    fn a_refusing_engine_fails_closed() {
+        struct Refusing;
+        impl Engine for Refusing {
+            fn install(&self, _: Network, _: Arc<EnvelopeV2Verifier>) -> Result<(), String> {
+                Err("refused".to_owned())
+            }
+        }
+        let _installed = crate::ohttp_config::lock_installed();
+        let handed = Handed::new();
+        let dir = temp_dir("handoff-refusing");
+        configure_envelope_v2(&SystemStateFiles, Some(&dir), None, Some(&values(1))).unwrap();
+        assert!(handed.sync(&Refusing, envelope_v2).is_err());
+        assert!(handed.holds(Network::Testnet).is_none());
+        // A repaired state reinstalls the verifier the engine holds.
+        let engine = Fake::default();
+        assert!(handed.sync(&engine, envelope_v2).unwrap());
+        handed.reinstall(&engine, Network::Testnet).unwrap();
+        handed.reinstall(&engine, Network::Mainnet).unwrap();
+        assert_eq!(engine.count(), 2);
         configure_envelope_v2(&SystemStateFiles, None, None, None).unwrap();
     }
 
@@ -305,7 +357,7 @@ mod tests {
         assert!(handed.holds(Network::Testnet).is_none());
         // Installed this time: the hand-over after the base configuration takes them.
         apply(&handed, &engine, false, Some(&dir), Some(&values(1))).unwrap();
-        assert!(handed.sync(&engine, envelope_v2));
+        assert!(handed.sync(&engine, envelope_v2).unwrap());
         assert_eq!(engine.count(), 1);
         configure_envelope_v2(&SystemStateFiles, None, None, None).unwrap();
     }

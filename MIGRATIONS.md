@@ -14,11 +14,10 @@ Nothing changes at a call site; three things change around it.
   provider is used.
 - **Relay lists in the engine.** With a relay URL that lists several relays, the engine's own routes (the
   Slipstream sync, OHTTP over Tor, voting, the third-party host list refresh) now spread their posts over every
-  relay of the list, as the SDK's own transport does. Relay allowlists, monitoring and rate limits on the relays
-  must expect engine traffic on each of them, not only the first.
+  relay of the list, as the SDK's own transport does, instead of only the first.
 - **Version 2 envelope.** A network configured with version 2 keys now reads the version 2 envelope on every OHTTP
-  route, the engine's included, and keeps reading it for the rest of the process; there is no way back to version 1
-  without a restart. When a sync keeps failing with OHTTP on, check `Ohttp.envelopeV2State(isTestnet)`: on
+  route, the engine's included, and the post-quantum settings are set for the rest of the process once the engine
+  has them (different ones are refused, as a different base configuration is). When a sync keeps failing with OHTTP on, check `Ohttp.envelopeV2State(isTestnet)`: on
   `UNREADABLE`, `Ohttp.resetUnreadableEnvelopeV2State(isTestnet)` repairs it; on `STORAGE_FAILED`, the storage of
   `envelopeV2StateDirectory` needs repair (space, permissions). Keep calling `Ohttp.clearSenderPool()` when the
   app goes to the background: it now also empties the engine's pool.

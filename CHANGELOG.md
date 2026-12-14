@@ -23,13 +23,13 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and a network's version 2 keys turn it on for that network, which then fetches and accepts only the version 2
   envelope (never the version 1 one, from the relay or DNS) and seals under the higher of its `pqFloor` and the
   floor the envelope signs (`pq1`: only the hybrid suite). This covers every OHTTP route of the process: the SDK's
-  own transport (the light client calls through the gateway and their key fetches) and the routes the sync engine
-  makes on its own (the Slipstream sync, OHTTP over Tor, voting, the third-party host list refresh), which read the
-  version 2 envelope through the SDK's own verifier of the network (one anti-rollback state, one verification
-  budget). Once a network reads the version 2 envelope it keeps reading it for the rest of the process: new
-  post-quantum settings that would turn it off are refused with `IllegalArgumentException` (naming
-  `signing_pubkey_v2_ed25519`); new keys or floors replace the verifier, and an engine session that is running
-  keeps the earlier settings until it is restarted. The keys and the floor are typed (`OhttpEnvelopeV2Ed25519Key`, `OhttpEnvelopeV2SlhDsaKey`,
+  own transport (the light client calls through the gateway and their key fetches) and, in libraries built with
+  the sync engine, the routes the engine makes on its own (the Slipstream sync, OHTTP over Tor, voting, the
+  third-party host list refresh), which read the version 2 envelope through the SDK's own verifier of the network
+  (one anti-rollback state, one verification budget); an engine route that cannot get the verifier fails instead
+  of reading the version 1 envelope. Once the engine has them, the post-quantum settings are set for the rest of
+  the process, as the base configuration is: different ones are refused with `IllegalArgumentException`. The keys
+  and the floor are typed (`OhttpEnvelopeV2Ed25519Key`, `OhttpEnvelopeV2SlhDsaKey`,
   `OhttpRelayWeightsMlDsaKey`, `OhttpPqFloor`; the form of a key is checked by the native library when the
   configuration is installed), and the suite of a key or a sealing is an `OhttpSuite`.
   A failure of the version 2 envelope's anti-rollback state (it cannot be read or written) ends a key fetch at
@@ -38,9 +38,11 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   pass by itself). `Ohttp.envelopeV2State(isTestnet)` tells the state's condition, the same for both
   (`OhttpEnvelopeV2State`: `OFF`, `READY`, `UNREADABLE`, `OTHER_NETWORK`, `STORAGE_FAILED`), and
   `Ohttp.resetUnreadableEnvelopeV2State(isTestnet)` repairs an `UNREADABLE` state by removing it (never a readable
-  state, one of the other network, or a storage that fails; returns whether it removed it): the release's compiled
-  floors then apply alone until the next envelope is accepted, and the network's next request fetches the envelope
-  afresh.
+  state, one of the other network, or a storage that fails; returns whether it removed it): what the state recorded
+  is dropped and the release's compiled floors apply alone until the next envelope is accepted, and the network's
+  next request fetches the envelope afresh (for up to 10 minutes a fetch may still be refused for the verification
+  budget the failures used). `envelopeV2State` reads the state; it does not record errors (a storage that reads but
+  cannot be written shows `READY`).
   Sender-context pool policy: up to 16 contexts per network, filled after Ohttp.warmSenderPool() (the app's
   foreground; a sync start calls it) and refilled only when a request asks it for one, at most 2 fill
   threads on devices of up to 4 cores (else 4), contexts older than 5 minutes (monotonic or wall clock) never
@@ -84,9 +86,9 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   TLS 1.3 handshakes offer the hybrid post-quantum key exchange X25519MLKEM768 first, with an X25519 share
   alongside (a server without it completes in one round trip as before). The library installs this provider as
   the process-wide rustls default when it loads, before any other TLS use, so the TLS clients built on that default
-  (Arti's TLS to Tor relays among them) offer X25519MLKEM768 too; the OHTTP (HPKE) encapsulation and
-  certificate signatures stay classical, and trust anchors and certificate checks are unchanged. Nothing to change
-  at a call site. Native code that shares the process and builds its own rustls 0.23 client on the process-wide
+  (Arti's TLS to Tor relays among them) offer X25519MLKEM768 too. This concerns TLS only: the OHTTP suite still
+  follows the key configuration and the floor (above), certificate signatures stay classical, and trust anchors and
+  certificate checks are unchanged. Nothing to change at a call site. Native code that shares the process and builds its own rustls 0.23 client on the process-wide
   default now gets this provider.
 - The native library is larger by the aws-lc-rs cryptography: see the per-ABI sizes below.
 

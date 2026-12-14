@@ -498,9 +498,12 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustOhttpTool_nativeC
             anyhow!(message)
         })?;
         // The configuration is complete now (the post-quantum settings come first): the sync
-        // engine gets the version 2 verifiers before anything can start it.
+        // engine gets the version 2 verifiers before anything can start it. Should it refuse
+        // them, every engine entry point tries again and fails closed (`slipstream/envelope.rs`).
         #[cfg(feature = "slipstream")]
-        crate::slipstream::envelope::hand_off();
+        if let Err(reason) = crate::slipstream::envelope::hand_off() {
+            tracing::error!(%reason, "OHTTP version 2 settings not taken by the sync engine");
+        }
         Ok(())
     });
     unwrap_exc_or(&mut env, res, ())
