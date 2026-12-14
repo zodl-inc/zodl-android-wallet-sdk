@@ -68,7 +68,8 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   price exactly what the app shows or proposes, and again when it changes. Unlike `proposePqMigration` it answers for
   amounts below the fee too, so the app can tell whether a source is worth moving. `sources` is checked like
   `proposePqMigration`'s (`PqMigrationNothingSelectedException`, `PqMigrationInvalidSourceException`,
-  `PqMigrationAmountExceedsSpendableException`). The default throws
+  `PqMigrationAmountExceedsSpendableException`); it also throws `PqMigrationMixedInputsUnsupportedException` if core
+  cannot build the selection as one transaction. The default throws
   `TransactionEncoderException.PqMigrationNotActiveException`, so other `Synchronizer` implementations keep compiling;
   `SdkSynchronizer` and `SlipstreamSynchronizer` throw it for every account until librustzcash can price the move.
   `PqMockSynchronizer` answers the fee its `proposePqMigration` charges for the same sources (its `moveFee` at the
