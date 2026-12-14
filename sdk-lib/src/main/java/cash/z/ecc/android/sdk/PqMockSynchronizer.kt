@@ -105,10 +105,14 @@ class PqMockSynchronizer(
         val transactions: List<MockTransaction> = emptyList()
     )
 
-    /** A proposal this mock minted, built into a transaction that waits to be submitted. */
+    /**
+     * A proposal this mock minted, built into a transaction that waits to be submitted. [hasFailed] marks one whose
+     * submit failed and that is kept only for a retry; a retry in flight is no longer failed.
+     */
     private data class Created(
         val proposal: Proposal,
-        val move: Minted
+        val move: Minted,
+        val hasFailed: Boolean = false
     )
 
     private val minted = ConcurrentHashMap<Proposal, Minted>()
@@ -181,6 +185,9 @@ class PqMockSynchronizer(
      * The proposal pays the address [getPqTransparentAddress] resolves. The balance is read fresh from [inner], not
      * from the cached [walletBalances] value, which can lag right after a start or sync. The fee is [moveFee] at
      * [nextBlockTargetHeight] of [inner]'s chain tip.
+     *
+     * A new proposal means the account gave up retrying its failed moves, so the transactions of those and their
+     * proposals are forgotten: they can no longer be submitted and turn a failed move into a moved one.
      */
     override suspend fun proposePqMigration(
         account: Account,
@@ -206,8 +213,19 @@ class PqMockSynchronizer(
                     fee = fee.value
                 )
             )
+        dropFailed(account.accountUuid)
         minted[proposal] = Minted(account.accountUuid, drawn, received, fee)
         return proposal
+    }
+
+    /** Forgets the failed transactions of [accountUuid] and the proposals no other transaction of the mock uses. */
+    private fun dropFailed(accountUuid: AccountUuid) {
+        val failed = created.filterValues { it.hasFailed && it.move.accountUuid == accountUuid }
+        failed.keys.forEach(created::remove)
+        failed.values
+            .map { it.proposal }
+            .filter { proposal -> created.values.none { it.proposal === proposal } }
+            .forEach(minted::remove)
     }
 
     override suspend fun createProposedTransactions(
@@ -233,12 +251,22 @@ class PqMockSynchronizer(
     /**
      * Submits a transaction from [createMock]. When [failNextSubmit] is armed it fails once and keeps the proposal and
      * the transaction, so a retry works like it does against a real server.
+     *
+     * A failed submit records the move as [TransactionState.Expired], the state a send the server refused ends in, so
+     * the Activity shows it as a failed move; no balance changes. A retry that resubmits the same transaction replaces
+     * that row, like a real resubmit of one transaction moves its one row from failed to pending. A retry that creates
+     * a new transaction from the proposal gets a new transaction id, and the failed row stays in the history next to
+     * it, like a real failed send stays next to the one that replaced it. A new proposal for the account drops what
+     * was kept (see [proposePqMigration]).
      */
     private suspend fun submitMock(transaction: CreatedTransaction): TransactionSubmitResult {
+        created.computeIfPresent(transaction.txId) { _, retried -> retried.copy(hasFailed = false) }
         delay(submitDelayMillis)
         val pending = requireNotNull(created[transaction.txId]) { "Not a transaction of the PQ mock" }
         if (failNextSubmit) {
             failNextSubmit = false
+            created[transaction.txId] = pending.copy(hasFailed = true)
+            fail(pending.move, transaction.txId)
             return TransactionSubmitResult.Failure(
                 txId = transaction.txId,
                 grpcError = false,
@@ -312,11 +340,25 @@ class PqMockSynchronizer(
                                 pending = Zatoshi(effect.pending.value + move.received.value)
                             )
                     ),
-            transactions =
-                listOf(MockTransaction(move.accountUuid, overview(move, txId, TransactionState.Pending))) +
-                    current.transactions
+            transactions = current.transactions.record(move, txId, TransactionState.Pending)
         )
     }
+
+    /** Records a submit of [move] the server refused, without touching any balance. */
+    private fun fail(
+        move: Minted,
+        txId: FirstClassByteArray
+    ) = state.update { current ->
+        current.copy(transactions = current.transactions.record(move, txId, TransactionState.Expired))
+    }
+
+    /** Puts the overview of [move] in [transactionState] on top, in place of an earlier row of the same [txId]. */
+    private fun List<MockTransaction>.record(
+        move: Minted,
+        txId: FirstClassByteArray,
+        transactionState: TransactionState
+    ) = listOf(MockTransaction(move.accountUuid, overview(move, txId, transactionState))) +
+        filterNot { it.overview.txId.value == txId }
 
     private fun confirm(
         move: Minted,
