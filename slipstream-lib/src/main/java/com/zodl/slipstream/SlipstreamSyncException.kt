@@ -28,7 +28,10 @@ open class SlipstreamSyncException internal constructor(
  * Repair: for [OhttpEnvelopeV2State.UNREADABLE] the app can offer
  * `Ohttp.resetUnreadableEnvelopeV2State(isTestnet)` and then start the sync again (the handler may do
  * both and return true); for the other two only the storage can be repaired (space, permissions, a
- * file of the other network in its place).
+ * file of the other network in its place). Failures are dispatched once per error episode: if the
+ * restarted pass fails again before the engine ever leaves its error state, nothing more is
+ * dispatched until a pass succeeds, so a repair that did not work shows as the episode not ending
+ * (`onProcessorErrorResolved` not called), not as a second exception.
  *
  * The attribution is by the state as it is read when the failure is dispatched, not by an error the
  * engine records (it reports none): a failure with another cause while the state fails is typed too,

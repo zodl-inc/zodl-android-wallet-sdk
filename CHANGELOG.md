@@ -89,6 +89,14 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   anywhere else they return null and false.
 
 ### Changed
+- `zcash-android-sdk-slipstream` now declares its `zcash-android-sdk` dependency as `api` instead of
+  `implementation`: it is on consumers' compile classpaths (Maven `compile` scope, the Gradle module metadata's API
+  variants), and with it that artifact's own API dependencies (`lightwallet-client`, `kotlinx-datetime`). The
+  Slipstream public API is written in their types (`SlipstreamSynchronizer` implements `Synchronizer`;
+  `BlockHeight`, `ZcashNetwork`; `lightwallet-client`'s `OhttpEnvelopeV2State` of
+  `SlipstreamOhttpEnvelopeStateException`), so an app that depends on the Slipstream artifact alone now compiles
+  against them without declaring the SDK artifact itself. No dependency is added or removed, and the native
+  backend stays a runtime dependency only.
 - The sync engine (`zodl-slipstream`) moves to the 0.8 line with its post-quantum client. With a network whose
   relay URL is a relay list, the engine's own OHTTP routes now use every relay of the list as the SDK's transport
   does (a relay drawn for each post, the key configuration fetched through each relay in turn, then DNS), where
