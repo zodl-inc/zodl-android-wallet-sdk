@@ -7,12 +7,15 @@
 //!   item. A UFVK of any other account carries no key on that path, so nothing here can bind it.
 //! - [`displayed_unified_address`] builds the address `GET_SHIELD_ADDR` shows on the device, for
 //!   the user to compare with the device's screen and for the wallet to compare with the reply.
+//! - [`displayed_transparent_address`] derives the transparent address the device shows next to
+//!   it for transparent address index 0, for the user to compare with the device's screen.
 
 use orchard::keys::Scope;
 use pczt_ledger::pairing::{DEVICE_UNIFIED_REVISION, DeviceIdentity};
-use transparent::keys::{NonHardenedChildIndex, TransparentKeyScope};
+use transparent::keys::{IncomingViewingKey as _, NonHardenedChildIndex, TransparentKeyScope};
 use zcash_address::unified::{self, Encoding};
 use zcash_client_backend::keys::UnifiedFullViewingKey;
+use zcash_keys::encoding::AddressCodec as _;
 use zcash_protocol::consensus::Parameters;
 
 use super::error::LedgerError;
@@ -94,4 +97,37 @@ pub(crate) fn displayed_unified_address<P: Parameters>(
     )
     .map_err(|_| LedgerError::internal("the device's address could not be built"))?;
     Ok(address.encode(&network.network_type()))
+}
+
+/// The transparent address the device shows next to [`displayed_unified_address`] when it is asked
+/// for transparent address index 0: the account's external P2PKH address at child index 0, the
+/// address at `m/44'/coin'/account'/0/0`.
+///
+/// The device's reply carries only the unified address, so nothing but the user comparing this
+/// address with the device's screen ties the UFVK's P2PKH item to the device. For account 0 the
+/// pairing's identity check binds it too; for any other account nothing else does.
+///
+/// Returns `None` when `ufvk` has no P2PKH item.
+///
+/// # Errors
+///
+/// `InvalidInput` when `ufvk` does not decode for `network`, or its P2PKH item does not derive the
+/// address.
+pub(crate) fn displayed_transparent_address<P: Parameters>(
+    network: &P,
+    ufvk: &str,
+) -> Result<Option<String>, LedgerError> {
+    let ufvk = UnifiedFullViewingKey::decode(network, ufvk).map_err(|_| {
+        LedgerError::invalid_input("the value is not a unified full viewing key for this network")
+    })?;
+    let Some(account_key) = ufvk.p2pkh() else {
+        return Ok(None);
+    };
+    let address = account_key
+        .derive_external_ivk()
+        .and_then(|ivk| ivk.derive_address(NonHardenedChildIndex::ZERO))
+        .map_err(|_| {
+            LedgerError::invalid_input("the viewing key does not derive a transparent address")
+        })?;
+    Ok(Some(address.encode(network)))
 }

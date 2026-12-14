@@ -287,7 +287,8 @@ Not every failure is a `LedgerException`:
 
 ```kotlin
 val expected = LedgerDevice.expectedUnifiedAddress(ufvk, synchronizer.network)
-showToUser(expected) // "Check that your Ledger shows this address"
+val transparent = LedgerDevice.expectedTransparentAddress(ufvk, synchronizer.network)
+showToUser(expected, transparent) // "Check that your Ledger shows these addresses"
 device.displayUnifiedAddress(ufvk, zip32AccountIndex) // the user confirms on the device
 ```
 
@@ -295,6 +296,12 @@ device.displayUnifiedAddress(ufvk, zip32AccountIndex) // the user confirms on th
 shows for the account: its Orchard receiver at diversifier index 0, alone in a unified address,
 encoded as the Zcash app encodes it. It is not the account's full unified address, which carries a
 transparent receiver too.
+
+`LedgerDevice.expectedTransparentAddress(ufvk, network)` derives the transparent address the device
+shows next to it for `transparentAddressIndex = 0`: the account's external P2PKH address at child index
+0, or null for a key without a transparent component. The device's reply does not carry it, so the SDK
+cannot compare it; show it for the user to compare. For an account other than account 0, that comparison
+is the only thing that ties the key's transparent component to the device.
 
 `LedgerDevice.displayUnifiedAddress(ufvk, zip32AccountIndex, transparentAddressIndex)` shows the
 address on the device, and returns it once the user confirms. `transparentAddressIndex` selects only

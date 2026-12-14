@@ -48,6 +48,15 @@ interface LedgerBackend {
         ufvk: String
     ): String
 
+    /**
+     * The transparent address the device shows next to the unified address for transparent address
+     * index 0, or null when [ufvk] has no transparent component.
+     */
+    fun expectedTransparentAddress(
+        networkId: Int,
+        ufvk: String
+    ): String?
+
     fun unifiedAddressApdu(
         networkId: Int,
         zip32AccountIndex: Long,

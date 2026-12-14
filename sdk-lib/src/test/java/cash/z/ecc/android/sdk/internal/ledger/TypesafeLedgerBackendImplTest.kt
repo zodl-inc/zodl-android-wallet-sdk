@@ -10,6 +10,7 @@ import cash.z.ecc.android.sdk.internal.model.ledger.JniLedgerUfvkStep
 import cash.z.ecc.android.sdk.ledger.LedgerDeviceIdentity
 import cash.z.ecc.android.sdk.model.AccountUuid
 import cash.z.ecc.android.sdk.model.Pczt
+import cash.z.ecc.android.sdk.model.UnifiedFullViewingKey
 import cash.z.ecc.android.sdk.model.ZcashNetwork
 import cash.z.ecc.android.sdk.model.Zip32AccountIndex
 import kotlinx.coroutines.CompletableDeferred
@@ -23,6 +24,7 @@ import java.util.concurrent.CountDownLatch
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertNull
 
 class TypesafeLedgerBackendImplTest {
     /**
@@ -31,7 +33,10 @@ class TypesafeLedgerBackendImplTest {
      * handle only once it returns.
      */
     private class SessionBackend(
-        private val totalCommandsFails: Boolean = false
+        private val totalCommandsFails: Boolean = false,
+        private val transparentAddress: (networkId: Int, ufvk: String) -> String? = { _, _ ->
+            throw UnsupportedOperationException("not used by these tests")
+        }
     ) : LedgerBackend {
         val entered = CompletableDeferred<Unit>()
         val proceed = CountDownLatch(1)
@@ -93,6 +98,11 @@ class TypesafeLedgerBackendImplTest {
             networkId: Int,
             ufvk: String
         ): String = unused()
+
+        override fun expectedTransparentAddress(
+            networkId: Int,
+            ufvk: String
+        ): String? = transparentAddress(networkId, ufvk)
 
         override fun unifiedAddressApdu(
             networkId: Int,
@@ -204,6 +214,58 @@ class TypesafeLedgerBackendImplTest {
             assertFailsWith<LedgerException.Internal> { TypesafeLedgerBackendImpl(backend).newSession() }
             assertEquals(listOf(HANDLE), backend.freed)
         }
+
+    @Test
+    fun the_expected_transparent_address_is_asked_for_the_key_and_network_and_passed_on() {
+        val asked = mutableListOf<Pair<Int, String>>()
+        val backend =
+            SessionBackend(transparentAddress = { networkId, ufvk ->
+                asked += networkId to ufvk
+                "tm-address"
+            })
+
+        val address =
+            TypesafeLedgerBackendImpl(backend).expectedTransparentAddress(
+                UnifiedFullViewingKey("uviewtest1key"),
+                ZcashNetwork.Testnet
+            )
+
+        assertEquals("tm-address", address)
+        assertEquals(listOf(ZcashNetwork.Testnet.id to "uviewtest1key"), asked)
+    }
+
+    @Test
+    fun a_key_without_a_transparent_component_has_no_expected_transparent_address() {
+        val backend = SessionBackend(transparentAddress = { _, _ -> null })
+
+        assertNull(
+            TypesafeLedgerBackendImpl(backend).expectedTransparentAddress(
+                UnifiedFullViewingKey("uviewtest1key"),
+                ZcashNetwork.Testnet
+            )
+        )
+    }
+
+    @Test
+    fun a_key_for_another_network_is_invalid_input() {
+        val backend =
+            SessionBackend(transparentAddress = { _, _ ->
+                throw JniLedgerException(
+                    kind = JniLedgerException.KIND_INVALID_INPUT,
+                    statusWord = JniLedgerException.NO_STATUS_WORD,
+                    isTransient = false,
+                    isRestartable = false,
+                    reason = "the value is not a unified full viewing key for this network"
+                )
+            })
+
+        assertFailsWith<LedgerException.InvalidInput> {
+            TypesafeLedgerBackendImpl(backend).expectedTransparentAddress(
+                UnifiedFullViewingKey("uview1key"),
+                ZcashNetwork.Testnet
+            )
+        }
+    }
 
     private companion object {
         const val HANDLE = 42L

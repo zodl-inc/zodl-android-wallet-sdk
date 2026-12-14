@@ -410,6 +410,25 @@ class LedgerDevice internal constructor(
         ): String = TypesafeLedgerBackendImpl.new().expectedUnifiedAddress(ufvk, network)
 
         /**
+         * The transparent address a Ledger device shows next to [expectedUnifiedAddress] when
+         * [displayUnifiedAddress] is called with `transparentAddressIndex = 0`: the account's
+         * external P2PKH address at child index 0 (`m/44'/coin'/account'/0/0`), encoded for
+         * [network]. Returns null when [ufvk] has no transparent component.
+         *
+         * Show this address next to [expectedUnifiedAddress] for the user to compare with the
+         * device's screen. [displayUnifiedAddress] compares only the unified address with the
+         * device's reply, which does not carry the transparent address; for an account other than
+         * account 0, nothing but the user's comparison ties the key's transparent component to
+         * the device. Loads the SDK's native library. Uses no device.
+         *
+         * @throws LedgerException.InvalidInput if [ufvk] does not decode for [network].
+         */
+        suspend fun expectedTransparentAddress(
+            ufvk: UnifiedFullViewingKey,
+            network: ZcashNetwork
+        ): String? = TypesafeLedgerBackendImpl.new().expectedTransparentAddress(ufvk, network)
+
+        /**
          * A device reached over [transport], for [network]. Loads the SDK's native library. The
          * caller keeps ownership of [transport]; see the class documentation.
          */

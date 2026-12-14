@@ -8,6 +8,12 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- [MOB-3000] `LedgerDevice.expectedTransparentAddress(ufvk, network)`: the transparent address a Ledger shows next to
+  the unified address when `displayUnifiedAddress` is called with `transparentAddressIndex = 0`, which is the
+  account's external P2PKH address at child index 0. It returns null for a key without a transparent component, and
+  throws `LedgerException.InvalidInput` for a key that does not decode for the network. Show it next to
+  `expectedUnifiedAddress` for the user to compare: the device's reply carries only the unified address, so for an
+  account other than account 0, only that comparison ties the key's transparent component to the device.
 - Post-quantum OHTTP (experimental; `zodl-ohttp-client` 2.7.0). A key configuration
   that offers the hybrid suite MLKEM1024-P384 is sealed under it; one without it is read and sealed exactly as
   before (the same 33-byte key, the same bytes on the wire). `OhttpVerifiedKey.key` is longer for a hybrid key and
