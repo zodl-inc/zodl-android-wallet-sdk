@@ -5,6 +5,7 @@ import cash.z.ecc.android.sdk.internal.LedgerBackend
 import cash.z.ecc.android.sdk.internal.SdkDispatchers
 import cash.z.ecc.android.sdk.internal.model.ledger.JniLedgerAppVersion
 import cash.z.ecc.android.sdk.internal.model.ledger.JniLedgerPolicy
+import cash.z.ecc.android.sdk.internal.model.ledger.JniLedgerSiblingAccount
 import cash.z.ecc.android.sdk.internal.model.ledger.JniLedgerSignStep
 import cash.z.ecc.android.sdk.internal.model.ledger.JniLedgerUfvkStep
 import kotlinx.coroutines.withContext
@@ -97,7 +98,8 @@ class LedgerRustBackend private constructor() : LedgerBackend {
         pczt: ByteArray,
         deviceIdentity: String,
         zip32AccountIndex: Long,
-        firmwareVersionReply: ByteArray
+        firmwareVersionReply: ByteArray,
+        siblingAccounts: Array<JniLedgerSiblingAccount>
     ): Long =
         withContext(SdkDispatchers.DATABASE_IO) {
             signSessionNewNative(
@@ -107,7 +109,8 @@ class LedgerRustBackend private constructor() : LedgerBackend {
                 pczt = pczt,
                 deviceIdentity = deviceIdentity,
                 zip32AccountIndex = zip32AccountIndex,
-                firmwareVersionReply = firmwareVersionReply
+                firmwareVersionReply = firmwareVersionReply,
+                siblingAccounts = siblingAccounts
             )
         }
 
@@ -248,7 +251,8 @@ class LedgerRustBackend private constructor() : LedgerBackend {
             pczt: ByteArray,
             deviceIdentity: String,
             zip32AccountIndex: Long,
-            firmwareVersionReply: ByteArray
+            firmwareVersionReply: ByteArray,
+            siblingAccounts: Array<JniLedgerSiblingAccount>
         ): Long
 
         @JvmStatic

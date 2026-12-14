@@ -33,6 +33,7 @@ import cash.z.ecc.android.sdk.internal.transaction.SubmitPlanExecutor
 import cash.z.ecc.android.sdk.internal.transaction.walletTipForSubmission
 import cash.z.ecc.android.sdk.ledger.LedgerAccountBinding
 import cash.z.ecc.android.sdk.ledger.LedgerApduTransport
+import cash.z.ecc.android.sdk.ledger.LedgerSiblingAccount
 import cash.z.ecc.android.sdk.ledger.LedgerSigningProgress
 import cash.z.ecc.android.sdk.model.Account
 import cash.z.ecc.android.sdk.model.AccountBalance
@@ -941,16 +942,24 @@ interface Synchronizer {
      *        [LedgerException.InvalidInput] before any device I/O.
      * @param binding The device and ZIP 32 account index the account was paired with.
      * @param transport An open channel to the device.
+     * @param siblingAccounts The device's other accounts in this wallet. An output paying one of
+     *        them is shown on the device as that account rather than as an address, on Zcash app
+     *        3.10.0 or later. Each must be in the wallet under
+     *        [cash.z.ecc.android.sdk.model.Account.LEDGER_KEY_SOURCE] with an Orchard key and an
+     *        index of at most 100, or the call fails with [LedgerException.InvalidInput] before any
+     *        device I/O; [accountUuid] itself is ignored if listed. Empty by default.
      * @param onProgress Called on the calling coroutine as the ceremony advances. Keep it cheap.
      * @return The PCZT carrying the device's signatures.
      * @throws LedgerException for every failure.
      */
+    @Suppress("LongParameterList")
     @Throws(LedgerException::class)
     suspend fun signPcztWithLedger(
         pczt: Pczt,
         accountUuid: AccountUuid,
         binding: LedgerAccountBinding,
         transport: LedgerApduTransport,
+        siblingAccounts: List<LedgerSiblingAccount> = emptyList(),
         onProgress: ((LedgerSigningProgress) -> Unit)? = null
     ): Pczt
 

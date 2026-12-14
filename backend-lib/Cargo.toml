@@ -271,8 +271,10 @@ ur-registry = { git = "https://github.com/KeystoneHQ/keystone-sdk-rust", package
 # Kotlin layer moves its bytes over BLE; nothing here touches a device.
 #
 # Published on crates.io from the public zodl-inc/pczt-ledger repository. The published 0.1.0-pre.0
-# is built against the NU7 pre-release crates; the `[patch.crates-io]` block at the end takes the
-# same version from its NU8 branch, the generation of the rest of this graph.
+# is built against the NU7 pre-release crates and predates the Zcash app v3.12.0 firmware pin; the
+# `[patch.crates-io]` block at the end takes the same version from a pczt-ledger revision that has
+# both: the NU8 librustzcash generation of the rest of this graph, and the v3.12.0 pin with the
+# user-address and destination-account output extensions.
 #
 # Default features only (`std`, which adds nothing this crate uses beyond the error `source`s):
 # neither `transport-hid` nor `transport-speculos`, since Android has no USB path to the device and
@@ -396,8 +398,11 @@ zip321 = { git = "https://github.com/zcash/librustzcash", rev = "e7a3eb012edcce3
 # needs a GitHub SSH key with access to that repository. CI gets access through the App token
 # rewrite in .github/actions/setup/action.yml.
 zodl-slipstream = { git = "ssh://git@github.com/zodl-inc/slipstream-internal.git", rev = "288a2d2ee96d2fa7a256ea9e328f2b36f2d5ed94" }
-# Head of branch feature/nu8, built against librustzcash e7a3eb01.
-pczt_ledger = { git = "https://github.com/zodl-inc/pczt-ledger", rev = "b2729db911d092a371e245b629ff209e37d487ba" }
+# Head of pczt-ledger PR #34 (feature/firmware-3.12.0, based on feature/nu8) at e23057d3: the
+# firmware pin at Zcash app v3.12.0 with the user-address and destination-account output extensions
+# and the ZeroValuedOutputNotReviewed refusal, built against librustzcash e7a3eb01. Repin to the
+# merged commit once #34 merges; a rebase there would orphan this revision.
+pczt_ledger = { git = "https://github.com/zodl-inc/pczt-ledger", rev = "e23057d34e29bbb02d44c9ac2d143086f066e2cb" }
 # The voting stack: its `lrz` backend needs the voting-circuits, voting-crypto-deps and
 # zakura-wallet-lib releases moved to this generation as well. These revisions are the heads of
 # open pull requests (zodl-inc/zcash_voting#13, zodl-inc/voting-circuits#7 and

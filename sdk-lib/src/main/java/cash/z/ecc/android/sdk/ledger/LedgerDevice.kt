@@ -321,7 +321,7 @@ class LedgerDevice internal constructor(
             throw LedgerException.AppTooOld(
                 reason =
                     "the Zcash app on the device is v${version.major}.${version.minor}.${version.patch}, " +
-                        "which predates PCZT signing"
+                        "older than the oldest this SDK signs with"
             )
         }
         return version to readDeviceIdentity(readTimeout)

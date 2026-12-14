@@ -3,6 +3,7 @@ package cash.z.ecc.android.sdk.internal
 import cash.z.ecc.android.sdk.internal.model.ledger.JniLedgerAppVersion
 import cash.z.ecc.android.sdk.internal.model.ledger.JniLedgerException
 import cash.z.ecc.android.sdk.internal.model.ledger.JniLedgerPolicy
+import cash.z.ecc.android.sdk.internal.model.ledger.JniLedgerSiblingAccount
 import cash.z.ecc.android.sdk.internal.model.ledger.JniLedgerSignStep
 import cash.z.ecc.android.sdk.internal.model.ledger.JniLedgerUfvkStep
 
@@ -98,6 +99,8 @@ interface LedgerBackend {
 
     /**
      * Builds a signing session from the wallet's own account data. Reads the wallet database.
+     *
+     * @param siblingAccounts The device's other accounts in the wallet, which an output may pay.
      */
     @Suppress("LongParameterList")
     suspend fun signSessionNew(
@@ -107,7 +110,8 @@ interface LedgerBackend {
         pczt: ByteArray,
         deviceIdentity: String,
         zip32AccountIndex: Long,
-        firmwareVersionReply: ByteArray
+        firmwareVersionReply: ByteArray,
+        siblingAccounts: Array<JniLedgerSiblingAccount>
     ): Long
 
     fun signSessionTotalCommands(handle: Long): Int
