@@ -37,9 +37,11 @@ object Zip317 {
      * For a transaction built now, [targetHeight] is the block after the chain tip.
      *
      * The input size and the fee come from librustzcash, never from a constant in the SDK. The value follows the
-     * ZIP 2009 fee reduction like [marginalFee], and it does not depend on NU8 being active. It fails like
-     * [marginalFee]: the first call loads the native library on a background dispatcher, and an unknown network or a
-     * height outside the range of block heights throws from the Rust backend.
+     * ZIP 2009 fee reduction like [marginalFee], and the NU8 activation height of [network]: from it, ZIP 317
+     * Revision 3 (https://zips.z.cash/zip-0317) counts a post-quantum input byte as one fifth of a legacy input byte,
+     * so the coin costs 10 logical actions instead of 53. It fails like [marginalFee]: the first call loads the native
+     * library on a background dispatcher, and an unknown network or a height outside the range of block heights
+     * throws from the Rust backend.
      */
     suspend fun pqCoinSpendFee(
         network: ZcashNetwork,

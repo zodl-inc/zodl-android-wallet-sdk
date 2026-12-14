@@ -8,7 +8,7 @@
 use zcash_client_backend::data_api::{AccountBirthday, AccountPurpose, WalletWrite as _};
 use zcash_client_sqlite::AccountUuid;
 use zcash_protocol::{
-    consensus::{BlockHeight, Network},
+    consensus::{BlockHeight, Network, NetworkUpgrade},
     local_consensus::LocalNetwork,
 };
 
@@ -31,12 +31,28 @@ fn chain_tip(st: &TestWallet) -> BlockHeight {
         .expect("a scanned wallet has a tip")
 }
 
-/// Parameters that are NU8 from `nu8`, and otherwise those of [`nu8_network`].
+/// Parameters that are NU8 from `nu8`, and otherwise those of [`nu8_network`]. A network's upgrades
+/// activate in order, so when `nu8` is below the NU7 height of [`nu8_network`], Blossom through NU7
+/// activate at `nu8` as well; the conditions read only the NU8 height.
 fn network_with_nu8_at(nu8: Option<BlockHeight>) -> LocalNetwork {
-    LocalNetwork {
-        nu8,
-        ..nu8_network()
+    let base = nu8_network();
+    let height = |upgrade| {
+        base.activation_height(upgrade)
+            .expect("the NU8 test network activates every upgrade")
+    };
+    let nu7 = height(NetworkUpgrade::Nu7);
+    let mut steps = vec![
+        (
+            NetworkUpgrade::Overwinter,
+            height(NetworkUpgrade::Overwinter),
+        ),
+        (NetworkUpgrade::Sapling, height(NetworkUpgrade::Sapling)),
+        (NetworkUpgrade::Nu7, nu8.map_or(nu7, |nu8| nu7.min(nu8))),
+    ];
+    if let Some(nu8) = nu8 {
+        steps.push((NetworkUpgrade::Nu8, nu8));
     }
+    LocalNetwork::new(&steps).expect("the activation heights are in activation order")
 }
 
 #[test]

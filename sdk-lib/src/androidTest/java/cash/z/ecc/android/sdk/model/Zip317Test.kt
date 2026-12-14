@@ -1,9 +1,11 @@
 package cash.z.ecc.android.sdk.model
 
 import androidx.test.filters.SmallTest
+import cash.z.ecc.android.sdk.internal.jni.RustBackend
 import kotlinx.coroutines.test.runTest
 import org.junit.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
 
 /**
  * [Zip317] through the Rust backend: the fees come from librustzcash across the JNI boundary.
@@ -36,7 +38,7 @@ class Zip317Test {
 
     /**
      * One post-quantum coin spent in full to one transparent address costs 53 logical actions on both sides of the
-     * ZIP 2009 reduction, with no synchronizer and no post-quantum wallet layer.
+     * ZIP 2009 reduction, which is before NU8 on both networks, with no synchronizer and no post-quantum wallet layer.
      */
     @Test
     @SmallTest
@@ -54,6 +56,30 @@ class Zip317Test {
             }
         }
 
+    /**
+     * From NU8, ZIP 317 Revision 3 counts a post-quantum input byte as one fifth of a legacy input byte, so the same
+     * spend costs 10 logical actions, and still 53 at the block before.
+     */
+    @Test
+    @SmallTest
+    fun pqCoinSpendFeeIsTenLogicalActionsFromNu8() =
+        runTest {
+            RustBackend.loadLibrary()
+            for (network in listOf(ZcashNetwork.Mainnet, ZcashNetwork.Testnet)) {
+                val nu8 = assertNotNull(network.nu8ActivationHeight, network.networkName)
+                val before = BlockHeight.new(nu8.value - 1)
+                assertEquals(Zatoshi(10_000), Zip317.pqCoinSpendFee(network, nu8), network.networkName)
+                assertEquals(
+                    Zatoshi(NU8_PQ_COIN_SPEND_LOGICAL_ACTIONS * Zip317.marginalFee(network, nu8).value),
+                    Zip317.pqCoinSpendFee(network, nu8)
+                )
+                assertEquals(
+                    Zatoshi(PQ_COIN_SPEND_LOGICAL_ACTIONS * Zip317.marginalFee(network, before).value),
+                    Zip317.pqCoinSpendFee(network, before)
+                )
+            }
+        }
+
     /** The deprecated function keeps the value it always returned: the fee before ZIP 2009. */
     @Test
     @SmallTest
@@ -64,8 +90,11 @@ class Zip317Test {
         }
 
     private companion object {
-        /** The logical actions of one single-key PQ input and one P2PKH output under ZIP 317. */
+        /** The logical actions of one single-key PQ input and one P2PKH output under ZIP 317 before NU8. */
         const val PQ_COIN_SPEND_LOGICAL_ACTIONS = 53L
+
+        /** The logical actions of the same spend under ZIP 317 Revision 3, from NU8. */
+        const val NU8_PQ_COIN_SPEND_LOGICAL_ACTIONS = 10L
 
         /** The height from which ZIP 2009 applies on each network. */
         val REDUCTION_HEIGHTS =

@@ -4068,7 +4068,7 @@ mod consensus_lookup_tests {
             MAIN_NETWORK.activation_height(NetworkUpgrade::Nu7),
             Some(BlockHeight::from_u32(3_543_405))
         );
-        assert_eq!(activation_height(MAINNET, NU8).unwrap(), -1);
+        assert_eq!(activation_height(MAINNET, NU8).unwrap(), 3_685_000);
         assert_eq!(
             TEST_NETWORK.activation_height(NetworkUpgrade::Nu7),
             Some(BlockHeight::from_u32(4_465_026))
@@ -4080,6 +4080,18 @@ mod consensus_lookup_tests {
     fn unknown_network_or_upgrade_is_an_error() {
         assert!(activation_height(2, NU8).is_err());
         assert!(activation_height(TESTNET, 7).is_err());
+    }
+
+    #[test]
+    fn mainnet_branch_changes_to_nu8_at_its_activation() {
+        assert_eq!(
+            branch_id_for_height(MAINNET, 3_684_999).unwrap(),
+            i64::from(u32::from(BranchId::Nu7))
+        );
+        assert_eq!(
+            branch_id_for_height(MAINNET, 3_685_000).unwrap(),
+            i64::from(u32::from(BranchId::Nu8))
+        );
     }
 
     #[test]

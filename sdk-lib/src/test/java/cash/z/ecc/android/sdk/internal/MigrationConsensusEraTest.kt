@@ -68,10 +68,13 @@ class MigrationConsensusEraTest {
     }
 
     @Test
-    fun mainnet_has_no_nu8_so_a_nu7_transaction_stays_fine_and_a_nu8_one_does_not() {
-        val farFuture = nu7 + 10_000_000
-        assertFalse(isOtherEra(rawTx(ConsensusBranchId.NU7.id), ZcashNetwork.Mainnet, farFuture))
-        assertTrue(isOtherEra(rawTx(ConsensusBranchId.NU8.id), ZcashNetwork.Mainnet, farFuture))
+    fun mainnet_nu7_transaction_is_fine_until_nu8_and_a_nu8_one_from_it() {
+        val nu7Tx = rawTx(ConsensusBranchId.NU7.id)
+        val nu8Tx = rawTx(ConsensusBranchId.NU8.id)
+        assertFalse(isOtherEra(nu7Tx, ZcashNetwork.Mainnet, MAINNET_NU8_HEIGHT - 1))
+        assertTrue(isOtherEra(nu7Tx, ZcashNetwork.Mainnet, MAINNET_NU8_HEIGHT))
+        assertTrue(isOtherEra(nu8Tx, ZcashNetwork.Mainnet, MAINNET_NU8_HEIGHT - 1))
+        assertFalse(isOtherEra(nu8Tx, ZcashNetwork.Mainnet, MAINNET_NU8_HEIGHT))
     }
 
     @Test

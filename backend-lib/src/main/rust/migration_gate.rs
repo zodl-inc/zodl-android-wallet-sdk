@@ -123,8 +123,10 @@ mod tests {
     use pczt::roles::creator::Creator;
     use zcash_protocol::TxId;
     use zcash_protocol::consensus::{MAIN_NETWORK, TEST_NETWORK};
+    use zcash_protocol::local_consensus::LocalNetwork;
 
     const MAINNET_NU7: u32 = 3_543_405;
+    const MAINNET_NU8: u32 = 3_685_000;
     const TESTNET_NU7: u32 = 4_465_026;
     const TESTNET_NU8: u32 = 4_726_000;
 
@@ -168,6 +170,18 @@ mod tests {
         scanned: Option<u32>,
     ) -> UpgradeVerdict {
         upgrade_verdict(&TEST_NETWORK, rows.iter().copied(), h(next), scanned.map(h))
+    }
+
+    /// The verdict on a local network on which every upgrade through NU7 activates at the mainnet
+    /// NU7 height and NU8 never activates, as mainnet was before its NU8 height was set.
+    fn without_nu8_verdict(
+        rows: &[(MigrationTxState, &[u8])],
+        next: u32,
+        scanned: Option<u32>,
+    ) -> UpgradeVerdict {
+        let params = LocalNetwork::new(&[(NetworkUpgrade::Nu7, h(MAINNET_NU7))])
+            .expect("a single step is in activation order");
+        upgrade_verdict(&params, rows.iter().copied(), h(next), scanned.map(h))
     }
 
     fn interrupted(activation: u32) -> UpgradeVerdict {
@@ -296,8 +310,21 @@ mod tests {
     fn an_nu8_transaction_without_an_nu8_height_is_still_judged() {
         let nu8 = pczt_for(BranchId::Nu8);
         assert_eq!(
-            verdict(&[(MigrationTxState::Signed, &nu8)], MAINNET_NU7, None),
+            without_nu8_verdict(&[(MigrationTxState::Signed, &nu8)], MAINNET_NU7, None),
             interrupted(MAINNET_NU7)
+        );
+    }
+
+    #[test]
+    fn an_unsent_mainnet_nu7_transaction_is_interrupted_at_nu8() {
+        let nu7 = pczt_for(BranchId::Nu7);
+        assert_eq!(
+            verdict(&[(MigrationTxState::Signed, &nu7)], MAINNET_NU8, None),
+            interrupted(MAINNET_NU8)
+        );
+        assert_eq!(
+            verdict(&[(MigrationTxState::Signed, &nu7)], MAINNET_NU8 - 1, None),
+            UpgradeVerdict::Clear
         );
     }
 
@@ -316,11 +343,11 @@ mod tests {
     }
 
     #[test]
-    fn mainnet_without_nu8_stays_in_the_nu7_era() {
+    fn a_network_without_nu8_stays_in_the_nu7_era() {
         let old = pczt_for(BranchId::Nu6_3);
         let rows = [(broadcast(), old.as_slice())];
         assert_eq!(
-            verdict(&rows, TESTNET_NU8, Some(MAINNET_NU7 - 1)),
+            without_nu8_verdict(&rows, TESTNET_NU8, Some(MAINNET_NU7 - 1)),
             interrupted(MAINNET_NU7)
         );
         assert_eq!(

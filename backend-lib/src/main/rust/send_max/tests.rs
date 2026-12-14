@@ -43,7 +43,10 @@ use zcash_primitives::{
     },
 };
 use zcash_protocol::{
-    PoolType, consensus::BlockHeight, local_consensus::LocalNetwork, memo::MemoBytes,
+    PoolType,
+    consensus::{BlockHeight, NetworkUpgrade},
+    local_consensus::LocalNetwork,
+    memo::MemoBytes,
     value::Zatoshis,
 };
 
@@ -53,23 +56,22 @@ use super::*;
 /// upstream's post-quantum tests set it up, so that the wallet can pay a post-quantum P2SH
 /// receiver in a version 7 transaction (Orchard and Ironwood are active as well).
 pub(crate) fn nu8_network() -> LocalNetwork {
-    let after_sapling = TestBuilder::<(), ()>::DEFAULT_NETWORK
-        .sapling
-        .expect("the default test network activates Sapling")
-        + 1;
-    LocalNetwork {
-        blossom: Some(after_sapling),
-        heartwood: Some(after_sapling),
-        canopy: Some(after_sapling),
-        nu5: Some(after_sapling),
-        nu6: Some(after_sapling),
-        nu6_1: Some(after_sapling),
-        nu6_2: Some(after_sapling),
-        nu6_3: Some(after_sapling),
-        nu7: Some(after_sapling),
-        nu8: Some(after_sapling),
-        ..TestBuilder::<(), ()>::DEFAULT_NETWORK
-    }
+    let default = TestBuilder::<(), ()>::DEFAULT_NETWORK;
+    let height = |upgrade| {
+        default
+            .activation_height(upgrade)
+            .expect("the default test network activates Overwinter and Sapling")
+    };
+    let sapling = height(NetworkUpgrade::Sapling);
+    LocalNetwork::new(&[
+        (
+            NetworkUpgrade::Overwinter,
+            height(NetworkUpgrade::Overwinter),
+        ),
+        (NetworkUpgrade::Sapling, sapling),
+        (NetworkUpgrade::Nu8, sapling + 1),
+    ])
+    .expect("the activation heights are in activation order")
 }
 
 /// A wallet on `network` with one seed-derived account that has scanned one empty block, so it
@@ -127,16 +129,13 @@ pub(crate) enum Received {
 /// A network on which every upgrade through NU6.3 (Ironwood) is active from the Sapling
 /// activation height, as `zcash_client_backend`'s own Ironwood tests configure it.
 pub(crate) fn ironwood_active_network() -> LocalNetwork {
-    let activation = TestBuilder::<(), ()>::DEFAULT_NETWORK
-        .sapling
+    let default = TestBuilder::<(), ()>::DEFAULT_NETWORK;
+    let activation = default
+        .activation_height(NetworkUpgrade::Sapling)
         .expect("the default test network activates Sapling");
-    LocalNetwork {
-        nu6: Some(activation),
-        nu6_1: Some(activation),
-        nu6_2: Some(activation),
-        nu6_3: Some(activation),
-        ..TestBuilder::<(), ()>::DEFAULT_NETWORK
-    }
+    default
+        .activating_through(NetworkUpgrade::Nu6_3, activation)
+        .expect("NU6 through NU6.3 activate at the Sapling height")
 }
 
 /// A wallet on `network` that has scanned nothing.

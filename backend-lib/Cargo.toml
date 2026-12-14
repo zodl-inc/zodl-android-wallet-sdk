@@ -365,43 +365,48 @@ crate-type = ["staticlib", "cdylib"]
 # 0.18.0-pre.1, zcash_primitives 0.32.0-pre.1, zcash_transparent 0.13.0-pre.1, zcash_address
 # 0.15.0-pre.1, orchard 0.17.0-pre.0, sapling-crypto 0.10.0-pre.0, post-quantum P2SH receivers,
 # ZIP 333 post-quantum transparent key derivation), none of which is released yet. The crates come
-# from librustzcash `main` at e7a3eb01, which also carries the fallible PCZT role constructors
+# from librustzcash `main` at d067be10, which also carries the fallible PCZT role constructors
 # (an invalid PCZT is rejected when it is read), the `TransactionExpiry` argument of single-use
 # address reservation with its own gap-limit error, the post-quantum receiver rules in proposals
-# and PCZTs, and the `address_reservation_expiry` and `transparent_utxo_queue_backfill` wallet
-# migrations. Every librustzcash crate in the graph is pinned to the same revision, because they
+# and PCZTs, the `address_reservation_expiry`, `transparent_utxo_queue_backfill` and
+# `pq_external_addresses` wallet migrations, the Mainnet NU8 activation height (3,685,000), and
+# the ZIP 317 Revision 3 transparent input weights from NU8. Every librustzcash crate in the graph is pinned to the same revision, because they
 # depend on each other by path. This branch builds on unreleased crates and must not be released;
 # remove this block once the generation ships.
-equihash = { git = "https://github.com/zcash/librustzcash", rev = "e7a3eb012edcce3368ea7e6970ae9751a641ec44" }
-f4jumble = { git = "https://github.com/zcash/librustzcash", rev = "e7a3eb012edcce3368ea7e6970ae9751a641ec44" }
-pczt = { git = "https://github.com/zcash/librustzcash", rev = "e7a3eb012edcce3368ea7e6970ae9751a641ec44" }
-zcash_address = { git = "https://github.com/zcash/librustzcash", rev = "e7a3eb012edcce3368ea7e6970ae9751a641ec44" }
-zcash_client_backend = { git = "https://github.com/zcash/librustzcash", rev = "e7a3eb012edcce3368ea7e6970ae9751a641ec44" }
-zcash_client_sqlite = { git = "https://github.com/zcash/librustzcash", rev = "e7a3eb012edcce3368ea7e6970ae9751a641ec44" }
-zcash_encoding = { git = "https://github.com/zcash/librustzcash", rev = "e7a3eb012edcce3368ea7e6970ae9751a641ec44" }
-zcash_keys = { git = "https://github.com/zcash/librustzcash", rev = "e7a3eb012edcce3368ea7e6970ae9751a641ec44" }
-zcash_pool_migration = { git = "https://github.com/zcash/librustzcash", rev = "e7a3eb012edcce3368ea7e6970ae9751a641ec44" }
-zcash_primitives = { git = "https://github.com/zcash/librustzcash", rev = "e7a3eb012edcce3368ea7e6970ae9751a641ec44" }
-zcash_proofs = { git = "https://github.com/zcash/librustzcash", rev = "e7a3eb012edcce3368ea7e6970ae9751a641ec44" }
-zcash_protocol = { git = "https://github.com/zcash/librustzcash", rev = "e7a3eb012edcce3368ea7e6970ae9751a641ec44" }
-zcash_transparent = { git = "https://github.com/zcash/librustzcash", rev = "e7a3eb012edcce3368ea7e6970ae9751a641ec44" }
-zip321 = { git = "https://github.com/zcash/librustzcash", rev = "e7a3eb012edcce3368ea7e6970ae9751a641ec44" }
+equihash = { git = "https://github.com/zcash/librustzcash", rev = "d067be10aa638488749d715bc5d09df71a4dd7d3" }
+f4jumble = { git = "https://github.com/zcash/librustzcash", rev = "d067be10aa638488749d715bc5d09df71a4dd7d3" }
+pczt = { git = "https://github.com/zcash/librustzcash", rev = "d067be10aa638488749d715bc5d09df71a4dd7d3" }
+zcash_address = { git = "https://github.com/zcash/librustzcash", rev = "d067be10aa638488749d715bc5d09df71a4dd7d3" }
+zcash_client_backend = { git = "https://github.com/zcash/librustzcash", rev = "d067be10aa638488749d715bc5d09df71a4dd7d3" }
+zcash_client_sqlite = { git = "https://github.com/zcash/librustzcash", rev = "d067be10aa638488749d715bc5d09df71a4dd7d3" }
+zcash_encoding = { git = "https://github.com/zcash/librustzcash", rev = "d067be10aa638488749d715bc5d09df71a4dd7d3" }
+zcash_keys = { git = "https://github.com/zcash/librustzcash", rev = "d067be10aa638488749d715bc5d09df71a4dd7d3" }
+zcash_pool_migration = { git = "https://github.com/zcash/librustzcash", rev = "d067be10aa638488749d715bc5d09df71a4dd7d3" }
+zcash_primitives = { git = "https://github.com/zcash/librustzcash", rev = "d067be10aa638488749d715bc5d09df71a4dd7d3" }
+zcash_proofs = { git = "https://github.com/zcash/librustzcash", rev = "d067be10aa638488749d715bc5d09df71a4dd7d3" }
+zcash_protocol = { git = "https://github.com/zcash/librustzcash", rev = "d067be10aa638488749d715bc5d09df71a4dd7d3" }
+zcash_transparent = { git = "https://github.com/zcash/librustzcash", rev = "d067be10aa638488749d715bc5d09df71a4dd7d3" }
+zip321 = { git = "https://github.com/zcash/librustzcash", rev = "d067be10aa638488749d715bc5d09df71a4dd7d3" }
 
 # The crates built against the generation above. Their published releases are built on the NU7
 # generation; these revisions are the same versions moved to the NU8 pre-releases, at the same
 # librustzcash revision. Cargo does not apply a dependency's own patches, so the patches each of
 # them needs are repeated here.
 #
-# zodl-slipstream 0.8.0 lives in the private zodl-inc/slipstream-internal repository (head of
-# branch feature/nu8, built against librustzcash e7a3eb01), fetched over SSH. Cargo resolves every
-# patch source and the lockfile pins it whatever features are on, so every build of backend-lib
-# needs a GitHub SSH key with access to that repository. CI gets access through the App token
+# zodl-slipstream 0.8.0 lives in the private zodl-inc/slipstream-internal repository (feature/nu8 at
+# the merge of slipstream-internal #116, built against librustzcash d067be10; it
+# implements the post-quantum receiver methods that `WalletRead` and `WalletWrite` require at that
+# revision), fetched over SSH. Cargo resolves every patch source and the lockfile pins it whatever
+# features are on, so every build of backend-lib needs a GitHub SSH key with access to that
+# repository. CI gets access through the App token
 # rewrite in .github/actions/setup/action.yml.
-zodl-slipstream = { git = "ssh://git@github.com/zodl-inc/slipstream-internal.git", rev = "288a2d2ee96d2fa7a256ea9e328f2b36f2d5ed94" }
+zodl-slipstream = { git = "ssh://git@github.com/zodl-inc/slipstream-internal.git", rev = "9a8bb6d01a42b90f696cea27e17722e70145ea9f" }
 # Head of pczt-ledger PR #34 (feature/firmware-3.12.0, based on feature/nu8) at e23057d3: the
 # firmware pin at Zcash app v3.12.0 with the user-address and destination-account output extensions
-# and the ZeroValuedOutputNotReviewed refusal, built against librustzcash e7a3eb01. Repin to the
-# merged commit once #34 merges; a rebase there would orphan this revision.
+# and the ZeroValuedOutputNotReviewed refusal, built against librustzcash e7a3eb01. Its library code
+# builds unchanged against d067be10 through the patches above (the d067be10 move of pczt-ledger
+# changes only its own manifest and end-to-end tests). Repin to the merged commit once #34 merges;
+# a rebase there would orphan this revision.
 pczt_ledger = { git = "https://github.com/zodl-inc/pczt-ledger", rev = "e23057d34e29bbb02d44c9ac2d143086f066e2cb" }
 # The voting stack: its `lrz` backend needs the voting-circuits, voting-crypto-deps and
 # zakura-wallet-lib releases moved to this generation as well. These revisions are the heads of
