@@ -46,12 +46,13 @@ import java.util.Locale
  * [OhttpRelayWeightsMlDsaKey], [OhttpPqFloor]), so that one cannot be passed for another. The form of a key is
  * checked, like every other value, by the native library when the configuration is installed.
  *
- * **What the version 2 envelope and the floor cover today.** The SDK's own OHTTP transport: the light client
- * calls it makes through the gateway (`LightWalletClient`, unary and streaming) and its key fetches. They do
- * not yet cover the routes that the released sync engine makes on its own, which still read the version 1
- * envelope and may seal under the classic suite whatever [pqFloor] says: the Slipstream sync, OHTTP over Tor,
- * voting and the third-party host list refresh. Those follow with the engine release that carries the
- * post-quantum client; until then [OhttpPqFloor.PQ1] means "never classic" for the SDK's own transport only.
+ * **What the version 2 envelope and the floor cover.** Every OHTTP route of the process: the SDK's own
+ * transport (the light client calls it makes through the gateway, `LightWalletClient`, unary and streaming,
+ * and its key fetches) and, in libraries built with the sync engine, the routes the engine makes on its own (the
+ * Slipstream sync, OHTTP over Tor, voting and the third-party host list refresh). The engine reads the version 2
+ * envelope through the SDK's own verifier of the network, so both share one anti-rollback state;
+ * [OhttpPqFloor.PQ1] means "never classic" on all of them. In libraries built with the sync engine the post-quantum
+ * settings are set for the rest of the process once the configuration is installed.
  *
  * @param signingPublicKeyV2Ed25519 the Ed25519 half of the key pair the gateway's version 2 envelope is
  *   signed with, or null (the default): no version 2 envelope.
@@ -62,8 +63,8 @@ import java.util.Locale
  * @param minSigningGeneration the lowest signing generation of the version 2 envelope this release
  *   accepts (default 0).
  * @param pqFloor the release's post-quantum floor, [OhttpPqFloor.NONE] by default. With [OhttpPqFloor.PQ1]
- *   the SDK's own transport seals only under the hybrid suite: a key configuration without it leaves that
- *   transport unavailable for the network, never classic (see above for the engine's routes).
+ *   OHTTP seals only under the hybrid suite: a key configuration without it leaves OHTTP unavailable for the
+ *   network, never classic.
  *   [OhttpPqFloor.PQ1] is refused by `Ohttp.configure` unless the network has the version 2 envelope on (its
  *   key pair and [OhttpConfiguration.envelopeV2StateDirectory]).
  * @param relayWeightsPublicKeyPq the ML-DSA-87 key of the gateway's version 2 relay weights objects, or null.

@@ -1,7 +1,7 @@
 //! The file system as the OHTTP state needs it: the directory of the anti-rollback and relay
-//! weights state, and the relay weights state file. A capability the entry points hand to the
-//! configuration code ([`SystemStateFiles`] there), so that the code that decides makes no file
-//! system call of its own.
+//! weights state, the relay weights state file, and the removal of an unreadable anti-rollback
+//! state. A capability the entry points hand to the configuration code ([`SystemStateFiles`]
+//! there), so that the code that decides makes no file system call of its own.
 
 use std::path::Path;
 
@@ -15,6 +15,9 @@ pub(crate) trait StateFiles: Sync {
     /// Opens the relay weights state file at `path` (created on its first write; the lock of its
     /// one writer is taken here).
     fn open_relay_weights(&self, path: &Path) -> Result<FileRelayWeightsStorage, StorageError>;
+
+    /// Removes the file at `path`; a file that is already gone is no error.
+    fn remove_file(&self, path: &Path) -> std::io::Result<()>;
 }
 
 /// The real file system.
@@ -27,5 +30,12 @@ impl StateFiles for SystemStateFiles {
 
     fn open_relay_weights(&self, path: &Path) -> Result<FileRelayWeightsStorage, StorageError> {
         FileRelayWeightsStorage::open(path)
+    }
+
+    fn remove_file(&self, path: &Path) -> std::io::Result<()> {
+        match std::fs::remove_file(path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            other => other,
+        }
     }
 }

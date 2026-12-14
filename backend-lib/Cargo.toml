@@ -156,6 +156,10 @@ zcash_encoding = "0.5"
 zodl-ohttp-client = { version = "=2.7.0", default-features = false, features = ["unstable-anti-rollback", "unstable-relay-weights-v2"] }
 tonic = "0.14"
 
+# Typed errors of the OHTTP hand-over to the sync engine and of the state repair (the version the
+# graph already resolves).
+thiserror = "2"
+
 # Logging
 log-panics = "2.0.0"
 paranoid-android = "0.2"
@@ -251,9 +255,14 @@ halo2_poseidon = "0.2"
 # from under it (the dual-instance SIGBUS/disk-I/O hazard; see
 # docs/slipstream/android/worklog/ARCHIVE-phases-0-9.md for the full writeup). The engine is
 # the `zodl-slipstream` crate, built against the same librustzcash generation as the rest of this graph (verify
-# with `cargo tree -d` after any bump). 0.7.0 carries the gateway's third-party host lists and the
-# zodl-ohttp-client 2.x its configuration types come from.
-slipstream-core = { package = "zodl-slipstream", version = "=0.7.0", optional = true }
+# with `cargo tree -d` after any bump). 0.8.0 and later take a network's relay list in the sync
+# engine as the SDK's own transport does (a relay drawn per post, the key configuration through
+# every relay in turn). The engine is taken at a revision of its post-quantum work (the
+# `[patch.crates-io]` entry below, until it is released): the hybrid suite and its sender-context
+# pool, the version 2 envelope through the SDK's own verifier (`slipstream/envelope.rs`), version 2
+# relay weights, and TLS on the aws-lc-rs provider of rustls with X25519MLKEM768 offered first
+# (`tls::install_default_crypto_provider`, installed at library load).
+slipstream-core = { package = "zodl-slipstream", version = "=0.8.0", optional = true }
 # The module's owned engine runtime (HOSTING.md §3.1) and the logcat logging layer it wires up.
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"], optional = true }
 
@@ -374,8 +383,13 @@ crate-type = ["staticlib", "cdylib"]
 #zcash_transparent = { git = "https://github.com/zcash/librustzcash", rev = "REPLACE_ME" }
 #zip321 = { git = "https://github.com/zcash/librustzcash", rev = "REPLACE_ME" }
 
+# The sync engine at a revision of its main branch (the post-quantum work merged), which keeps the
+# version 0.8.0 until it is released. A private repository: this entry is removed with the release that carries the work, before
+# any release of this SDK.
+zodl-slipstream = { git = "https://github.com/zodl-inc/slipstream-internal.git", rev = "1f7e4aae56cc0b9c04244c98fc5f5d9c39057c09" }
+
 # Tor hotfix: librustzcash 0.25.0 (branch michal/zcb-0.25.0-arti-0.44) moved to Arti 0.44 (zodl-slipstream
-# comes from crates.io). Arti 0.43's guard sampler
+# is built against the same revision). Arti 0.43's guard sampler
 # returns no guards while the Tor consensus omits its bandwidth-weights line, so Tor never builds a
 # circuit. Every librustzcash crate in the graph is pinned to the same revision, because they
 # depend on each other by path. Remove these pins once a librustzcash release ships Arti 0.44 or later.

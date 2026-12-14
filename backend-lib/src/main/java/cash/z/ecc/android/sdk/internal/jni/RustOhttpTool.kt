@@ -30,6 +30,7 @@ import co.electriccoin.lightwallet.client.OhttpSealedRequest
 import co.electriccoin.lightwallet.client.OhttpSenderPoolStats
 import co.electriccoin.lightwallet.client.OhttpSuite
 import co.electriccoin.lightwallet.client.OhttpVerifiedKey
+import co.electriccoin.lightwallet.client.model.OhttpEnvelopeV2State
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -603,6 +604,8 @@ class RustOhttpTool private constructor() : OhttpCodec {
          *
          * @throws IllegalArgumentException when a value breaks its rule (the message names the field and the
          *   rule, never a value); nothing changes then
+         * @throws IllegalStateException when different settings are set already (in libraries built with the sync
+         *   engine, once the base configuration is installed); nothing changes then
          */
         fun configureEnvelopeV2Native(
             stateDirectory: String?,
@@ -643,8 +646,47 @@ class RustOhttpTool private constructor() : OhttpCodec {
          */
         fun poolWarmNative() = nativePoolWarm()
 
-        /** Drops every prepared sender context and stops refilling until the next [poolWarmNative]. */
+        /**
+         * Drops every prepared sender context and stops refilling until the next [poolWarmNative]; the sync
+         * engine's pool too (it fills again at its next key load or request).
+         */
         fun poolClearNative() = nativePoolClear()
+
+        /**
+         * The condition of testnet's ([isTestnet] true) or mainnet's version 2 anti-rollback state, read from its
+         * storage now; the same for the SDK's transport and the sync engine. The library must be loaded.
+         */
+        @ExperimentalPostQuantumOhttp
+        fun envelopeV2StateNative(isTestnet: Boolean): OhttpEnvelopeV2State =
+            OhttpEnvelopeV2State.of(nativeEnvelopeV2State(isTestnet))
+
+        /**
+         * Removes the network's anti-rollback state only when it is unreadable; returns whether it did. The
+         * library must be loaded.
+         *
+         * @throws IllegalStateException when the file cannot be removed
+         */
+        @ExperimentalPostQuantumOhttp
+        fun resetUnreadableEnvelopeV2StateNative(isTestnet: Boolean): Boolean =
+            nativeResetUnreadableEnvelopeV2State(isTestnet)
+
+        /**
+         * The sync engine's sealing statistics as one JSON object (counts and durations only). Only libraries
+         * built with the OHTTP trace feature have the entry point.
+         *
+         * @throws UnsatisfiedLinkError in any other library
+         */
+        @ExperimentalPostQuantumOhttp
+        fun engineSealStatsNative(): String = nativeEngineSealStats()
+
+        /**
+         * Starts the sync engine's sealing statistics afresh. Only libraries built with the OHTTP trace feature
+         * have the entry point.
+         *
+         * @throws UnsatisfiedLinkError in any other library
+         */
+        @ExperimentalPostQuantumOhttp
+        fun engineSealStatsResetNative() = nativeEngineSealStatsReset()
 
         /**
          * Times [iterations] sealings of each kind, in nanoseconds: classic inline p50/p95, hybrid inline
@@ -701,6 +743,20 @@ class RustOhttpTool private constructor() : OhttpCodec {
 
         @JvmStatic
         private external fun nativePoolClear()
+
+        @JvmStatic
+        private external fun nativeEnvelopeV2State(isTestnet: Boolean): Int
+
+        @JvmStatic
+        private external fun nativeResetUnreadableEnvelopeV2State(isTestnet: Boolean): Boolean
+
+        /** Only in libraries built with the OHTTP trace feature. */
+        @JvmStatic
+        private external fun nativeEngineSealStats(): String
+
+        /** Only in libraries built with the OHTTP trace feature. */
+        @JvmStatic
+        private external fun nativeEngineSealStatsReset()
 
         @JvmStatic
         private external fun nativeSealBenchmark(iterations: Int): LongArray
