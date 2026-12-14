@@ -383,10 +383,10 @@ crate-type = ["staticlib", "cdylib"]
 #zcash_transparent = { git = "https://github.com/zcash/librustzcash", rev = "REPLACE_ME" }
 #zip321 = { git = "https://github.com/zcash/librustzcash", rev = "REPLACE_ME" }
 
-# The sync engine at a revision of its post-quantum branch, which keeps the version 0.8.0 until it is
-# released. A private repository: this entry is removed with the release that carries the work, before
+# The sync engine at a revision of its main branch (the post-quantum work merged), which keeps the
+# version 0.8.0 until it is released. A private repository: this entry is removed with the release that carries the work, before
 # any release of this SDK.
-zodl-slipstream = { git = "https://github.com/zodl-inc/slipstream-internal.git", rev = "78d60740bf25f756ca6ba1101482c6bed3b14604" }
+zodl-slipstream = { git = "https://github.com/zodl-inc/slipstream-internal.git", rev = "1f7e4aae56cc0b9c04244c98fc5f5d9c39057c09" }
 
 # Tor hotfix: librustzcash 0.25.0 (branch michal/zcb-0.25.0-arti-0.44) moved to Arti 0.44 (zodl-slipstream
 # is built against the same revision). Arti 0.43's guard sampler

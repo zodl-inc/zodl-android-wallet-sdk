@@ -9880,7 +9880,7 @@ dependencies = [
 [[package]]
 name = "zodl-slipstream"
 version = "0.8.0"
-source = "git+https://github.com/zodl-inc/slipstream-internal.git?rev=78d60740bf25f756ca6ba1101482c6bed3b14604#78d60740bf25f756ca6ba1101482c6bed3b14604"
+source = "git+https://github.com/zodl-inc/slipstream-internal.git?rev=1f7e4aae56cc0b9c04244c98fc5f5d9c39057c09#1f7e4aae56cc0b9c04244c98fc5f5d9c39057c09"
 dependencies = [
  "arti-client",
  "aws-lc-rs",

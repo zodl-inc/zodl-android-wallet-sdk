@@ -725,7 +725,7 @@ pub extern "C" fn Java_com_zodl_slipstream_SlipstreamNative_version<'local>(
         let stamp = format!(
             "slipstream-android {} (engine {})",
             option_env!("SLIPSTREAM_AAR_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")),
-            option_env!("SLIPSTREAM_ENGINE_TAG").unwrap_or("v0.8.0+78d60740"),
+            option_env!("SLIPSTREAM_ENGINE_TAG").unwrap_or("v0.8.0+1f7e4aae"),
         );
         Ok(env.new_string(stamp)?.into_raw())
     });
