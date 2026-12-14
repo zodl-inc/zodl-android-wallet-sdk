@@ -49,15 +49,17 @@ import java.util.concurrent.atomic.AtomicInteger
  * A [Synchronizer] that fakes the post-quantum transparent migration on top of a real one, until core can do it.
  *
  * Everything not related to PQ goes to [inner]. For PQ it answers [getPqTransparentAddress] with [inner]'s address
- * when there is one and a fixed address otherwise, builds a synthetic [Proposal] in [proposePqMigration], intercepts
- * [createProposedTransactions] for the proposals it minted, and overlays [walletBalances] and [allTransactions] with
- * the effect of the fake move: the drawn funds leave their pools at once, arrive as `pqTransparent.pending` and become
- * `pqTransparent.spendable` after [confirmationDelayMillis]. Nothing reaches the chain.
+ * when there is one and a fixed address otherwise, builds a synthetic [Proposal] in [proposePqMigration] and prices it
+ * in [getPqMoveFee], intercepts [createProposedTransactions] for the proposals it minted, and overlays [walletBalances]
+ * and [allTransactions] with the effect of the fake move: the drawn funds leave their pools at once, arrive as
+ * `pqTransparent.pending` and become `pqTransparent.spendable` after [confirmationDelayMillis]. Nothing reaches the
+ * chain.
  *
  * On mainnet, where the move is not supported, the mock fakes nothing: it answers like `SdkSynchronizer` does while
- * the move is not available. [getPqTransparentAddress] returns `null`, [proposePqMigration] and [provisionPqReceivers]
- * throw [TransactionEncoderException.PqMigrationNotActiveException], and no demo transparent balance is added. Only
- * [getQuantumSafeConditions] keeps its fake `isUpgradeActive`, and it reports the network as not supported.
+ * the move is not available. [getPqTransparentAddress] returns `null`, [proposePqMigration], [getPqMoveFee] and
+ * [provisionPqReceivers] throw [TransactionEncoderException.PqMigrationNotActiveException], and no demo transparent
+ * balance is added. Only [getQuantumSafeConditions] keeps its fake `isUpgradeActive`, and it reports the network as
+ * not supported.
  *
  * The mock recognises its proposals by object identity, because [Proposal] has no `equals`/`hashCode`: callers must
  * pass back the same instance [proposePqMigration] returned.
@@ -94,6 +96,13 @@ class PqMockSynchronizer(
         val accountUuid: AccountUuid,
         val drawn: Map<TransactionPool, Zatoshi>,
         val received: Zatoshi,
+        val fee: Zatoshi
+    )
+
+    /** A move [priceMove] priced: where it goes, what it draws from each pool and its fee. */
+    private data class PricedMove(
+        val address: String,
+        val drawn: Map<TransactionPool, Zatoshi>,
         val fee: Zatoshi
     )
 
@@ -236,9 +245,8 @@ class PqMockSynchronizer(
      * (a PQ input is expensive, see the `proposal` row of docs/pq-core-dependencies.md) and, for a partial shielded
      * move, change back to Ironwood.
      *
-     * The proposal pays the address [getPqTransparentAddress] resolves. The balance is read fresh from [inner], not
-     * from the cached [walletBalances] value, which can lag right after a start or sync. The fee is [moveFee] at
-     * [nextBlockTargetHeight] of [inner]'s chain tip.
+     * The proposal pays the address [getPqTransparentAddress] resolves and charges the fee [priceMove] finds, the
+     * same one [getPqMoveFee] answers for these [sources].
      *
      * A new proposal means the account gave up retrying its failed moves, so the transactions of those and their
      * proposals are forgotten: they can no longer be submitted and turn a failed move into a moved one.
@@ -250,15 +258,7 @@ class PqMockSynchronizer(
         account: Account,
         sources: Map<TransactionPool, PqDraw>
     ): Proposal {
-        val address =
-            getPqTransparentAddress(account) ?: throw TransactionEncoderException.PqMigrationNotActiveException
-        val balance =
-            overlay(inner.walletBalances.value, state.value)?.get(account.accountUuid)
-                ?: throw TransactionEncoderException.ProposalSyncRequiredException(
-                    IllegalStateException("Balances are not known yet")
-                )
-        val drawn = validatePqSources(sources) { spendableOf(balance, it) }
-        val fee = moveFee(inner.network, nextBlockTargetHeight(inner.networkHeight.value, inner.network))
+        val (address, drawn, fee) = priceMove(account, sources)
         val total = drawn.values.sumOf { it.value }
         if (total <= fee.value) throw TransactionEncoderException.PqMigrationAmountBelowFeeException
         val received = Zatoshi(total - fee.value)
@@ -273,6 +273,42 @@ class PqMockSynchronizer(
         dropFailed(account.accountUuid)
         minted[proposal] = Minted(account.accountUuid, drawn, received, fee)
         return proposal
+    }
+
+    /**
+     * RUST-PQ(move-fee): core prices the move here (see `SdkSynchronizer`). The mock answers [priceMove]'s fee, the one
+     * [proposePqMigration] charges, also for amounts below it.
+     */
+    override suspend fun getPqMoveFee(
+        account: Account,
+        sources: Map<TransactionPool, PqDraw>
+    ): Zatoshi = priceMove(account, sources).fee
+
+    /**
+     * Prices a move of [sources] for [account], for [proposePqMigration] and [getPqMoveFee] alike.
+     *
+     * The move pays the address [getPqTransparentAddress] resolves. The balance is read fresh from [inner], not from
+     * the cached [walletBalances] value, which can lag right after a start or sync. The fee is [moveFee] at
+     * [nextBlockTargetHeight] of [inner]'s chain tip. Whether the fee leaves anything to arrive is the caller's
+     * question.
+     *
+     * @throws TransactionEncoderException.PqMigrationNotActiveException when there is no address, as on mainnet
+     * @throws TransactionEncoderException.ProposalSyncRequiredException while the balances are not known
+     */
+    private suspend fun priceMove(
+        account: Account,
+        sources: Map<TransactionPool, PqDraw>
+    ): PricedMove {
+        val address =
+            getPqTransparentAddress(account) ?: throw TransactionEncoderException.PqMigrationNotActiveException
+        val balance =
+            overlay(inner.walletBalances.value, state.value)?.get(account.accountUuid)
+                ?: throw TransactionEncoderException.ProposalSyncRequiredException(
+                    IllegalStateException("Balances are not known yet")
+                )
+        val drawn = validatePqSources(sources) { spendableOf(balance, it) }
+        val fee = moveFee(inner.network, nextBlockTargetHeight(inner.networkHeight.value, inner.network))
+        return PricedMove(address, drawn, fee)
     }
 
     /** Forgets the failed transactions of [accountUuid] and the proposals no other transaction of the mock uses. */
