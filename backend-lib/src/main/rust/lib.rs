@@ -1241,7 +1241,7 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_quantumSa
 }
 
 /// The JVM class thrown when a Quantum Safe condition does not hold for the account (see
-/// [`quantum_safe::receivers::PqReceiversError::is_unavailable`]). Its `(String)` constructor is
+/// [`quantum_safe::receivers::PqReceiversError::unavailable`]). Its `(String)` constructor is
 /// part of the JNI contract with the Kotlin class.
 const QUANTUM_SAFE_UNAVAILABLE_EXCEPTION_CLASS: &str =
     "cash/z/ecc/android/sdk/internal/jni/QuantumSafeUnavailableException";
@@ -1252,7 +1252,12 @@ fn throw_if_quantum_safe_unavailable(
     env: &mut JNIEnv,
     error: &quantum_safe::receivers::PqReceiversError,
 ) {
-    if error.is_unavailable() {
+    if let Some(
+        quantum_safe::receivers::Unavailable::NotSeedAccount
+        | quantum_safe::receivers::Unavailable::UpgradeInactive
+        | quantum_safe::receivers::Unavailable::UnsupportedNetwork,
+    ) = error.unavailable()
+    {
         utils::exception::throw_with_message(
             env,
             QUANTUM_SAFE_UNAVAILABLE_EXCEPTION_CLASS,

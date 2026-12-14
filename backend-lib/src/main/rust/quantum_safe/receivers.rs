@@ -41,6 +41,7 @@ mod tests;
 ///
 /// No variant and no message carries the seed or any key material.
 #[derive(Debug)]
+#[non_exhaustive]
 pub(crate) enum PqReceiversError {
     /// The wallet has no such account.
     UnknownAccount,
@@ -58,14 +59,31 @@ pub(crate) enum PqReceiversError {
     Wallet(SqliteClientError),
 }
 
+/// Which Quantum Safe condition does not hold for the account, so that the move is not available
+/// for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Unavailable {
+    /// The account is imported from a viewing key.
+    NotSeedAccount,
+    /// NU8 is not active at the block after the wallet's chain tip, or the wallet has not scanned.
+    UpgradeInactive,
+    /// The network is mainnet.
+    UnsupportedNetwork,
+}
+
 impl PqReceiversError {
-    /// Whether the error says the move is not available for the account, rather than that
-    /// something failed: the Kotlin SDK reports these as its "not active" exception.
-    pub(crate) fn is_unavailable(&self) -> bool {
-        matches!(
-            self,
-            Self::NotSeedAccount | Self::UpgradeInactive | Self::UnsupportedNetwork
-        )
+    /// The condition that does not hold when the error says the move is not available for the
+    /// account, or `None` when something failed instead: the Kotlin SDK reports the former as its
+    /// "not active" exception.
+    pub(crate) fn unavailable(&self) -> Option<Unavailable> {
+        match self {
+            Self::NotSeedAccount => Some(Unavailable::NotSeedAccount),
+            Self::UpgradeInactive => Some(Unavailable::UpgradeInactive),
+            Self::UnsupportedNetwork => Some(Unavailable::UnsupportedNetwork),
+            Self::UnknownAccount | Self::SeedMismatch | Self::Derivation(_) | Self::Wallet(_) => {
+                None
+            }
+        }
     }
 }
 

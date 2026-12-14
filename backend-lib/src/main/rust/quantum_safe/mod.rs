@@ -64,6 +64,7 @@ pub(crate) struct QuantumSafeConditions {
 
 /// Why [`quantum_safe_conditions`] could not compute the conditions.
 #[derive(Debug)]
+#[non_exhaustive]
 pub(crate) enum ConditionsError<E> {
     /// The wallet has no such account.
     UnknownAccount,

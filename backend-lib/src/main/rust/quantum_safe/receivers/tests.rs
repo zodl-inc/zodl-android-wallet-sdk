@@ -178,7 +178,7 @@ fn another_seed_is_refused_and_stores_nothing() {
     .unwrap_err();
 
     assert!(matches!(error, PqReceiversError::SeedMismatch), "{error:?}");
-    assert!(!error.is_unavailable());
+    assert_eq!(error.unavailable(), None);
     assert!(missing_receivers(&st));
     assert_eq!(address(&mut st).unwrap(), None);
 }
@@ -211,7 +211,7 @@ fn an_imported_account_is_not_provisioned() {
         matches!(error, PqReceiversError::NotSeedAccount),
         "{error:?}"
     );
-    assert!(error.is_unavailable());
+    assert_eq!(error.unavailable(), Some(Unavailable::NotSeedAccount));
 
     let error = pq_address(st.wallet_mut().db_mut(), &nu8_network(), imported).unwrap_err();
     assert!(
@@ -237,7 +237,7 @@ fn nothing_is_provisioned_before_nu8() {
         matches!(error, PqReceiversError::UpgradeInactive),
         "{error:?}"
     );
-    assert!(error.is_unavailable());
+    assert_eq!(error.unavailable(), Some(Unavailable::UpgradeInactive));
     assert!(missing_receivers(&st));
 
     let error = pq_address(
@@ -281,7 +281,7 @@ fn nothing_is_provisioned_on_mainnet() {
         matches!(error, PqReceiversError::UnsupportedNetwork),
         "{error:?}"
     );
-    assert!(error.is_unavailable());
+    assert_eq!(error.unavailable(), Some(Unavailable::UnsupportedNetwork));
     assert!(missing_receivers(&st));
 
     let error = pq_address(st.wallet_mut().db_mut(), &Network::MainNetwork, account).unwrap_err();
