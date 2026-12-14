@@ -13,6 +13,7 @@ import co.electriccoin.lightwallet.client.ExperimentalPostQuantumOhttp
  * @property code the value the native library returns for it
  */
 @ExperimentalPostQuantumOhttp
+@Suppress("MagicNumber")
 enum class OhttpEnvelopeV2State(
     val code: Int,
 ) {
