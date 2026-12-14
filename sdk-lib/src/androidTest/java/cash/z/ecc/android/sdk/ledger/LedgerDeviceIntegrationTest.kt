@@ -58,7 +58,7 @@ class LedgerDeviceIntegrationTest {
             val p1 = apdu[2].toInt() and 0xFF
             val data =
                 when (ins) {
-                    INS_GET_FIRMWARE_VERSION -> byteArrayOf(0x38, 0x30, 3, 9, 3, 2, 3, 22)
+                    INS_GET_FIRMWARE_VERSION -> byteArrayOf(0x38, 0x30, 3, 12, 0, 2, 3, 22)
                     INS_GET_WALLET_PUBLIC_KEY -> walletPublicKeyReply()
                     INS_GET_VK -> vkChunk(first = p1 != P1_CONTINUE)
                     INS_GET_SHIELD_ADDR -> lengthPrefixed(address.toByteArray())
@@ -117,7 +117,17 @@ class LedgerDeviceIntegrationTest {
             assertEquals(pairing.binding.deviceIdentity, ledger.deviceIdentity())
             val identity = pairing.binding.deviceIdentity
             assertEquals(identity, LedgerDeviceIdentity.new(identity.encoding))
-            assertEquals(LedgerAppVersion(3, 9, 3, supportsPczt = true), pairing.appVersion)
+            assertEquals(
+                LedgerAppVersion(
+                    3,
+                    12,
+                    0,
+                    supportsPczt = true,
+                    supportsAccountExtension = true,
+                    supportsUserAddressExtension = true
+                ),
+                pairing.appVersion
+            )
             assertFalse(pairing.binding.toString().contains("tpk0-"))
             // The export request waits on the user; the continuations do not.
             assertNull(device.timeouts[2])
@@ -245,7 +255,16 @@ class LedgerDeviceIntegrationTest {
                     pczt = Pczt(byteArrayOf(1, 2, 3)),
                     deviceIdentity = LedgerDeviceIdentity("tpk0-invalid"),
                     zip32AccountIndex = account,
-                    firmwareVersionReply = byteArrayOf(0x38, 0x30, 3, 9, 3, 2, 3, 22, 0x90.toByte(), 0x00)
+                    firmwareVersionReply = byteArrayOf(0x38, 0x30, 3, 12, 0, 2, 3, 22, 0x90.toByte(), 0x00),
+                    // Read across JNI before the identity is checked, so this also exercises the
+                    // sibling account's field reads.
+                    siblingAccounts =
+                        listOf(
+                            LedgerSiblingAccount(
+                                accountUuid = AccountUuid.new(ByteArray(16) { 1 }),
+                                zip32AccountIndex = Zip32AccountIndex.new(1)
+                            )
+                        )
                 )
             }
         }
@@ -257,7 +276,7 @@ class LedgerDeviceIntegrationTest {
             LedgerAccountPairing(
                 ufvk = UnifiedFullViewingKey("uviewtest1secret"),
                 binding = LedgerAccountBinding(LedgerDeviceIdentity("tpk0-" + "a".repeat(64)), account),
-                appVersion = LedgerAppVersion(3, 9, 3, supportsPczt = true)
+                appVersion = LedgerAppVersion(3, 12, 0, supportsPczt = true)
             )
         assertFalse(pairing.toString().contains("uviewtest1secret"))
         assertFalse(pairing.toString().contains("a".repeat(64)))

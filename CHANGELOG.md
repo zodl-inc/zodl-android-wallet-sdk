@@ -42,6 +42,17 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `createUnsignedTransferPczts` and `createUnsignedPreparationPczts`. Nothing is signed or stored; propose again.
   Its message still contains `StalePlan` (the native failure text follows a fixed lead-in), so callers that match
   on the message keep working.
+- `LedgerSiblingAccount(accountUuid, zip32AccountIndex)` (package `cash.z.ecc.android.sdk.ledger`): another account of
+  the same Ledger device in the wallet, passed as `siblingAccounts` to `Synchronizer.signPcztWithLedger`. An output
+  paying one of them is shown on the device as that account rather than as an address. The SDK reads each account's
+  viewing key from the wallet; an account that is not in the wallet, is not tagged `Account.LEDGER_KEY_SOURCE`, has
+  no Orchard key, or has an index above 100 fails the call with `LedgerException.InvalidInput` before any device I/O.
+  The signing account is ignored if listed.
+- `LedgerAppVersion.supportsUserAddressExtension` (Zcash app 3.11.0 or later: the device can show the whole unified
+  address the user entered) and `LedgerAppVersion.supportsAccountExtension` (3.10.0 or later: the device can show an
+  output paying another account of the same device as that account). `LedgerDevice.appVersion()` and
+  `LedgerAccountPairing.appVersion` report them. Both are true for every app the SDK pairs with, which is 3.12.0 or
+  later.
 
 ### Deprecated
 - `Zip317.marginalFee()` without arguments. It keeps returning 5,000 zatoshi, the marginal fee before ZIP 2009,
@@ -112,6 +123,42 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   output yet.
 - `ConsensusBranchId` has a new `NU8` value (`0x42E13092`), so `validateConsensusBranch` recognises NU8 on both
   sides. An exhaustive `when` over `ConsensusBranchId` needs a branch for it.
+- Ledger: the oldest Zcash app the SDK pairs with and signs with is 3.12.0, the first that accepts the NU8 consensus
+  branch (`0x42E13092`). Pairing (`LedgerDevice`) and `Synchronizer.signPcztWithLedger` refuse an older app with
+  `LedgerException.AppTooOld` before a transaction byte is sent; the wallet should ask the user to update the Zcash
+  app on the Ledger in Ledger Live. `LedgerAppVersion.supportsPczt` is false below 3.12.0. An app newer than 3.12.0,
+  the engine's firmware pin, is accepted and held to the pinned version's limits (`DeviceBounds::V3_12_0`), narrowed
+  to the extensions and consensus branches its version reports: it signs a transaction built for NU8 as 3.12.0 does,
+  reviews a memo the device shows as a hash (one with a line break or a non-ASCII character), and is told about the
+  device's other accounts. A memo the device would show as a hash is never refused as `AppTooOld` any more: every
+  app the SDK accepts reviews one, so if the engine refuses it, the refusal is `TransactionNotSignable`. An output
+  paying a unified address the user entered is shown on the device as that whole address. Signing fails before any
+  device I/O, with the new `LedgerException.UserAddressRefused`, when an output records an address the user entered
+  (as `createPcztFromProposal` records the address of each payment) that is not a Zcash address for the network, or
+  does not contain the receiver the output pays.
+- The Ledger engine (`pczt_ledger`) comes from zodl-inc/pczt-ledger `e4518751` (side branch
+  `feature/firmware-3.12.0-lrz-5cb957b`): `feature/firmware-3.12.0` at `74bed962`, the firmware pin at Zcash app 3.12.0
+  built against the same librustzcash revision as the rest of the backend, plus that branch's refusal of unreviewed
+  zero-valued outputs. `feature/firmware-3.12.0` has since moved to librustzcash `e7a3eb01`; the pin moves to its
+  merged head once the backend is on `e7a3eb01`. This revision is not released. With it,
+  `Synchronizer.signPcztWithLedger` refuses with `LedgerException.TransactionNotSignable`, before any device I/O:
+  - a transaction that moves value into the Orchard pool under NU6.3, NU7 or NU8, which close the pool to deposits;
+  - a zero-valued output to another address, because the app doesn't show it: from Zcash app 3.11.1 the device
+    signs such an output without showing it or its memo. This comes ahead of `OutputNotReviewable`, since no app
+    version shows one. Padding and zero-valued change are not affected.
+- `LedgerException` gains the subclasses `UserAddressRefused` and `OutputNotReviewable`: an exhaustive `when` over
+  `LedgerException` stops compiling until both are handled. Neither is restartable, and their `reason` names outputs,
+  never an address. `UserAddressRefused` means the transaction has to be built again. `OutputNotReviewable` means
+  the connected app version cannot review an output: it pays another account of the same device in a way only a
+  newer app can show, carries an output extension the app does not read, or the transaction names more of the
+  device's other accounts than the app accepts. When several rules are broken at once, the exception is chosen in this
+  order: `AppTooOld` (only when updating the app is all that stands in the way), `UserAddressRefused`,
+  `TransactionNotSignable` for a zero-valued output to another address, `OutputNotReviewable`, `InvalidInput` (an
+  account passed in `siblingAccounts` that is the account being spent), then `TransactionNotSignable`.
+- `Synchronizer.signPcztWithLedger(pczt, accountUuid, binding, transport, siblingAccounts, onProgress)` takes the new
+  `siblingAccounts: List<LedgerSiblingAccount> = emptyList()` before `onProgress`. Calls with named arguments or a
+  trailing `onProgress` lambda compile unchanged; a call passing `onProgress` as the fifth positional argument must
+  name it. Any `Synchronizer` implementation or test fake must add the parameter to its override.
 
 ### Fixed
 - Submitting a transaction checked its consensus branch against the NU7 boundary only. Past the testnet NU8
@@ -123,6 +170,9 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in (NU8 too, not only NU7): a possibly sent NU7 transaction waits for the scan to reach the block before NU8, and
   `InterruptedByNetworkUpgrade` reports that upgrade's activation height. A transfer scheduled past a later
   upgrade's activation, and so built for that upgrade's branch, no longer interrupts the run before the upgrade.
+- `LedgerSigningProgress.AwaitingReviewOnDevice` is reported only for the transaction review. From Zcash app 3.11.x
+  the device also waits for the user to check another account of the device that an output pays, mid-stream, and that
+  wait no longer reports the review.
 
 ## [8.3.0] - 2026-12-08
 
