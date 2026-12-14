@@ -4,10 +4,8 @@ import cash.z.ecc.android.sdk.internal.model.JniQuantumSafeConditions
 
 /**
  * The three conditions for the move to a post-quantum (Quantum Safe) address to be available for an account, as the
- * wallet reports them through `Synchronizer.getQuantumSafeConditions`.
- *
- * The conditions do not depend on librustzcash being able to build the move, so the move can stay unavailable
- * (`Synchronizer.getPqTransparentAddress` answers `null`) while every condition holds.
+ * wallet reports them through `Synchronizer.getQuantumSafeConditions`, which also explains why the move can stay
+ * unavailable while every condition holds.
  *
  * The constructor is public so that tests and app-side simulators can build conditions; the SDK's own values come
  * from the wallet.

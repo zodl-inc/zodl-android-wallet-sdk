@@ -485,8 +485,6 @@ interface Synchronizer {
      * `Synchronizer` implementations keep compiling. An implementation whose wallet is opened asynchronously can also
      * throw its own not-ready exception while the wallet cannot be read yet; see its documentation.
      *
-     * @param account the account to ask about.
-     *
      * @throws RustLayerException.QuantumSafeConditionsException when [account] is not in the wallet, or the wallet
      * cannot be read
      * @throws TransactionEncoderException.PqMigrationNotActiveException from the default implementation, for a
@@ -521,8 +519,6 @@ interface Synchronizer {
      *
      * This is a stand-in until librustzcash can store post-quantum receivers: the SDK's own synchronizer always
      * throws [TransactionEncoderException.PqMigrationNotActiveException], and so does the default implementation.
-     *
-     * RUST-PQ(provision), UPSTREAM(lrz): store post-quantum receivers (zcash/librustzcash#3586, COR-3356).
      *
      * @param account the account to provision.
      * @param seed the seed [account] was derived from. It is secret material: never log it, put it in an exception
@@ -812,9 +808,8 @@ interface Synchronizer {
      *         [cash.z.ecc.android.sdk.exception.proposalTooLargeReason] on it returns the
      *         [TransactionEncoderException.ProposalTooLargeException].
      *
-     * UPSTREAM(lrz): spend post-quantum transparent coins (COR-3360). Signing them will need post-quantum keys
-     * derived from the seed (ZIP 333), which a [UnifiedSpendingKey] does not carry, so spending post-quantum coins
-     * will need more than [usk].
+     * Spending post-quantum transparent coins will need post-quantum keys derived from the seed (ZIP 333), which a
+     * [UnifiedSpendingKey] does not carry, so it will need more than [usk].
      */
     suspend fun createProposedTransactions(
         proposal: Proposal,

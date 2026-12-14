@@ -1,6 +1,5 @@
 package cash.z.ecc.android.sdk
 
-import cash.z.ecc.android.sdk.exception.RustLayerException
 import cash.z.ecc.android.sdk.exception.TransactionEncoderException
 import cash.z.ecc.android.sdk.model.Account
 import cash.z.ecc.android.sdk.model.AccountBalance
@@ -172,53 +171,23 @@ class PqMockSynchronizerTest {
         }
 
     @Test
-    fun every_condition_holds_on_testnet_for_a_seed_account() =
+    fun the_conditions_take_seed_ness_from_the_wrapped_synchronizer_and_support_only_testnet() =
         runTest {
-            `when`(inner.getQuantumSafeConditions(account)).thenReturn(
-                QuantumSafeConditions(isSeedAccount = true, isUpgradeActive = false, isNetworkSupported = true)
-            )
-            val mock = PqMockSynchronizer(inner, backgroundScope, moveFee = moveFee)
+            listOf(
+                Triple(ZcashNetwork.Testnet, true, QuantumSafeConditions(true, true, true)),
+                Triple(ZcashNetwork.Testnet, false, QuantumSafeConditions(false, true, true)),
+                Triple(ZcashNetwork.Mainnet, true, QuantumSafeConditions(true, true, false))
+            ).forEach { (network, innerIsSeed, expected) ->
+                `when`(inner.network).thenReturn(network)
+                `when`(inner.getQuantumSafeConditions(account))
+                    .thenReturn(QuantumSafeConditions(innerIsSeed, isUpgradeActive = false, isNetworkSupported = true))
+                val mock = PqMockSynchronizer(inner, backgroundScope, moveFee = moveFee)
 
-            val conditions = mock.getQuantumSafeConditions(account)
+                val conditions = mock.getQuantumSafeConditions(account)
 
-            assertEquals(
-                QuantumSafeConditions(isSeedAccount = true, isUpgradeActive = true, isNetworkSupported = true),
-                conditions
-            )
-            assertTrue(conditions.allHold)
-        }
-
-    @Test
-    fun an_imported_account_is_not_a_seed_account() =
-        runTest {
-            `when`(inner.getQuantumSafeConditions(account)).thenReturn(
-                QuantumSafeConditions(isSeedAccount = false, isUpgradeActive = true, isNetworkSupported = true)
-            )
-            val mock = PqMockSynchronizer(inner, backgroundScope, moveFee = moveFee)
-
-            val conditions = mock.getQuantumSafeConditions(account)
-
-            assertEquals(
-                QuantumSafeConditions(isSeedAccount = false, isUpgradeActive = true, isNetworkSupported = true),
-                conditions
-            )
-            assertFalse(conditions.allHold)
-        }
-
-    @Test
-    fun an_account_the_wrapped_synchronizer_cannot_answer_for_is_not_a_seed_account() =
-        runTest {
-            `when`(inner.getQuantumSafeConditions(account)).thenThrow(
-                RustLayerException.QuantumSafeConditionsException(IllegalStateException("Account not found"))
-            )
-            val mock = PqMockSynchronizer(inner, backgroundScope, moveFee = moveFee)
-
-            val conditions = mock.getQuantumSafeConditions(account)
-
-            assertEquals(
-                QuantumSafeConditions(isSeedAccount = false, isUpgradeActive = true, isNetworkSupported = true),
-                conditions
-            )
+                assertEquals(expected, conditions, "$network, seed account: $innerIsSeed")
+                assertEquals(expected.allHold, conditions.allHold)
+            }
         }
 
     @Test

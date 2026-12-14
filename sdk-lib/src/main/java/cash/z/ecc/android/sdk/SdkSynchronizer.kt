@@ -1268,14 +1268,12 @@ class SdkSynchronizer private constructor(
         isMoveBuildable: Boolean = QuantumSafeGate.IS_MOVE_BUILDABLE
     ): Boolean {
         if (!isMoveBuildable) return false
-        val conditions =
-            try {
-                getQuantumSafeConditions(account)
-            } catch (e: RustLayerException.QuantumSafeConditionsException) {
-                Twig.warn { "Unable to read the Quantum Safe conditions: ${e.cause?.let { it::class.simpleName }}" }
-                null
-            }
-        return conditions?.allHold == true
+        return try {
+            getQuantumSafeConditions(account).allHold
+        } catch (e: RustLayerException.QuantumSafeConditionsException) {
+            Twig.warn { "Unable to read the Quantum Safe conditions: ${e.cause?.let { it::class.simpleName }}" }
+            false
+        }
     }
 
     /**
