@@ -775,7 +775,7 @@ sealed class TransactionEncoderException(
     data class ProposalInvalidAmountException(
         val rootCause: Throwable
     ) : TransactionEncoderException(
-            "The proposal could not be created because an amount is below the smallest its output may carry",
+            "The proposal could not be created because an amount is below the smallest amount its output may carry",
             rootCause
         )
 

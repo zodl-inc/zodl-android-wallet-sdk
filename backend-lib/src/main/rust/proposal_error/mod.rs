@@ -121,7 +121,10 @@ impl fmt::Display for ProposalRejection {
                 write!(f, "The recipient has no receiver this wallet can pay")
             }
             ProposalRejection::InvalidAmount => {
-                write!(f, "The amount is below the smallest its output may carry")
+                write!(
+                    f,
+                    "The amount is below the smallest amount its output may carry"
+                )
             }
             ProposalRejection::SyncRequired => {
                 write!(f, "The wallet must sync before proposing a transaction")

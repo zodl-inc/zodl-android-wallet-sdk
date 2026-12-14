@@ -41,10 +41,15 @@ fn outside_pq_receiver() -> unified::PqP2shReceiver {
     unified::PqP2shReceiver::from_parts(unified::PqScheme::BONSAI, [0x5A; 32])
 }
 
-/// An Orchard receiver of an account outside the test wallets.
-fn outside_orchard() -> orchard::Address {
+/// The Orchard full viewing key of an account outside the test wallets.
+fn outside_orchard_fvk() -> orchard::keys::FullViewingKey {
     let key = orchard::keys::SpendingKey::from_bytes([9; 32]).expect("a valid spending key");
-    orchard::keys::FullViewingKey::from(&key).address_at(0u32, orchard::keys::Scope::External)
+    orchard::keys::FullViewingKey::from(&key)
+}
+
+/// An Orchard receiver of the account of [`outside_orchard_fvk`].
+fn outside_orchard() -> orchard::Address {
+    outside_orchard_fvk().address_at(0u32, orchard::keys::Scope::External)
 }
 
 /// A Sapling receiver of an account outside the test wallets.
@@ -71,16 +76,16 @@ fn post_quantum_only(network: NetworkType) -> String {
     .encode(&network)
 }
 
-/// A unified address for the test network with an Orchard receiver beside
-/// [`outside_pq_receiver`], the only receiver ZIP 273 lets a producer place beside it.
-fn orchard_and_post_quantum() -> String {
+/// A unified address for `network` with an Orchard receiver beside [`outside_pq_receiver`], the
+/// only receiver ZIP 273 lets a producer place beside it.
+fn orchard_and_post_quantum<P: Parameters>(network: &P) -> String {
     UnifiedAddress::from_pq_p2sh_receiver(
         Some(outside_orchard()),
         outside_pq_receiver(),
         None,
         None,
     )
-    .encode(&TEST_NETWORK)
+    .encode(network)
 }
 
 /// A unified address for the test network from the given receivers.
@@ -112,7 +117,7 @@ fn a_post_quantum_only_address_is_paid_through_a_post_quantum_output() {
 /// address that has one, so the post-quantum receiver beside it is never paid.
 #[test]
 fn an_orchard_receiver_beside_the_post_quantum_one_is_paid_instead() {
-    let address = orchard_and_post_quantum();
+    let address = orchard_and_post_quantum(&TEST_NETWORK);
     assert!(
         matches!(
             Address::decode(&TEST_NETWORK, &address),
@@ -306,6 +311,48 @@ fn a_payment_from_an_orchard_note_to_a_post_quantum_only_address_builds_a_versio
 #[test]
 fn a_payment_from_an_ironwood_note_to_a_post_quantum_only_address_builds_a_version_7_transaction() {
     assert_builds_a_version_7_post_quantum_payment(Received::Ironwood);
+}
+
+/// The wallet's real payment path pays the Orchard receiver of an address that also carries a
+/// post-quantum receiver, through an Orchard or Ironwood output, and builds no post-quantum
+/// output, as [`recipient_route`] reports it.
+#[test]
+fn a_payment_to_an_orchard_and_post_quantum_address_builds_no_post_quantum_output() {
+    let mut st = wallet_with(nu8_network(), &[Received::Orchard(NOTE_VALUE)]);
+    let recipient = orchard_and_post_quantum(st.network());
+    assert_eq!(
+        recipient_route(st.network(), &recipient),
+        RecipientRoute::Other,
+        "precondition: the detector does not route the recipient through a post-quantum output"
+    );
+    let amount = Zatoshis::const_from_u64(NOTE_VALUE / 2);
+
+    let proposal = propose(&mut st, &recipient, amount, None)
+        .unwrap_or_else(|e| panic!("the payment proposes: {e:#}"));
+    let tx = build(&mut st, &proposal);
+
+    if let Some(bundle) = tx.transparent_bundle() {
+        assert!(bundle.pq_outputs().is_empty(), "no post-quantum output");
+        assert!(bundle.vout().is_empty(), "no legacy transparent output");
+    }
+    let recipient_ivk = outside_orchard_fvk().to_ivk(orchard::keys::Scope::External);
+    let received = [tx.orchard_bundle(), tx.ironwood_bundle()]
+        .into_iter()
+        .flatten()
+        .flat_map(|bundle| bundle.decrypt_outputs_with_keys(std::slice::from_ref(&recipient_ivk)))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        received.len(),
+        1,
+        "exactly one Orchard or Ironwood output to the recipient"
+    );
+    let (_, _, note, address, _) = &received[0];
+    assert_eq!(
+        *address,
+        outside_orchard(),
+        "the output pays the recipient's Orchard receiver"
+    );
+    assert_eq!(note.value().inner(), amount.into_u64());
 }
 
 /// The smallest amount a post-quantum output may carry is proposed and built.

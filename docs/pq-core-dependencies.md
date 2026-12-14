@@ -84,7 +84,7 @@ Still missing:
   `ProposalInvalidAmountException` (as it does a zero payment, `PaymentError::ZeroValuedTransparentOutput`).
   `Synchronizer.isPqTransparentAddress(address)` (`pq_recipient` in `backend-lib`) tells the app which addresses the
   wallet pays this way, so it can hide the memo and warn hardware-wallet accounts; the recipient's wallet cannot see
-  or spend such a payment until #3614 lands.
+  or spend such a payment until https://github.com/zcash/librustzcash/pull/3614 lands.
 - Wallet DB storage of PQ keys, receivers and coins: https://github.com/zcash/librustzcash/issues/3536 (open).
 - Fee-included transfer, needed so the fee comes out of what arrives on a partial amount: https://github.com/zcash/librustzcash/pull/3185 (open).
 - PCZT support for V7 and PQ: https://github.com/zcash/librustzcash/pull/3462 (open), https://github.com/zcash/librustzcash/pull/3572 (draft), https://github.com/zcash/librustzcash/issues/3532 (open).

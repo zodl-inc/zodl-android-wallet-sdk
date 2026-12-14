@@ -640,7 +640,8 @@ interface Synchronizer {
      * no receiver this wallet is able to pay; before NU8 that includes a unified address whose only
      * receiver is post-quantum
      * @throws TransactionEncoderException.ProposalInvalidAmountException if a payment to a
-     * post-quantum receiver is below the smallest amount such an output may carry
+     * post-quantum receiver is below the smallest amount such an output may carry, or a zero
+     * payment goes to a recipient paid only through a transparent output
      * @throws TransactionEncoderException.ProposalFromParametersException if the proposal cannot be
      * created for any other reason
      */
@@ -717,7 +718,8 @@ interface Synchronizer {
      * no receiver this wallet is able to pay; before NU8 that includes a unified address whose only
      * receiver is post-quantum
      * @throws TransactionEncoderException.ProposalInvalidAmountException if a payment to a
-     * post-quantum receiver is below the smallest amount such an output may carry
+     * post-quantum receiver is below the smallest amount such an output may carry, or a zero
+     * payment goes to a recipient paid only through a transparent output
      * @throws TransactionEncoderException.ProposalFromParametersException if the proposal cannot
      * be created for any other reason
      */
@@ -755,7 +757,8 @@ interface Synchronizer {
      * no receiver this wallet is able to pay; before NU8 that includes a unified address whose only
      * receiver is post-quantum
      * @throws TransactionEncoderException.ProposalInvalidAmountException if a payment to a
-     * post-quantum receiver is below the smallest amount such an output may carry
+     * post-quantum receiver is below the smallest amount such an output may carry, or a zero
+     * payment goes to a recipient paid only through a transparent output
      * @throws TransactionEncoderException.ProposalFromUriException if the proposal cannot be created
      * for any other reason
      */
