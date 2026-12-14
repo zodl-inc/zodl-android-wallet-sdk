@@ -306,6 +306,33 @@ interface Backend {
     @Throws(RuntimeException::class)
     suspend fun getQuantumSafeConditions(accountUuid: ByteArray): JniQuantumSafeConditions
 
+    /**
+     * Stores the account's post-quantum receivers that the wallet lacks, derived from [seed] under ZIP 333. They are
+     * stored atomically: a failed call stores nothing. Calling it again is harmless. [seed] must be the seed the
+     * account was derived from; the native side erases its copy before it returns and never logs it.
+     *
+     * @throws cash.z.ecc.android.sdk.internal.jni.QuantumSafeUnavailableException when a Quantum Safe condition does
+     * not hold for the account (see [getQuantumSafeConditions])
+     * @throws RuntimeException when the account is not in the wallet, [seed] is not the account's, or the wallet
+     * cannot be read or written
+     */
+    @Throws(RuntimeException::class)
+    suspend fun provisionPqReceivers(
+        accountUuid: ByteArray,
+        seed: ByteArray
+    )
+
+    /**
+     * Returns the account's most recently issued post-quantum-only unified address, issuing the first one from its
+     * stored receivers when none is issued yet, or `null` when [provisionPqReceivers] has not stored them.
+     *
+     * @throws cash.z.ecc.android.sdk.internal.jni.QuantumSafeUnavailableException when a Quantum Safe condition does
+     * not hold for the account (see [getQuantumSafeConditions])
+     * @throws RuntimeException when the account is not in the wallet, or the wallet cannot be read or written
+     */
+    @Throws(RuntimeException::class)
+    suspend fun getPqTransparentAddress(accountUuid: ByteArray): String?
+
     @Throws(RuntimeException::class)
     suspend fun getNextAvailableAddress(
         accountUuid: ByteArray,

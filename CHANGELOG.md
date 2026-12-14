@@ -50,13 +50,18 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   hardware-wallet and view-only accounts are not movable) and reports mainnet as not supported; when the wrapped
   synchronizer cannot answer, it reports the account as not derived from the seed.
 - `Synchronizer.provisionPqReceivers(account, seed: FirstClassByteArray)` stores the account's post-quantum receivers,
-  derived from the seed the account came from. The seed is not kept; do not log it either:
-  `FirstClassByteArray.toString()` prints every byte as hex. `getPqTransparentAddress` needs it to have run first, and
-  calling it again is harmless. `SdkSynchronizer` and `SlipstreamSynchronizer` throw
-  `TransactionEncoderException.PqMigrationNotActiveException` until librustzcash can store post-quantum receivers.
-  `PqMockSynchronizer` succeeds and stores nothing, except on mainnet. `getQuantumSafeConditions` and
-  `provisionPqReceivers` have defaults that throw `PqMigrationNotActiveException`, so other `Synchronizer`
-  implementations keep compiling.
+  derived under ZIP 333 from the seed the account came from; `getPqTransparentAddress` needs it to have run first.
+  Calling it again is harmless, and the receivers are stored atomically: a failed call stores nothing. The seed is not
+  kept; do not log it either: `FirstClassByteArray.toString()` prints every byte as hex. While the move is not
+  available for the account, which `SdkSynchronizer` reports until librustzcash tracks post-quantum coins,
+  `getPqTransparentAddress` answers `null` and `provisionPqReceivers` throws
+  `TransactionEncoderException.PqMigrationNotActiveException`. `SlipstreamSynchronizer` always does;
+  `PqMockSynchronizer` succeeds and stores nothing, except on mainnet. Once the move is available,
+  `provisionPqReceivers` throws `RustLayerException.ProvisionPqReceiversException` for a seed the account was not
+  derived from or a wallet failure, and `getPqTransparentAddress`, declared
+  `@Throws(RustLayerException.GetAddressException::class)`, throws `GetAddressException` for a wallet failure.
+  `getQuantumSafeConditions` and `provisionPqReceivers` have defaults that throw `PqMigrationNotActiveException`, so
+  other `Synchronizer` implementations keep compiling.
 - `AccountBalance.pqTransparent` (`PqTransparentBalance`), `TransactionOverview.pqTransparentReceived`,
   `Proposal.amountDrawnFrom(pool)` and `Proposal.changeAmount()`. The new constructor parameters default, so existing
   calls keep compiling.
@@ -98,8 +103,9 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - `TransactionPool` has a new `PQ_TRANSPARENT` value, so an exhaustive `when` over it needs a branch.
-- `RustLayerException` has new subclasses, `SingleUseAddressGapLimitReachedException` and
-  `QuantumSafeConditionsException`, so an exhaustive `when` over it stops compiling until the new cases are handled.
+- `RustLayerException` has new subclasses, `SingleUseAddressGapLimitReachedException`,
+  `QuantumSafeConditionsException` and `ProvisionPqReceiversException`, so an exhaustive `when` over it stops
+  compiling until the new cases are handled.
   Code that catches `GetAddressException` from `Synchronizer.getSingleUseTransparentAddress` no longer sees a reached
   gap limit: catch the new exception for it.
 - The Rust backend builds on the unreleased librustzcash NU8 pre-release generation (librustzcash `d067be10`:
@@ -109,8 +115,8 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (zodl-inc/pczt-ledger `e23057d3`, the head of pull request #34) and `zcash_voting` (zodl-inc/zcash_voting `bee69b7a`) taken by
   `[patch.crates-io]` git revisions. `voting-circuits` and `voting-crypto-deps` (zodl-inc/voting-circuits `37095fe6`)
   and `zakura-wallet-lib` (zodl-inc/zakura-wallet-libraries `6db36418`) come from git the same way. This state must
-  not be released. The pinned crates now carry ZIP 333 post-quantum transparent key derivation; the SDK does not use
-  it yet. The move also brings:
+  not be released. The pinned crates now carry ZIP 333 post-quantum transparent key derivation, which
+  `provisionPqReceivers` uses. The move also brings:
   - Three wallet database migrations from upstream, `address_reservation_expiry`, `transparent_utxo_queue_backfill`
     and `pq_external_addresses` (the addresses table admits post-quantum receivers), run on the first open. Like the
     earlier one they are irreversible: older builds can no longer open a database a build with them has opened.

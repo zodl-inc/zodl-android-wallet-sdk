@@ -213,6 +213,31 @@ class RustBackend private constructor(
             )
         }
 
+    /**
+     * Runs on [SdkDispatchers.DATABASE_IO], a single thread, so every other database call of the SDK waits while
+     * the receivers are derived.
+     */
+    override suspend fun provisionPqReceivers(
+        accountUuid: ByteArray,
+        seed: ByteArray
+    ) = withContext(SdkDispatchers.DATABASE_IO) {
+        provisionPqReceivers(
+            dataDbFile.absolutePath,
+            accountUuid,
+            seed,
+            networkId = networkId
+        )
+    }
+
+    override suspend fun getPqTransparentAddress(accountUuid: ByteArray) =
+        withContext(SdkDispatchers.DATABASE_IO) {
+            getPqTransparentAddress(
+                dataDbFile.absolutePath,
+                accountUuid,
+                networkId = networkId
+            )
+        }
+
     override suspend fun getNextAvailableAddress(
         accountUuid: ByteArray,
         receiverFlags: Int
@@ -885,6 +910,21 @@ class RustBackend private constructor(
             accountUuid: ByteArray,
             networkId: Int
         ): JniQuantumSafeConditions
+
+        @JvmStatic
+        private external fun provisionPqReceivers(
+            dbDataPath: String,
+            accountUuid: ByteArray,
+            seed: ByteArray,
+            networkId: Int
+        )
+
+        @JvmStatic
+        private external fun getPqTransparentAddress(
+            dbDataPath: String,
+            accountUuid: ByteArray,
+            networkId: Int
+        ): String?
 
         @JvmStatic
         private external fun getNextAvailableAddress(

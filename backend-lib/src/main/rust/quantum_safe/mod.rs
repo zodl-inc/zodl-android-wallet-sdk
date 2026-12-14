@@ -4,15 +4,21 @@
 //! The move is available for an account only when all three hold: the account is derived from the
 //! wallet's seed, the network upgrade that introduces post-quantum transparent addresses (NU8)
 //! is active, and the network is not mainnet. This module computes them from the wallet database
-//! and the network parameters; it neither derives the account's post-quantum address nor builds
-//! the move.
+//! and the network parameters. [`receivers`] stores the account's post-quantum receivers and
+//! issues its post-quantum address; nothing here builds the move.
 //!
-//! UPSTREAM(lrz): account post-quantum address in the wallet (COR-3357) and the move (COR-3362).
-//! Until librustzcash can give the address and build the move, the Kotlin SDK keeps the move
-//! unavailable whatever these conditions say (`QuantumSafeGate` in `sdk-lib`).
+//! UPSTREAM(lrz): post-quantum wallet coins (zcash/librustzcash#3614). A move to the account's
+//! own post-quantum address can be built at this librustzcash revision, but the wallet records
+//! the post-quantum output only as a payment to an outside address: the moved funds would leave
+//! the account's balance and could not be spent. So the Kotlin SDK keeps the move unavailable
+//! whatever these conditions say (`QuantumSafeGate` in `sdk-lib`).
+
+use std::fmt;
 
 use zcash_client_backend::data_api::{Account, AccountSource, WalletRead};
 use zcash_protocol::consensus::{NetworkType, NetworkUpgrade, Parameters};
+
+pub(crate) mod receivers;
 
 #[cfg(test)]
 mod tests;
@@ -56,24 +62,52 @@ pub(crate) struct QuantumSafeConditions {
     pub(crate) network_support: NetworkSupport,
 }
 
+/// Why [`quantum_safe_conditions`] could not compute the conditions.
+#[derive(Debug)]
+#[non_exhaustive]
+pub(crate) enum ConditionsError<E> {
+    /// The wallet has no such account.
+    UnknownAccount,
+    /// The wallet could not be read.
+    Wallet(E),
+}
+
+impl<E: fmt::Display> fmt::Display for ConditionsError<E> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnknownAccount => f.write_str("The wallet has no such account."),
+            Self::Wallet(e) => write!(f, "Error while reading the Quantum Safe conditions: {e}"),
+        }
+    }
+}
+
+impl<E: std::error::Error + 'static> std::error::Error for ConditionsError<E> {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::UnknownAccount => None,
+            Self::Wallet(e) => Some(e),
+        }
+    }
+}
+
 /// Computes the [`QuantumSafeConditions`] of `account`, judging NU8 at the chain tip plus one, as
 /// the pool migration's gate does.
 ///
-/// Fails when the wallet has no such account, or when the wallet cannot be read.
+/// Fails with [`ConditionsError::UnknownAccount`] when the wallet has no such account, and with
+/// [`ConditionsError::Wallet`] when the wallet cannot be read.
 pub(crate) fn quantum_safe_conditions<DbT, P>(
     db: &DbT,
     params: &P,
     account: DbT::AccountId,
-) -> anyhow::Result<QuantumSafeConditions>
+) -> Result<QuantumSafeConditions, ConditionsError<DbT::Error>>
 where
     DbT: WalletRead,
-    DbT::Error: std::fmt::Display,
     P: Parameters,
 {
     let account = db
         .get_account(account)
-        .map_err(|e| anyhow::anyhow!("Error while fetching the account: {}", e))?
-        .ok_or_else(|| anyhow::anyhow!("The wallet has no such account."))?;
+        .map_err(ConditionsError::Wallet)?
+        .ok_or(ConditionsError::UnknownAccount)?;
     let account_origin = match account.source() {
         AccountSource::Derived { .. } => AccountOrigin::Seed,
         AccountSource::Imported { .. } => AccountOrigin::Imported,
@@ -81,7 +115,7 @@ where
 
     let next_height = db
         .chain_height()
-        .map_err(|e| anyhow::anyhow!("Error while fetching chain height: {}", e))?
+        .map_err(ConditionsError::Wallet)?
         .map(|tip| tip + 1);
     let nu8_status = match (next_height, params.activation_height(NetworkUpgrade::Nu8)) {
         (Some(next), Some(activation)) if next >= activation => Nu8Status::Active,

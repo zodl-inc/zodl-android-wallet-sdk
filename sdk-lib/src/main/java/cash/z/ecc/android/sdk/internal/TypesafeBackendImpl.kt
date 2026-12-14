@@ -257,6 +257,14 @@ internal class TypesafeBackendImpl(
     override suspend fun getQuantumSafeConditions(accountUuid: AccountUuid): QuantumSafeConditions =
         QuantumSafeConditions.new(backend.getQuantumSafeConditions(accountUuid.value))
 
+    override suspend fun provisionPqReceivers(
+        accountUuid: AccountUuid,
+        seed: FirstClassByteArray
+    ) = backend.provisionPqReceivers(accountUuid.value, seed.byteArray)
+
+    override suspend fun getPqTransparentAddress(accountUuid: AccountUuid): String? =
+        backend.getPqTransparentAddress(accountUuid.value)
+
     override suspend fun getNextAvailableAddress(
         account: Account,
         request: UnifiedAddressRequest

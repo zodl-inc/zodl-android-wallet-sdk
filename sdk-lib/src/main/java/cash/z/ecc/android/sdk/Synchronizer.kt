@@ -500,14 +500,23 @@ interface Synchronizer {
 
     /**
      * Gets the account's PQ transparent address, the one-time target of the post-quantum migration and the Receive
-     * screen's PQ card. It is always the same address; there is no rotation at launch.
+     * screen's PQ card: the account's most recently issued post-quantum address, issuing the first one when none is
+     * issued yet. It is always the same address; there is no rotation at launch.
      *
      * [provisionPqReceivers] must have stored the account's post-quantum receivers first: this call reads them from
      * the wallet and cannot derive them.
      *
+     * While the move is not available the SDK's own synchronizer answers `null`; until librustzcash tracks
+     * post-quantum coins that is always the case, because funds sent to this address would not show in
+     * [AccountBalance].
+     *
      * @return the address, or `null` while it is not available: before NU8, before the account's receivers are
-     * provisioned, or while this wallet cannot derive it.
+     * provisioned, or while this wallet cannot derive it. The SDK's own synchronizer also answers `null` for an account
+     * the wallet does not know and for a wallet whose [getQuantumSafeConditions] cannot be read.
+     *
+     * @throws RustLayerException.GetAddressException when the wallet fails while the address is read or issued
      */
+    @Throws(RustLayerException.GetAddressException::class)
     suspend fun getPqTransparentAddress(account: Account): String? = null
 
     /**
@@ -516,18 +525,28 @@ interface Synchronizer {
      * Only the holder of the seed can derive these receivers: none can be derived from public data, so the wallet
      * cannot make them on its own. [seed] must be the seed [account] was derived from; it is used for the derivation
      * only, is not kept and is never logged. Calling this again is harmless: it stores only the receivers the wallet
-     * does not have yet.
+     * does not have yet. The receivers are derived under ZIP 333 and stored atomically: a failed call stores nothing.
      *
-     * This is a stand-in until librustzcash can store post-quantum receivers: the SDK's own synchronizer always
-     * throws [TransactionEncoderException.PqMigrationNotActiveException], and so does the default implementation.
+     * The SDK's own synchronizer provisions only while the move is available for [account]
+     * ([getQuantumSafeConditions] all hold, and the SDK can build the move); until librustzcash tracks post-quantum
+     * coins it always throws [TransactionEncoderException.PqMigrationNotActiveException], and so does the default
+     * implementation.
      *
      * @param account the account to provision.
      * @param seed the seed [account] was derived from. It is secret material: never log it, put it in an exception
      * message or keep it longer than this call, and do not call its `toString`, which prints every byte as hex.
      *
-     * @throws TransactionEncoderException.PqMigrationNotActiveException while post-quantum receivers cannot be stored
+     * @throws TransactionEncoderException.PqMigrationNotActiveException while the move is not available for [account]:
+     * not a seed account, NU8 not active, mainnet, or a synchronizer that cannot store post-quantum receivers. The
+     * SDK's own synchronizer throws it as well for an account the wallet does not know and for a wallet whose
+     * [getQuantumSafeConditions] cannot be read.
+     * @throws RustLayerException.ProvisionPqReceiversException when [seed] is not the seed [account] was derived from,
+     * or the wallet fails while the receivers are stored
      */
-    @Throws(TransactionEncoderException.PqMigrationNotActiveException::class)
+    @Throws(
+        TransactionEncoderException.PqMigrationNotActiveException::class,
+        RustLayerException.ProvisionPqReceiversException::class
+    )
     suspend fun provisionPqReceivers(
         account: Account,
         seed: FirstClassByteArray

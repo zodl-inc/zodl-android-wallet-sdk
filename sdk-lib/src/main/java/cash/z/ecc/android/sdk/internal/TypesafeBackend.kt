@@ -196,6 +196,15 @@ internal interface TypesafeBackend {
      */
     suspend fun getQuantumSafeConditions(accountUuid: AccountUuid): QuantumSafeConditions
 
+    /** See [cash.z.ecc.android.sdk.internal.Backend.provisionPqReceivers]. */
+    suspend fun provisionPqReceivers(
+        accountUuid: AccountUuid,
+        seed: FirstClassByteArray
+    )
+
+    /** See [cash.z.ecc.android.sdk.internal.Backend.getPqTransparentAddress]. */
+    suspend fun getPqTransparentAddress(accountUuid: AccountUuid): String?
+
     @Throws(RustLayerException.GetAddressException::class)
     suspend fun getNextAvailableAddress(
         account: Account,

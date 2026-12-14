@@ -1240,6 +1240,85 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_quantumSa
     unwrap_exc_or(&mut env, res, ptr::null_mut())
 }
 
+/// The JVM class thrown when a Quantum Safe condition does not hold for the account (see
+/// [`quantum_safe::receivers::PqReceiversError::unavailable`]). Its `(String)` constructor is
+/// part of the JNI contract with the Kotlin class.
+const QUANTUM_SAFE_UNAVAILABLE_EXCEPTION_CLASS: &str =
+    "cash/z/ecc/android/sdk/internal/jni/QuantumSafeUnavailableException";
+
+/// Throws the typed `QuantumSafeUnavailableException` for an `error` that says the move is not
+/// available for the account; leaves every other error to the generic `RuntimeException`.
+fn throw_if_quantum_safe_unavailable(
+    env: &mut JNIEnv,
+    error: &quantum_safe::receivers::PqReceiversError,
+) {
+    if let Some(
+        quantum_safe::receivers::Unavailable::NotSeedAccount
+        | quantum_safe::receivers::Unavailable::UpgradeInactive
+        | quantum_safe::receivers::Unavailable::UnsupportedNetwork,
+    ) = error.unavailable()
+    {
+        utils::exception::throw_with_message(
+            env,
+            QUANTUM_SAFE_UNAVAILABLE_EXCEPTION_CLASS,
+            &error.to_string(),
+        );
+    }
+}
+
+/// See [`quantum_safe::receivers::provision_pq_receivers`].
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_provisionPqReceivers<
+    'local,
+>(
+    mut env: JNIEnv<'local>,
+    _: JClass<'local>,
+    db_data: JString<'local>,
+    account_uuid: JByteArray<'local>,
+    seed: JByteArray<'local>,
+    network_id: jint,
+) {
+    let res = catch_unwind(&mut env, |env| {
+        let _span = tracing::info_span!("RustBackend.provisionPqReceivers").entered();
+        let network = parse_network(network_id)?;
+        let mut db_data = wallet_db_for_write(system_rng(), env, network, db_data)?;
+        let account_uuid = account_id_from_jni(env, account_uuid)?;
+        let seed = secret_from_jni(env, seed)?;
+
+        quantum_safe::receivers::provision_pq_receivers(&mut db_data, &network, account_uuid, seed)
+            .inspect_err(|e| throw_if_quantum_safe_unavailable(env, e))?;
+        Ok(())
+    });
+    unwrap_exc_or(&mut env, res, ())
+}
+
+/// See [`quantum_safe::receivers::pq_address`]; `None` is `null`.
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_getPqTransparentAddress<
+    'local,
+>(
+    mut env: JNIEnv<'local>,
+    _: JClass<'local>,
+    db_data: JString<'local>,
+    account_uuid: JByteArray<'local>,
+    network_id: jint,
+) -> jstring {
+    let res = catch_unwind(&mut env, |env| {
+        let _span = tracing::info_span!("RustBackend.getPqTransparentAddress").entered();
+        let network = parse_network(network_id)?;
+        let mut db_data = wallet_db_for_write(system_rng(), env, network, db_data)?;
+        let account_uuid = account_id_from_jni(env, account_uuid)?;
+
+        let address = quantum_safe::receivers::pq_address(&mut db_data, &network, account_uuid)
+            .inspect_err(|e| throw_if_quantum_safe_unavailable(env, e))?;
+        match address {
+            Some(address) => Ok(env.new_string(address.encode(&network))?.into_raw()),
+            None => Ok(ptr::null_mut()),
+        }
+    });
+    unwrap_exc_or(&mut env, res, ptr::null_mut())
+}
+
 /// The JVM class thrown when the account has reached its gap limit of single-use addresses. Its
 /// `(String)` constructor is part of the JNI contract with the Kotlin class.
 const GAP_LIMIT_REACHED_EXCEPTION_CLASS: &str =

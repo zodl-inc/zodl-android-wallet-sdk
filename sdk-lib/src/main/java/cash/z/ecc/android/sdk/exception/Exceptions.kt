@@ -66,6 +66,19 @@ sealed class RustLayerException(
             cause
         )
 
+    /**
+     * `Synchronizer.provisionPqReceivers` could not store the account's post-quantum receivers after the move was found
+     * available for the account: the seed is not the one the account was derived from, or the wallet failed while the
+     * receivers were stored. An account the wallet does not know is reported as not available instead. Nothing was
+     * stored. The message and the cause carry no seed or key material.
+     */
+    class ProvisionPqReceiversException(
+        cause: Throwable
+    ) : RustLayerException(
+            "Error while storing the post-quantum receivers of an account through the Rust layer over JNI.",
+            cause
+        )
+
     class GetFullyScannedHeight(
         cause: Throwable
     ) : RustLayerException(
