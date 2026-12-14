@@ -1,5 +1,6 @@
 package cash.z.ecc.android.sdk.ext
 
+import cash.z.ecc.android.sdk.exception.RustLayerException
 import cash.z.ecc.android.sdk.exception.TransactionEncoderException
 import cash.z.ecc.android.sdk.internal.ext.ADDITIONAL_CHANGE_OUTPUT_REQUIRED
 import cash.z.ecc.android.sdk.internal.ext.BLOCK_HEIGHT_DISCONTINUITY
@@ -10,8 +11,10 @@ import cash.z.ecc.android.sdk.internal.ext.TREE_SIZE_MISMATCH
 import cash.z.ecc.android.sdk.internal.ext.indicatesInsufficientFunds
 import cash.z.ecc.android.sdk.internal.ext.isScanContinuityError
 import cash.z.ecc.android.sdk.internal.ext.toProposalException
+import cash.z.ecc.android.sdk.internal.ext.toSingleUseAddressException
 import cash.z.ecc.android.sdk.internal.jni.ProposalInsufficientFundsException
 import cash.z.ecc.android.sdk.internal.jni.ProposalRejectedException
+import cash.z.ecc.android.sdk.internal.jni.SingleUseAddressGapLimitReachedException
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -165,6 +168,40 @@ class ExceptionExtTest {
 
         assertIs<TransactionEncoderException.ProposalUnsupportedRecipientException>(exception)
         assertSame(cause, exception.rootCause)
+    }
+
+    @Test
+    fun to_proposal_exception_maps_an_invalid_amount_rejection() {
+        val cause = ProposalRejectedException(ProposalRejectedException.INVALID_AMOUNT)
+
+        for (fallback in listOf<(Throwable) -> TransactionEncoderException>(
+            TransactionEncoderException::ProposalFromParametersException,
+            TransactionEncoderException::ProposalFromUriException
+        )) {
+            val exception = cause.toProposalException(fallback)
+
+            assertIs<TransactionEncoderException.ProposalInvalidAmountException>(exception)
+            assertSame(cause, exception.rootCause)
+        }
+    }
+
+    @Test
+    fun to_single_use_address_exception_maps_a_reached_gap_limit() {
+        val cause = SingleUseAddressGapLimitReachedException("gap limit reached")
+        val wrapped = IllegalStateException("reservation failed", cause)
+
+        assertIs<RustLayerException.SingleUseAddressGapLimitReachedException>(cause.toSingleUseAddressException())
+        assertIs<RustLayerException.SingleUseAddressGapLimitReachedException>(wrapped.toSingleUseAddressException())
+    }
+
+    @Test
+    fun to_single_use_address_exception_keeps_every_other_failure_a_get_address_exception() {
+        val cause = RuntimeException("Error while generating one-time-use address")
+
+        val exception = cause.toSingleUseAddressException()
+
+        assertIs<RustLayerException.GetAddressException>(exception)
+        assertSame(cause, exception.cause)
     }
 
     @Test

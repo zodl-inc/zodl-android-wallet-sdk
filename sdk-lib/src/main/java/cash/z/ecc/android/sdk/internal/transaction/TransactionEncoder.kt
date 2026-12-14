@@ -136,6 +136,7 @@ internal interface TransactionEncoder {
         TransactionEncoderException.ProposalSyncRequiredException::class,
         TransactionEncoderException.ProposalRecipientCannotReceiveMemoException::class,
         TransactionEncoderException.ProposalUnsupportedRecipientException::class,
+        TransactionEncoderException.ProposalInvalidAmountException::class,
         TransactionEncoderException.ProposalFromParametersException::class
     )
     suspend fun proposeSendMax(

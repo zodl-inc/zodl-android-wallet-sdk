@@ -29,7 +29,7 @@ use zcash_client_backend::{
 use zcash_client_sqlite::AccountUuid;
 use zcash_keys::keys::transparent::{AccountPubKey, NonHardenedChildIndex, TransparentKeyScope};
 
-use super::error::LedgerError;
+use super::error::{LedgerError, UNPARSED_PCZT};
 use crate::is_ledger_key_source;
 
 /// The BIP 44 purpose component, hardened on the wire.
@@ -138,8 +138,12 @@ where
         .map(|derivation| derivation.seed_fingerprint().to_bytes());
     let other_accounts = other_accounts(wallet, request.account, request.other_accounts)?;
 
-    let pczt = Pczt::parse(request.pczt)
-        .map_err(|_| LedgerError::invalid_input("the transaction bytes are not a PCZT"))?;
+    // A PCZT that decodes but fails librustzcash's validation is invalid; any other failure means
+    // the bytes are not a PCZT this build can read. Neither reason renders the error.
+    let pczt = Pczt::parse(request.pczt).map_err(|e| match e {
+        pczt::ParseError::InvalidPczt(_) => LedgerError::invalid_pczt(),
+        _ => LedgerError::invalid_input(UNPARSED_PCZT),
+    })?;
     let redacted = redact_pczt_for_signer(&pczt, SignerView::Full);
 
     let redacted = match transparent_key {
@@ -330,6 +334,7 @@ where
     // `bip32_derivation` is readable only through the parsed bundle.
     let mut unstamped = Vec::new();
     let pczt = Verifier::new(pczt)
+        .map_err(|_| LedgerError::invalid_pczt())?
         .with_transparent::<Infallible, _>(|bundle| {
             unstamped = bundle
                 .inputs()
@@ -382,6 +387,7 @@ where
         "Stamping transparent input derivations from the wallet"
     );
     Updater::new(pczt)
+        .map_err(|_| LedgerError::invalid_pczt())?
         .update_transparent_with(|mut updater| {
             for (index, pubkey, derivation) in stamps {
                 updater.update_input_with(index, |mut input| {

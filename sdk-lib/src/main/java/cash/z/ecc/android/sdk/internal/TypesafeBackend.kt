@@ -26,6 +26,7 @@ import cash.z.ecc.android.sdk.model.MemoContent
 import cash.z.ecc.android.sdk.model.OvkPolicy
 import cash.z.ecc.android.sdk.model.Pczt
 import cash.z.ecc.android.sdk.model.Proposal
+import cash.z.ecc.android.sdk.model.QuantumSafeConditions
 import cash.z.ecc.android.sdk.model.RecipientAddress
 import cash.z.ecc.android.sdk.model.SingleUseTransparentAddress
 import cash.z.ecc.android.sdk.model.TransactionSizeBound
@@ -176,9 +177,24 @@ internal interface TypesafeBackend {
     /**
      * Generates and returns an ephemeral address for one-time use, such as when receiving a swap
      * from a decentralized exchange.
+     *
+     * @throws RustLayerException.SingleUseAddressGapLimitReachedException when the account has reached its gap limit
+     * of single-use addresses
+     * @throws RustLayerException.GetAddressException for any other failure
      */
-    @Throws(RustLayerException.GetAddressException::class)
+    @Throws(
+        RustLayerException.SingleUseAddressGapLimitReachedException::class,
+        RustLayerException.GetAddressException::class
+    )
     suspend fun getSingleUseTransparentAddress(accountUuid: AccountUuid): SingleUseTransparentAddress
+
+    /**
+     * Returns the conditions for the move to a post-quantum (Quantum Safe) address to be available for the account
+     * (see [QuantumSafeConditions]).
+     *
+     * @throws RuntimeException when the account is not in the wallet, or the wallet cannot be read
+     */
+    suspend fun getQuantumSafeConditions(accountUuid: AccountUuid): QuantumSafeConditions
 
     @Throws(RustLayerException.GetAddressException::class)
     suspend fun getNextAvailableAddress(

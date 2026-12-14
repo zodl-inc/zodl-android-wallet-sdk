@@ -21,6 +21,7 @@ use pczt_ledger::{
         Ins, StatusWord,
         encode::{MAX_DECLARED_ACCOUNT_INDEX, OUTPUT_EXTENSION_USER_ADDRESS, SIGHASH_ALL},
     },
+    apply::ApplyError,
     framing::{self, BleFrameSize, Deframer},
     limits::{
         FIRMWARE_PIN, LimitViolation, MIN_VERSION_SPLIT_CHANGE, MIN_VERSION_USER_ADDRESS, Section,
@@ -28,6 +29,7 @@ use pczt_ledger::{
     pairing::{self, DeviceIdentity, PairingError},
     plan::{PlanError, UserAddressRefusal},
     session::{LedgerViolation, PumpStep, SessionError, SessionStatus, Stage, UserAction},
+    shape::ShapeError,
     viewing::OtherAccount,
 };
 use transparent::bundle::{OutPoint, TxOut};
@@ -65,7 +67,7 @@ use zcash_protocol::{
 
 use super::{
     account_keys::{check_ufvk_device_identity, displayed_unified_address},
-    error::{Kind, LedgerError},
+    error::{INVALID_PCZT, Kind, LedgerError, UNPARSED_PCZT},
     handles::Registry,
     session::{
         MIN_LEDGER_APP_VERSION, PreparedSession, SessionRequest, SiblingAccount, app_can_sign,
@@ -1142,6 +1144,7 @@ fn orchard_transfer_pczt_with_memo(
 fn user_addresses_on_testnet(pczt: Pczt, address: &str) -> Pczt {
     let mut recorded = Vec::new();
     let pczt = Verifier::new(pczt)
+        .expect("the PCZT passes validation")
         .with_orchard::<Infallible, _>(|bundle| {
             recorded = bundle
                 .actions()
@@ -1155,6 +1158,7 @@ fn user_addresses_on_testnet(pczt: Pczt, address: &str) -> Pczt {
         .expect("the Orchard bundle parses")
         .finish();
     Updater::new(pczt)
+        .expect("the PCZT passes validation")
         .update_orchard_with(|mut updater| {
             for index in recorded {
                 updater.update_action_with(index, |mut action| {
@@ -1342,6 +1346,7 @@ fn input_scope_and_index(
 ) -> (TransparentKeyScope, NonHardenedChildIndex) {
     let mut found = None;
     Verifier::new(pczt.clone())
+        .expect("the PCZT passes validation")
         .with_transparent::<Infallible, _>(|bundle| {
             let derivation = bundle.inputs()[index]
                 .bip32_derivation()
@@ -1810,6 +1815,7 @@ fn proven_and_ledger_signed_pczts_extract_to_a_stored_transaction() {
         .expect("Orchard is active")
         .circuit_version();
     let proven = Prover::new(pczt)
+        .expect("the PCZT passes validation")
         .create_orchard_proof(
             crate::system_rng(),
             cached_orchard_proving_key(circuit_version),
@@ -1830,6 +1836,102 @@ fn proven_and_ledger_signed_pczts_extract_to_a_stored_transaction() {
         Some(&vk),
     )
     .expect("the transaction extracts, verifies and is stored");
+}
+
+// ---------------------------------------------------------------------------
+// Invalid PCZTs
+// ---------------------------------------------------------------------------
+
+/// A PCZT librustzcash's validation refuses is invalid input, whichever stage of the session found
+/// it, and never a malformed device reply.
+#[test]
+fn an_invalid_pczt_in_planning_is_invalid_input() {
+    let error = LedgerError::from_session(
+        &SessionError::Validation(vec![LedgerViolation::Plan(PlanError::InvalidPczt(
+            crate::pczt_validation_tests::a_validation_error(),
+        ))]),
+        false,
+    );
+    assert_eq!(error.kind, Kind::InvalidInput);
+    assert_eq!(error.reason.as_deref(), Some(INVALID_PCZT));
+}
+
+/// PCZT bytes that decode but fail librustzcash's validation are refused when the session parses
+/// them, as an invalid PCZT; bytes that are not a PCZT at all are refused as unparsed. Both are
+/// invalid input, before any device I/O.
+#[test]
+fn a_session_refuses_an_invalid_pczt_when_it_parses_the_bytes() {
+    let wallet = ledger_wallet();
+    let identity = device_identity().to_string();
+    let firmware = firmware_version_reply(MIN_LEDGER_APP_VERSION);
+
+    let invalid = crate::pczt_validation_tests::pczt_with_a_repeated_outpoint();
+    let err = new_sign_session(
+        wallet.st.wallet(),
+        request(&wallet, &invalid, &identity, &firmware),
+    )
+    .err()
+    .expect("an invalid PCZT is refused");
+    assert_eq!(err.kind, Kind::InvalidInput);
+    assert_eq!(err.reason.as_deref(), Some(INVALID_PCZT));
+
+    let not_a_pczt = [0xff; 16];
+    let err = new_sign_session(
+        wallet.st.wallet(),
+        request(&wallet, &not_a_pczt, &identity, &firmware),
+    )
+    .err()
+    .expect("bytes that are not a PCZT are refused");
+    assert_eq!(err.kind, Kind::InvalidInput);
+    assert_eq!(err.reason.as_deref(), Some(UNPARSED_PCZT));
+}
+
+#[test]
+fn an_invalid_pczt_outranks_the_other_violations_in_planning() {
+    let error = LedgerError::from_session(
+        &SessionError::Validation(vec![
+            LedgerViolation::Limit(LimitViolation::PcztUnsupported {
+                version: (1, 0, 0),
+                required: (2, 0, 0),
+            }),
+            LedgerViolation::Plan(PlanError::InvalidPczt(
+                crate::pczt_validation_tests::a_validation_error(),
+            )),
+        ]),
+        false,
+    );
+    assert_eq!(error.kind, Kind::InvalidInput);
+}
+
+#[test]
+fn an_invalid_pczt_in_shaping_is_invalid_input() {
+    let error = LedgerError::from_session(
+        &SessionError::Shape(ShapeError::InvalidPczt(
+            crate::pczt_validation_tests::a_validation_error(),
+        )),
+        false,
+    );
+    assert_eq!(error.kind, Kind::InvalidInput);
+}
+
+#[test]
+fn an_invalid_pczt_in_applying_is_invalid_input() {
+    let error = LedgerError::from_session(
+        &SessionError::Apply(ApplyError::InvalidPczt(
+            crate::pczt_validation_tests::a_validation_error(),
+        )),
+        false,
+    );
+    assert_eq!(error.kind, Kind::InvalidInput);
+}
+
+#[test]
+fn an_apply_error_that_is_not_an_invalid_pczt_stays_a_malformed_reply() {
+    let error = LedgerError::from_session(
+        &SessionError::Apply(ApplyError::DerTooShort { got: 1 }),
+        false,
+    );
+    assert_eq!(error.kind, Kind::MalformedReply);
 }
 
 // ---------------------------------------------------------------------------

@@ -6,6 +6,7 @@ import cash.z.ecc.android.sdk.internal.model.JniAccount
 import cash.z.ecc.android.sdk.internal.model.JniAccountKeyOverlap
 import cash.z.ecc.android.sdk.internal.model.JniAccountUsk
 import cash.z.ecc.android.sdk.internal.model.JniBlockMeta
+import cash.z.ecc.android.sdk.internal.model.JniQuantumSafeConditions
 import cash.z.ecc.android.sdk.internal.model.JniRewindResult
 import cash.z.ecc.android.sdk.internal.model.JniScanRange
 import cash.z.ecc.android.sdk.internal.model.JniScanSummary
@@ -287,8 +288,23 @@ interface Backend {
     @Throws(RuntimeException::class)
     suspend fun getCurrentAddress(accountUuid: ByteArray): String
 
+    /**
+     * @throws cash.z.ecc.android.sdk.internal.jni.SingleUseAddressGapLimitReachedException when the account has
+     * reached its gap limit of single-use addresses
+     * @throws RuntimeException as a common indicator of any other failure
+     */
     @Throws(RuntimeException::class)
     suspend fun getSingleUseTransparentAddress(accountUuid: ByteArray): JniSingleUseTransparentAddress
+
+    /**
+     * Returns the conditions for the move to a post-quantum (Quantum Safe) address to be available for the account:
+     * whether it is derived from the wallet's seed, whether NU8 is active at the block after the wallet's chain tip,
+     * and whether the network is not mainnet.
+     *
+     * @throws RuntimeException when the account is not in the wallet, or the wallet cannot be read
+     */
+    @Throws(RuntimeException::class)
+    suspend fun getQuantumSafeConditions(accountUuid: ByteArray): JniQuantumSafeConditions
 
     @Throws(RuntimeException::class)
     suspend fun getNextAvailableAddress(

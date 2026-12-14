@@ -56,6 +56,7 @@ internal class TransactionEncoderImpl(
         TransactionEncoderException.ProposalSyncRequiredException::class,
         TransactionEncoderException.ProposalRecipientCannotReceiveMemoException::class,
         TransactionEncoderException.ProposalUnsupportedRecipientException::class,
+        TransactionEncoderException.ProposalInvalidAmountException::class,
         TransactionEncoderException.ProposalFromUriException::class
     )
     override suspend fun proposeTransferFromUri(
@@ -108,6 +109,7 @@ internal class TransactionEncoderImpl(
         TransactionEncoderException.ProposalSyncRequiredException::class,
         TransactionEncoderException.ProposalRecipientCannotReceiveMemoException::class,
         TransactionEncoderException.ProposalUnsupportedRecipientException::class,
+        TransactionEncoderException.ProposalInvalidAmountException::class,
         TransactionEncoderException.ProposalFromParametersException::class
     )
     override suspend fun proposeTransfer(
@@ -169,6 +171,7 @@ internal class TransactionEncoderImpl(
         TransactionEncoderException.ProposalSyncRequiredException::class,
         TransactionEncoderException.ProposalRecipientCannotReceiveMemoException::class,
         TransactionEncoderException.ProposalUnsupportedRecipientException::class,
+        TransactionEncoderException.ProposalInvalidAmountException::class,
         TransactionEncoderException.ProposalFromParametersException::class
     )
     override suspend fun proposeSendMax(

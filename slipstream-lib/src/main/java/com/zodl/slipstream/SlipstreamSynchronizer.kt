@@ -35,6 +35,7 @@ import cash.z.ecc.android.sdk.internal.TypesafeBackendImpl
 import cash.z.ecc.android.sdk.internal.exchange.UsdExchangeRateFetcher
 import cash.z.ecc.android.sdk.internal.ext.getNoBackupFilesDirSuspend
 import cash.z.ecc.android.sdk.internal.jni.RustBackend
+import cash.z.ecc.android.sdk.internal.jni.SingleUseAddressGapLimitReachedException
 import cash.z.ecc.android.sdk.internal.ledger.LedgerPcztSigner
 import cash.z.ecc.android.sdk.internal.ledger.TypesafeLedgerBackendImpl
 import cash.z.ecc.android.sdk.internal.model.JniRewindResult
@@ -68,6 +69,7 @@ import cash.z.ecc.android.sdk.model.OvkPolicy
 import cash.z.ecc.android.sdk.model.Pczt
 import cash.z.ecc.android.sdk.model.PercentDecimal
 import cash.z.ecc.android.sdk.model.Proposal
+import cash.z.ecc.android.sdk.model.QuantumSafeConditions
 import cash.z.ecc.android.sdk.model.RawTransaction
 import cash.z.ecc.android.sdk.model.RecipientAddress
 import cash.z.ecc.android.sdk.model.SdkFlags
@@ -1167,6 +1169,23 @@ class SlipstreamSynchronizer internal constructor(
         }
 
     /**
+     * A read-only lookup, so it waits only for the wallet database ([awaitDbReady]), like [getAccounts]: a database
+     * that never becomes ready fails with [SlipstreamNotReadyException], not with
+     * [RustLayerException.QuantumSafeConditionsException].
+     *
+     * @throws SlipstreamNotReadyException when the wallet database never became ready
+     * @throws RustLayerException.QuantumSafeConditionsException when [account] is not in the wallet, or the wallet
+     * cannot be read
+     */
+    @Throws(SlipstreamNotReadyException::class, RustLayerException.QuantumSafeConditionsException::class)
+    override suspend fun getQuantumSafeConditions(account: Account): QuantumSafeConditions {
+        awaitDbReady()
+        return runCatchingCancellable {
+            QuantumSafeConditions.new(backend.getQuantumSafeConditions(account.accountUuid.value))
+        }.getOrElse { throw RustLayerException.QuantumSafeConditionsException(it) }
+    }
+
+    /**
      * Gated on full readiness like [getSingleUseTransparentAddress]: it takes a new address, so it writes to the
      * address tables.
      */
@@ -1650,10 +1669,17 @@ class SlipstreamSynchronizer internal constructor(
      * Gated on full readiness, unlike its read-only neighbours: `getSingleUseTransparentAddress`
      * RESERVES an address (`reserve_next_n_ephemeral_addresses`), so it writes to the very tables
      * the preparation tail is still provisioning.
+     *
+     * A reached gap limit is thrown as [RustLayerException.SingleUseAddressGapLimitReachedException], as
+     * `SdkSynchronizer` throws it; every other failure is the backend's own exception, as before.
      */
     override suspend fun getSingleUseTransparentAddress(accountUuid: AccountUuid): SingleUseTransparentAddress {
         awaitReady()
-        return SingleUseTransparentAddress.new(backend.getSingleUseTransparentAddress(accountUuid.value))
+        return try {
+            SingleUseTransparentAddress.new(backend.getSingleUseTransparentAddress(accountUuid.value))
+        } catch (e: SingleUseAddressGapLimitReachedException) {
+            throw RustLayerException.SingleUseAddressGapLimitReachedException(e)
+        }
     }
 
     override suspend fun checkSingleUseTransparentAddress(accountUuid: AccountUuid): Boolean =

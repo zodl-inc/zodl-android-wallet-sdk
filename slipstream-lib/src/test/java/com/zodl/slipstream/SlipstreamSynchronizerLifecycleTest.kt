@@ -4,11 +4,14 @@ import android.content.Context
 import cash.z.ecc.android.sdk.Synchronizer
 import cash.z.ecc.android.sdk.WalletInitMode
 import cash.z.ecc.android.sdk.exception.InitializeException
+import cash.z.ecc.android.sdk.exception.RustLayerException
 import cash.z.ecc.android.sdk.exception.TorUnavailableException
+import cash.z.ecc.android.sdk.exception.TransactionEncoderException
 import cash.z.ecc.android.sdk.internal.Backend
 import cash.z.ecc.android.sdk.internal.FastestServerFetcher
 import cash.z.ecc.android.sdk.internal.model.JniAccount
 import cash.z.ecc.android.sdk.internal.model.JniAccountUsk
+import cash.z.ecc.android.sdk.internal.model.JniQuantumSafeConditions
 import cash.z.ecc.android.sdk.internal.model.JniRewindResult
 import cash.z.ecc.android.sdk.internal.model.LazyTorClient
 import cash.z.ecc.android.sdk.internal.model.RecoveryProgress
@@ -23,6 +26,7 @@ import cash.z.ecc.android.sdk.model.BlockHeight
 import cash.z.ecc.android.sdk.model.FirstClassByteArray
 import cash.z.ecc.android.sdk.model.PercentDecimal
 import cash.z.ecc.android.sdk.model.Proposal
+import cash.z.ecc.android.sdk.model.QuantumSafeConditions
 import cash.z.ecc.android.sdk.model.RecipientAddress
 import cash.z.ecc.android.sdk.model.SdkFlags
 import cash.z.ecc.android.sdk.model.TransactionId
@@ -171,6 +175,64 @@ class SlipstreamSynchronizerLifecycleTest {
                 assertFailsWith<IllegalArgumentException> { synchronizer.proposeSendMax(account, recipient, null) }
             }
             verifyNoInteractions(spendService)
+        } finally {
+            synchronizer.close()
+        }
+    }
+
+    @Test
+    fun quantum_safe_conditions_are_read_from_the_backend_and_mapped() {
+        val backend = mock(Backend::class.java)
+        val synchronizer = buildSynchronizer(backend = backend)
+        val account = Account.new(AccountUuid.new(ByteArray(ACCOUNT_UUID_BYTES)))
+        try {
+            runBlocking {
+                `when`(backend.getQuantumSafeConditions(account.accountUuid.value)).thenReturn(
+                    JniQuantumSafeConditions(isSeedAccount = true, isUpgradeActive = false, isNetworkSupported = true)
+                )
+
+                assertEquals(
+                    QuantumSafeConditions(isSeedAccount = true, isUpgradeActive = false, isNetworkSupported = true),
+                    synchronizer.getQuantumSafeConditions(account)
+                )
+            }
+        } finally {
+            synchronizer.close()
+        }
+    }
+
+    @Test
+    fun a_failed_read_of_the_quantum_safe_conditions_is_a_typed_exception() {
+        val backend = mock(Backend::class.java)
+        val synchronizer = buildSynchronizer(backend = backend)
+        val account = Account.new(AccountUuid.new(ByteArray(ACCOUNT_UUID_BYTES)))
+        val failure = RuntimeException("Account not found")
+        try {
+            runBlocking {
+                `when`(backend.getQuantumSafeConditions(account.accountUuid.value)).thenThrow(failure)
+
+                val thrown =
+                    assertFailsWith<RustLayerException.QuantumSafeConditionsException> {
+                        synchronizer.getQuantumSafeConditions(account)
+                    }
+                assertSame(failure, thrown.cause)
+            }
+        } finally {
+            synchronizer.close()
+        }
+    }
+
+    @Test
+    fun provisioning_post_quantum_receivers_is_not_active() {
+        val backend = mock(Backend::class.java)
+        val synchronizer = buildSynchronizer(backend = backend)
+        val account = Account.new(AccountUuid.new(ByteArray(ACCOUNT_UUID_BYTES)))
+        try {
+            runBlocking {
+                assertFailsWith<TransactionEncoderException.PqMigrationNotActiveException> {
+                    synchronizer.provisionPqReceivers(account, FirstClassByteArray(ByteArray(SEED_BYTES)))
+                }
+            }
         } finally {
             synchronizer.close()
         }

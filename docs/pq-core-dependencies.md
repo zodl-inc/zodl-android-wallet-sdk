@@ -12,8 +12,9 @@ git grep -n "RUST-PQ("
 | Marker | Where | Core needs | Expected result |
 |---|---|---|---|
 | `address` | `SdkSynchronizer.getPqTransparentAddress` | `UnifiedAddressRequest::PQ_P2SH_ONLY` works for the account's keys (ZIP 273); keys exist for the account (see below). Key derivation is merged (https://github.com/zcash/librustzcash/pull/3567) and in the pinned crates behind the `pq-transparent` feature of `zcash_keys`, which the SDK does not enable yet; still blocked on wallet DB storage of PQ keys (https://github.com/zcash/librustzcash/issues/3536) | A unified address (`tu...` on mainnet, `tutest...` on testnet) with only the typecode `0x04` receiver. Always the same. `null` before NU8 |
-| `proposal` | `SdkSynchronizer.proposePqMigration` | PQ output in the wallet layer, now `ProposalNotSupported` for `TransparentReceiver::PqP2sh` in `zcash_client_backend` (https://github.com/zcash/librustzcash/issues/3435); fee-included transfer for a partial amount, so the fee comes out of what arrives (https://github.com/zcash/librustzcash/pull/3185) | One-step `Proposal`: inputs from the chosen pools, one payment to the PQ address, ZIP 317 fee (PQ inputs are sized by bytes, `zcash_primitives/src/transaction/fees/transparent.rs`). `Zip317.pqCoinSpendFee(network, targetHeight)` already prices the cheapest PQ spend from librustzcash's own input size and fee rule: one single-key PQ coin in full to one transparent address is 53 logical actions (53,000 zatoshi from the ZIP 2009 reduction); shielded outputs or change add to that. Change back to Ironwood for a partial shielded move |
-| `sign` | `SdkSynchronizer.createProposedTransactions` | Signing of PQ inputs, Bonsai: merged at the primitives level (https://github.com/zcash/librustzcash/pull/3556, https://github.com/zcash/librustzcash/pull/3558); still needs the wallet layer | One `Success` for the single migration transaction |
+| `provision` | `SdkSynchronizer.provisionPqReceivers` | Storing the account's PQ receivers, derived from the seed (ZIP 333), in the wallet DB (zcash/librustzcash#3586, COR-3356; https://github.com/zcash/librustzcash/issues/3536) | Success, idempotent; afterwards `getPqTransparentAddress` returns the account's address. Today it throws `PqMigrationNotActiveException` |
+| `proposal` | `SdkSynchronizer.proposePqMigration` | The move to the account's own PQ address (COR-3362). The wallet layer pays an external PQ receiver in a V7 transaction after NU8 since e7a3eb01, but the account has no PQ address of its own in the wallet yet (COR-3357); fee-included transfer for a partial amount, so the fee comes out of what arrives (https://github.com/zcash/librustzcash/pull/3185) | One-step `Proposal`: inputs from the chosen pools, one payment to the PQ address, ZIP 317 fee (PQ inputs are sized by bytes, `zcash_primitives/src/transaction/fees/transparent.rs`). `Zip317.pqCoinSpendFee(network, targetHeight)` already prices the cheapest PQ spend from librustzcash's own input size and fee rule: one single-key PQ coin in full to one transparent address is 53 logical actions (53,000 zatoshi from the ZIP 2009 reduction); shielded outputs or change add to that. Change back to Ironwood for a partial shielded move |
+| `sign` | `SdkSynchronizer.createProposedTransactions` | Signing of PQ inputs, Bonsai: merged at the primitives level (https://github.com/zcash/librustzcash/pull/3556, https://github.com/zcash/librustzcash/pull/3558); still needs the wallet layer. Spending PQ coins needs seed-derived PQ keys (ZIP 333) that a `UnifiedSpendingKey` does not carry (COR-3360) | One `Success` for the single migration transaction |
 | `balance` | `AccountBalance.pqTransparent` | The wallet tracks PQ P2SH outputs, gap limit (https://github.com/zcash/librustzcash/issues/3446), stores PQ keys, receivers and coins (https://github.com/zcash/librustzcash/issues/3536), and the lightwallet protocol carries them (https://github.com/zcash/lightwallet-protocol/pull/39, https://github.com/zcash/zips/pull/1530) | `spendable` and `pending` of the PQ address; zero before NU8 |
 | `activity` | `TransactionOverview.pqTransparentReceived` | Scan support for PQ outputs, or the SDK recording the txid of its own migration at submit | Amount the transaction paid to our PQ address, `null` otherwise |
 | `pool` | `TransactionPool.PQ_TRANSPARENT` | Core has no PQ pool type and does not track PQ outputs yet (`ReceiverFlags::PQ_P2SH` describes addresses only) | A way to tell a PQ output from a transparent one |
@@ -21,9 +22,31 @@ git grep -n "RUST-PQ("
 | `single-tx` | `PqMigrationMixedInputsUnsupportedException` | Whether shielded and transparent inputs can share one transaction (open with the core team) | If not, the app must offer two steps |
 | `spend-input` | `ProposalUnsafe.valueDrawnFromPqTransparent` (behind `Proposal.usesPqTransparentInputs`) | `ValuePool::PqTransparent` in `proposal.proto`, set on the PQ inputs of a payment proposal | `Proposal.amountDrawnFrom(PQ_TRANSPARENT)` is the sum of those inputs; the app then warns before a Send, Pay or Swap that uses them (MOB-2986) |
 | `spend` | `Synchronizer.supportsPqSpending` | Spend policy that selects PQ transparent inputs: shielded first, PQ only if shielded is not enough | `true`; Spendable on Send, Pay and Swap then includes `AccountBalance.pqTransparent.spendable` |
-| `synthetic-proposal`, `mock` | `ProposalUnsafe.synthetic`, `PqMockSynchronizer` | nothing: delete both once the markers above are real. `PqMockSynchronizer.reset()` and `failNextSubmit` serve the app's debug test tools | |
+| `synthetic-proposal`, `mock` | `ProposalUnsafe.synthetic`, `PqMockSynchronizer` | nothing: delete both once the markers above are real. `PqMockSynchronizer.reset()` and `failNextSubmit` serve the app's debug test tools. The mock prices its move with `Zip317.minimumFee` at the block after the chain tip (injectable as `moveFee`), and a submit failed by `failNextSubmit` shows in the history as an expired fake transaction while balances stay as they were | |
 
-## Status in librustzcash (upstream main 5cb957bc6f, 2026-12-11)
+## Availability gate
+
+`SdkSynchronizer.getPqTransparentAddress` and `proposePqMigration` ask one gate before they answer. The backend's
+`quantumSafeConditions` (JNI, `backend-lib/src/main/rust/quantum_safe/`) reports three conditions for the account:
+
+- the account is derived from the wallet's seed (an account imported from a viewing key has no PQ keys);
+- NU8 is active at the block after the wallet's chain tip (never for a wallet that has not scanned);
+- the network is not mainnet.
+
+`Synchronizer.getQuantumSafeConditions(account)` returns them as the public `QuantumSafeConditions` (the read fails
+with `RustLayerException.QuantumSafeConditionsException` for an unknown account or an unreadable wallet).
+`SdkSynchronizer.isQuantumSafeAvailable` allows the move only when all three hold and the single switch,
+`QuantumSafeGate.IS_MOVE_BUILDABLE` (`sdk-lib/.../internal/model/QuantumSafeGate.kt`), is on. The switch is off until librustzcash can give the
+account's PQ address (COR-3357) and build the move (COR-3362), so both entry points still answer `null` and
+`PqMigrationNotActiveException`. The places that wait on librustzcash carry an `UPSTREAM(lrz): ...` marker:
+
+```
+git grep -n "UPSTREAM(lrz)"
+```
+
+When upstream lands, implement the `address` and `proposal` markers, then turn the switch on.
+
+## Status in librustzcash (main e7a3eb012e, 2026-12-13)
 
 Merged since this API was written, and all in the SDK's pin (see below):
 
@@ -43,41 +66,52 @@ builders) is still open.
 
 Still missing:
 
-- The wallet layer. `zcash_client_backend/src/data_api/wallet.rs` still returns `ProposalNotSupported` for
-  `TransparentReceiver::PqP2sh` ("The builder cannot yet produce a post-quantum output").
+- The account's own PQ address in the wallet (COR-3357) and the move to it (COR-3362). Since e7a3eb01 the wallet
+  layer pays an external `TransparentReceiver::PqP2sh` in a V7 transaction after NU8. Before NU8 the input selector
+  refuses the address with `GreedyInputSelectorError::UnsupportedAddress`, as any recipient with no receiver the
+  wallet can pay. After NU8 a payment below 57 zatoshis fails with `ProposalError::PqPaymentBelowDustThreshold`, and
+  `ProposalError::PqReceiverRequiresV7` fires only for a proposal pinned to a version other than V7, which the wallet
+  never does. The SDK maps the address refusals to `ProposalUnsupportedRecipientException` and the dust refusal to
+  `ProposalInvalidAmountException`.
 - Wallet DB storage of PQ keys, receivers and coins: https://github.com/zcash/librustzcash/issues/3536 (open).
 - Fee-included transfer, needed so the fee comes out of what arrives on a partial amount: https://github.com/zcash/librustzcash/pull/3185 (open).
 - PCZT support for V7 and PQ: https://github.com/zcash/librustzcash/pull/3462 (open), https://github.com/zcash/librustzcash/pull/3572 (draft), https://github.com/zcash/librustzcash/issues/3532 (open).
+  At e7a3eb01 creating a PCZT for a PQ receiver fails with `PcztError::PqReceiverNotSupported`; the SDK reports it as
+  a clear `CreatePcztFromProposalException` (`UPSTREAM(lrz): PCZT support for post-quantum receivers`), so Ledger and
+  Keystone cannot pay a PQ receiver yet.
 - Light client protocol: https://github.com/zcash/lightwallet-protocol/pull/39 and https://github.com/zcash/zips/pull/1530
   (both open).
 - The mainnet NU8 activation height. It is `None` in `zcash_protocol`; testnet activates NU8 at 4,726,000
   (https://github.com/zcash/librustzcash/commit/ec8192916), and `ZcashNetwork.nu8ActivationHeight` reads it from there.
 
-## Where the SDK pin stands
+## The SDK's pin
 
-`backend-lib/Cargo.toml` pins every librustzcash crate to upstream main 5cb957bc6f (the merge of
-https://github.com/zcash/librustzcash/pull/3579) through `[patch.crates-io]`, on the NU8 crate generation
-(`zcash_protocol` 0.12.0-pre.1, `zcash_keys` 0.18.0-pre.0, `orchard` 0.17.0-pre.0, `sapling-crypto` 0.10.0-pre.0,
-see https://github.com/zcash/librustzcash/pull/3525). The manifest is the source of truth for the pin; this page can
-go stale. `zodl-slipstream` 0.8.0, `zcash_voting` 5.3.0 and `pczt_ledger` 0.1.0-pre.0 come from their NU8 branches at
-the same librustzcash revision, so the build has one generation of the `zcash_*` crates.
+`backend-lib/Cargo.toml` pins librustzcash `main` at e7a3eb012e, the NU8 crate generation (`zcash_protocol`
+0.12.0-pre.1, `zcash_keys` 0.18.0-pre.1, `orchard` 0.17, `sapling-crypto` 0.10, see
+https://github.com/zcash/librustzcash/pull/3525), through `[patch.crates-io]` git revisions. The manifest is the
+source of truth for the pin; this page can go stale. `zodl-slipstream`, `pczt_ledger`, `zcash_voting`,
+`voting-circuits` and `zakura-wallet-lib` are pinned to revisions built against the same generation, so the build
+graph holds one copy of each `zcash_*` crate. The voting revisions are heads of open pull requests and move to their
+merged commits before this state merges. Nothing on this generation may be released while the patch block exists.
 
-So the merged PQ code above is in the build. What keeps the markers open is the "Still missing" list: the wallet
-layer, wallet DB storage, fee-included transfer and the light client protocol. The PQ key and signing APIs sit behind
-the `pq-transparent` feature of `zcash_keys` and the `pq-signing` feature of `zcash_transparent`, which the SDK does
-not enable yet. The pinned state is unreleased, so the SDK cannot be released from it.
+So the merged PQ code above is in the build. What keeps the markers open is the "Still missing" list: the account's
+own PQ address and the move to it, wallet DB storage, fee-included transfer and the light client protocol. The PQ key
+and signing APIs sit behind the `pq-transparent` feature of `zcash_keys` and the `pq-signing` feature of
+`zcash_transparent`, which the SDK does not enable yet.
 
 ## PQ keys of existing wallets
 
 ZIP 333 (https://github.com/zcash/zips/pull/1521) derives PQ keys from the seed only. Existing UFVKs carry no PQ item.
 So an account created before NU8 needs the seed once after the update. Core derivation exists (https://github.com/zcash/librustzcash/pull/3567).
 
-The proposed SDK shape is `derivePqKeys(account, seed)` next to `getPqTransparentAddress`. It is not agreed yet, so it
-is not in the API.
+The SDK takes it through `Synchronizer.provisionPqReceivers(account, seed)`, which stores the account's PQ receivers
+so that `getPqTransparentAddress` can read them; calling it again is harmless. It is a stand-in (the `provision`
+marker): `SdkSynchronizer` throws `PqMigrationNotActiveException` until librustzcash can store PQ receivers, and
+`PqMockSynchronizer` succeeds without storing anything.
 
 ## Switching from the mock to Rust
 
-1. Implement the `address`, `proposal` and `sign` markers in `SdkSynchronizer`.
+1. Implement the `address`, `provision`, `proposal` and `sign` markers in `SdkSynchronizer`.
 2. Stop wrapping the synchronizer in `PqMockSynchronizer` in the app (`SynchronizerProvider`).
 3. Delete `PqMockSynchronizer`, `ProposalUnsafe.synthetic` and this table's last row.
 

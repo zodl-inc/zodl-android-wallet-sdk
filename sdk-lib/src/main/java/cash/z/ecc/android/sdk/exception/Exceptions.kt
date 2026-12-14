@@ -40,6 +40,32 @@ sealed class RustLayerException(
             cause
         )
 
+    /**
+     * The account has reached its gap limit of single-use transparent addresses, so
+     * `Synchronizer.getSingleUseTransparentAddress` cannot issue another one yet. Reservations never expire: an unpaid
+     * single-use address keeps counting toward the limit, and a paid one frees its place only after its payment has
+     * 100 confirmations. The app can tell the user to wait for earlier deposits to confirm. Every other failure of
+     * that call is a [GetAddressException].
+     */
+    class SingleUseAddressGapLimitReachedException(
+        cause: Throwable
+    ) : RustLayerException(
+            "The account has reached its gap limit of single-use addresses; earlier ones must be paid and confirmed " +
+                "before another can be issued.",
+            cause
+        )
+
+    /**
+     * `Synchronizer.getQuantumSafeConditions` could not read the conditions: the account is not in the wallet, or
+     * the wallet cannot be read.
+     */
+    class QuantumSafeConditionsException(
+        cause: Throwable
+    ) : RustLayerException(
+            "Error while reading the Quantum Safe conditions of an account from the Rust layer over JNI.",
+            cause
+        )
+
     class GetFullyScannedHeight(
         cause: Throwable
     ) : RustLayerException(
@@ -724,6 +750,18 @@ sealed class TransactionEncoderException(
         val rootCause: Throwable
     ) : TransactionEncoderException(
             "The proposal could not be created because the wallet cannot pay its recipient",
+            rootCause
+        )
+
+    /**
+     * Signals that a proposal could not be created because a payment is below the smallest amount a post-quantum
+     * output may carry (the relay dust threshold of ZIP 273, 57 zatoshis at the time of writing). Neither the amount
+     * nor the recipient is part of the message. Propose again with a larger amount.
+     */
+    data class ProposalInvalidAmountException(
+        val rootCause: Throwable
+    ) : TransactionEncoderException(
+            "The proposal could not be created because an amount is below the smallest a post-quantum output may carry",
             rootCause
         )
 
