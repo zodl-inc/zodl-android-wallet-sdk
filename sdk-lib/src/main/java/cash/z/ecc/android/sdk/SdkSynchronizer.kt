@@ -1594,6 +1594,8 @@ class SdkSynchronizer private constructor(
 
     override suspend fun isValidTexAddr(address: String) = txManager.isValidTexAddress(address)
 
+    override suspend fun isPqTransparentAddress(address: String): Boolean = backend.isPqTransparentAddr(address)
+
     override suspend fun validateAddress(address: String): AddressType =
         runCatching {
             if (isValidShieldedAddr(address)) {

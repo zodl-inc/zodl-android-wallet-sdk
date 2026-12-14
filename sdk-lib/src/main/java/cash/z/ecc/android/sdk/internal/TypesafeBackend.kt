@@ -406,6 +406,16 @@ internal interface TypesafeBackend {
     @Throws(RuntimeException::class)
     fun isValidTexAddr(addr: String): Boolean
 
+    /**
+     * Returns `true` when [addr] is an address for this backend's network that the wallet pays through a
+     * post-quantum (ZIP 333) P2SH output: a unified address with a post-quantum P2SH receiver and neither an Orchard
+     * nor a Sapling receiver. Text that is not an address for the network returns `false` instead of throwing.
+     *
+     * @throws RuntimeException as a common indicator of the operation failure
+     */
+    @Throws(RuntimeException::class)
+    fun isPqTransparentAddr(addr: String): Boolean
+
     suspend fun deleteAccount(accountUuid: AccountUuid): Boolean
 
     suspend fun setAccountName(

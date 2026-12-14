@@ -30,7 +30,7 @@ import java.io.File
  * not be called directly by code outside of the SDK. Instead, one of the higher-level components
  * should be used such as WalletCoordinator.kt or CompactBlockProcessor.kt.
  */
-@Suppress("TooManyFunctions")
+@Suppress("TooManyFunctions", "LargeClass")
 class RustBackend private constructor(
     override val networkId: Int,
     override val dataDbFile: File,
@@ -711,6 +711,8 @@ class RustBackend private constructor(
 
     override fun isValidTexAddr(addr: String) = isValidTexAddress(addr, networkId = networkId)
 
+    override fun isPqTransparentAddr(addr: String) = isPqTransparentAddress(addr, networkId = networkId)
+
     override fun getBranchIdForHeight(height: Long): Long = consensusBranchIdForHeight(height, networkId)
 
     /**
@@ -1005,6 +1007,12 @@ class RustBackend private constructor(
 
         @JvmStatic
         private external fun isValidTexAddress(
+            addr: String,
+            networkId: Int
+        ): Boolean
+
+        @JvmStatic
+        private external fun isPqTransparentAddress(
             addr: String,
             networkId: Int
         ): Boolean

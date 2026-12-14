@@ -76,9 +76,20 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   earlier deposits to confirm. Every other failure of that call keeps `RustLayerException.GetAddressException`
   (`SlipstreamSynchronizer` keeps the backend's own exception for those, as before).
 - `TransactionEncoderException.ProposalInvalidAmountException`: a proposal whose payment to a post-quantum receiver is
-  below the smallest amount such an output may carry (57 zatoshis, the ZIP 273 relay dust threshold) fails with it.
-  Thrown by `proposeTransfer`, `proposeSendMax` and `proposeFulfillingPaymentUri`. Neither the amount nor the
-  recipient is in the message.
+  below the smallest amount such an output may carry (57 zatoshis, the ZIP 273 relay dust threshold) fails with it,
+  and so does a zero payment to a recipient paid only through a transparent output, which consensus forbids (that
+  one used to fail with the generic proposal exception). Thrown by `proposeTransfer`, `proposeSendMax` and
+  `proposeFulfillingPaymentUri`. Neither the amount nor the recipient is in the message.
+- `Synchronizer.isPqTransparentAddress(address)`: `true` when the wallet pays `address` through a post-quantum
+  (ZIP 333) output, that is a unified address for the synchronizer's network with a post-quantum P2SH receiver and
+  neither an Orchard nor a Sapling receiver (an address that also has an Orchard receiver is paid to Orchard, or
+  Ironwood once it is active). It is a pure check of the address, does not throw for text that is not an address
+  (it returns `false`), and leaves `validateAddress` unchanged: such an address is still `AddressType.Unified`. A
+  payment to it is a post-quantum output in a version 7 transaction once NU8 is active, cannot carry a memo, must be
+  at least 57 zatoshis, and cannot be made from a Ledger or Keystone account yet
+  (https://github.com/zcash/librustzcash/issues/3540). `SdkSynchronizer` and `SlipstreamSynchronizer` answer from
+  the Rust backend, `PqMockSynchronizer` asks the synchronizer it wraps, and the interface default returns `false`
+  so other implementations keep compiling.
 - `MigrationPlanStaleException`: committing a previewed Orchard to Ironwood migration plan that no longer matches the
   wallet's notes, the fee in effect at the commit height (as across the ZIP 2009 fee reduction) or the build height
   throws it from `submitNoteSplit`, `signAndStoreMigrationSchedule`, `createUnsignedNoteSplitPczt`,

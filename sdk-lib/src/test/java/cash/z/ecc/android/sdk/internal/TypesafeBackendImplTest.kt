@@ -25,9 +25,11 @@ import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertSame
+import kotlin.test.assertTrue
 
 class TypesafeBackendImplTest {
     @Test
@@ -138,6 +140,18 @@ class TypesafeBackendImplTest {
         }
 
     @Test
+    fun the_post_quantum_address_check_is_the_backend_answer() {
+        val backend = mock(Backend::class.java)
+        `when`(backend.isPqTransparentAddr(PQ_ONLY_ADDRESS)).thenReturn(true)
+        `when`(backend.isPqTransparentAddr(ORDINARY_ADDRESS)).thenReturn(false)
+
+        val typesafe = TypesafeBackendImpl(backend)
+
+        assertTrue(typesafe.isPqTransparentAddr(PQ_ONLY_ADDRESS))
+        assertFalse(typesafe.isPqTransparentAddr(ORDINARY_ADDRESS))
+    }
+
+    @Test
     fun quantum_safe_conditions_are_read_for_the_account_and_mapped() =
         runBlocking {
             val accountUuid = AccountFixture.new().accountUuid
@@ -186,5 +200,7 @@ class TypesafeBackendImplTest {
         private const val OVERLAP_UFVK = "uviewtest1overlapfixture"
         private const val OVERLAP_ACCOUNT_UUID_SIZE = 16
         private const val RENAMED_ACCOUNT_NAME = "Renamed account"
+        private const val PQ_ONLY_ADDRESS = "tutest1pqonlyfixture"
+        private const val ORDINARY_ADDRESS = "utest1ordinaryfixture"
     }
 }

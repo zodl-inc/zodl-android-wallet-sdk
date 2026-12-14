@@ -1,0 +1,355 @@
+//! Tests for [`super::recipient_route`], and of the payment the wallet builds to an address it
+//! routes through a post-quantum output.
+//!
+//! The detector tests encode addresses for the public test network. The payment tests use
+//! `zcash_client_backend`'s synthetic test wallets on the NU8 test network of `send_max::tests`,
+//! propose through [`crate::propose_transfer_inner`] (the body of the JNI `proposeTransfer`), and
+//! build the proposal after a round trip through the protobuf encoding the JNI hands Kotlin, as
+//! the JNI `createProposedTransactions` does.
+
+use prost::Message as _;
+use transparent::address::TransparentAddress;
+use zcash_address::unified::{self, Encoding as _};
+use zcash_client_backend::{
+    data_api::{
+        Account as _, WalletRead as _,
+        wallet::{SpendingKeys, create_proposed_transactions},
+    },
+    proto::proposal::Proposal,
+    wallet::OvkPolicy,
+};
+use zcash_keys::address::{Address, UnifiedAddress};
+use zcash_primitives::transaction::{TxVersion, fees::transparent::PQ_OUTPUT_DUST_THRESHOLD};
+use zcash_protocol::{
+    consensus::{MAIN_NETWORK, NetworkType, TEST_NETWORK},
+    memo::MemoBytes,
+    value::Zatoshis,
+};
+
+use super::*;
+use crate::{
+    proposal_error::ProposalRejection,
+    propose_transfer_inner,
+    proving::NoSaplingProver,
+    send_max::tests::{NOTE_VALUE, Received, TestWallet, nu8_network, wallet_with},
+    size_bound::TransactionSizeBound,
+    system_rng,
+};
+
+/// The post-quantum P2SH receiver of nobody in the test wallets.
+fn outside_pq_receiver() -> unified::PqP2shReceiver {
+    unified::PqP2shReceiver::from_parts(unified::PqScheme::BONSAI, [0x5A; 32])
+}
+
+/// An Orchard receiver of an account outside the test wallets.
+fn outside_orchard() -> orchard::Address {
+    let key = orchard::keys::SpendingKey::from_bytes([9; 32]).expect("a valid spending key");
+    orchard::keys::FullViewingKey::from(&key).address_at(0u32, orchard::keys::Scope::External)
+}
+
+/// A Sapling receiver of an account outside the test wallets.
+fn outside_sapling() -> sapling::PaymentAddress {
+    sapling::zip32::ExtendedSpendingKey::master(&[9; 32])
+        .expect("a valid seed")
+        .default_address()
+        .1
+}
+
+/// The legacy transparent receiver of an account outside the test wallets.
+const OUTSIDE_TRANSPARENT: [u8; 20] = [7; 20];
+
+/// A ZIP 316 revision 2 unified address for `network` whose only receiver is
+/// [`outside_pq_receiver`].
+fn post_quantum_only(network: NetworkType) -> String {
+    unified::Address::try_from_items(
+        unified::Revision::R2,
+        vec![unified::Uitem::Data(unified::Receiver::PqP2sh(
+            outside_pq_receiver(),
+        ))],
+    )
+    .expect("a post-quantum P2SH receiver alone is valid at revision 2")
+    .encode(&network)
+}
+
+/// A unified address for the test network with an Orchard receiver beside
+/// [`outside_pq_receiver`], the only receiver ZIP 273 lets a producer place beside it.
+fn orchard_and_post_quantum() -> String {
+    UnifiedAddress::from_pq_p2sh_receiver(
+        Some(outside_orchard()),
+        outside_pq_receiver(),
+        None,
+        None,
+    )
+    .encode(&TEST_NETWORK)
+}
+
+/// A unified address for the test network from the given receivers.
+fn unified_from(
+    orchard: Option<orchard::Address>,
+    sapling: Option<sapling::PaymentAddress>,
+    transparent: Option<TransparentAddress>,
+) -> String {
+    UnifiedAddress::from_receivers(orchard, sapling, transparent, None, None)
+        .expect("at least one receiver")
+        .encode(&TEST_NETWORK)
+}
+
+#[test]
+fn a_post_quantum_only_address_is_paid_through_a_post_quantum_output() {
+    let address = post_quantum_only(NetworkType::Test);
+    assert!(
+        address.starts_with("tutest1"),
+        "a transparent-including revision 2 address: {address}"
+    );
+
+    assert_eq!(
+        recipient_route(&TEST_NETWORK, &address),
+        RecipientRoute::PostQuantum
+    );
+}
+
+/// The wallet pays the Orchard receiver (an Ironwood output once Ironwood is active) of an
+/// address that has one, so the post-quantum receiver beside it is never paid.
+#[test]
+fn an_orchard_receiver_beside_the_post_quantum_one_is_paid_instead() {
+    let address = orchard_and_post_quantum();
+    assert!(
+        matches!(
+            Address::decode(&TEST_NETWORK, &address),
+            Some(Address::Unified(ua)) if ua.has_pq_p2sh() && ua.has_orchard()
+        ),
+        "precondition: the address decodes with both receivers"
+    );
+
+    assert_eq!(
+        recipient_route(&TEST_NETWORK, &address),
+        RecipientRoute::Other
+    );
+}
+
+#[test]
+fn addresses_without_a_post_quantum_receiver_are_paid_otherwise() {
+    let transparent = TransparentAddress::PublicKeyHash(OUTSIDE_TRANSPARENT);
+    let addresses = [
+        (
+            "ordinary unified address",
+            unified_from(Some(outside_orchard()), Some(outside_sapling()), None),
+        ),
+        (
+            "unified address with every legacy receiver",
+            unified_from(
+                Some(outside_orchard()),
+                Some(outside_sapling()),
+                Some(transparent),
+            ),
+        ),
+        (
+            "transparent-only unified address",
+            unified_from(None, None, Some(transparent)),
+        ),
+        (
+            "Sapling address",
+            Address::Sapling(Box::new(outside_sapling())).encode(&TEST_NETWORK),
+        ),
+        (
+            "transparent address",
+            Address::Transparent(transparent).encode(&TEST_NETWORK),
+        ),
+        (
+            "TEX address",
+            Address::Tex(OUTSIDE_TRANSPARENT).encode(&TEST_NETWORK),
+        ),
+    ];
+
+    for (kind, address) in addresses {
+        assert!(
+            Address::decode(&TEST_NETWORK, &address).is_some(),
+            "precondition: the {kind} decodes"
+        );
+        assert_eq!(
+            recipient_route(&TEST_NETWORK, &address),
+            RecipientRoute::Other,
+            "{kind}"
+        );
+    }
+}
+
+#[test]
+fn text_that_is_not_an_address_is_paid_otherwise() {
+    let truncated = post_quantum_only(NetworkType::Test);
+    let truncated = &truncated[..truncated.len() - 1];
+
+    for text in ["", "not an address", truncated] {
+        assert_eq!(
+            recipient_route(&TEST_NETWORK, text),
+            RecipientRoute::Other,
+            "{text:?}"
+        );
+    }
+}
+
+#[test]
+fn a_post_quantum_only_address_for_another_network_is_paid_otherwise() {
+    assert_eq!(
+        recipient_route(&MAIN_NETWORK, &post_quantum_only(NetworkType::Test)),
+        RecipientRoute::Other
+    );
+    assert_eq!(
+        recipient_route(&TEST_NETWORK, &post_quantum_only(NetworkType::Main)),
+        RecipientRoute::Other
+    );
+}
+
+/// [`post_quantum_only`] for the network of the test wallet `st`.
+fn post_quantum_only_in(st: &TestWallet) -> String {
+    post_quantum_only(st.network().network_type())
+}
+
+/// Proposes a transfer of `amount` to `recipient` with `memo` from the test account, exactly as
+/// the JNI `proposeTransfer` does.
+fn propose(
+    st: &mut TestWallet,
+    recipient: &str,
+    amount: Zatoshis,
+    memo: Option<MemoBytes>,
+) -> anyhow::Result<Proposal> {
+    let account = st.test_account().unwrap().id();
+    let network = *st.network();
+    let to = recipient
+        .parse()
+        .expect("the recipient parses as `proposeTransfer` parses it");
+    propose_transfer_inner(
+        st.wallet_mut(),
+        &network,
+        account,
+        to,
+        amount,
+        memo,
+        &TransactionSizeBound::CONSENSUS,
+    )
+}
+
+/// Builds the transactions of `proposal` with the test account's spending key after a round trip
+/// through the protobuf encoding, and returns the one it builds.
+fn build(st: &mut TestWallet, proposal: &Proposal) -> zcash_primitives::transaction::Transaction {
+    let network = *st.network();
+    let proposal = Proposal::decode(proposal.encode_to_vec().as_slice())
+        .expect("the proposal decodes")
+        .try_into_standard_proposal(&network, st.wallet().db())
+        .expect("the proposal is one the wallet can build");
+    let usk = st.test_account().unwrap().usk().clone();
+    let clock = st.clock().clone();
+    let txids = create_proposed_transactions::<
+        _,
+        _,
+        std::convert::Infallible,
+        _,
+        std::convert::Infallible,
+        _,
+    >(
+        st.wallet_mut(),
+        &network,
+        &clock,
+        &mut system_rng(),
+        &NoSaplingProver,
+        &NoSaplingProver,
+        &SpendingKeys::from_unified_spending_key(usk),
+        OvkPolicy::Sender,
+        &proposal,
+        None,
+    )
+    .unwrap_or_else(|e| panic!("the payment builds: {e}"));
+    assert_eq!(txids.len(), 1, "one transaction");
+    st.wallet()
+        .get_transaction(*txids.first())
+        .unwrap()
+        .expect("the wallet stored the transaction it built")
+}
+
+/// Pays half of a [`NOTE_VALUE`] note received as `note` to a post-quantum only address, and
+/// checks that the built transaction is version 7 and pays that amount through exactly one
+/// post-quantum output to the address's receiver, with no legacy transparent output.
+fn assert_builds_a_version_7_post_quantum_payment(note: fn(u64) -> Received) {
+    let mut st = wallet_with(nu8_network(), &[note(NOTE_VALUE)]);
+    let recipient = post_quantum_only_in(&st);
+    assert_eq!(
+        recipient_route(st.network(), &recipient),
+        RecipientRoute::PostQuantum,
+        "precondition: the detector routes the recipient through a post-quantum output"
+    );
+    let amount = Zatoshis::const_from_u64(NOTE_VALUE / 2);
+
+    let proposal = propose(&mut st, &recipient, amount, None)
+        .unwrap_or_else(|e| panic!("the payment proposes: {e:#}"));
+    let tx = build(&mut st, &proposal);
+
+    assert_eq!(tx.version(), TxVersion::V7);
+    let bundle = tx
+        .transparent_bundle()
+        .expect("a post-quantum output is in the transparent bundle");
+    assert!(bundle.vout().is_empty(), "no legacy transparent output");
+    let outputs = bundle.pq_outputs();
+    assert_eq!(outputs.len(), 1, "exactly one post-quantum output");
+    assert_eq!(
+        outputs[0].commitment().as_bytes(),
+        outside_pq_receiver().commitment(),
+        "the output pays the recipient's receiver"
+    );
+    assert_eq!(outputs[0].value(), amount);
+}
+
+#[test]
+fn a_payment_from_an_orchard_note_to_a_post_quantum_only_address_builds_a_version_7_transaction() {
+    assert_builds_a_version_7_post_quantum_payment(Received::Orchard);
+}
+
+#[test]
+fn a_payment_from_an_ironwood_note_to_a_post_quantum_only_address_builds_a_version_7_transaction() {
+    assert_builds_a_version_7_post_quantum_payment(Received::Ironwood);
+}
+
+/// The smallest amount a post-quantum output may carry is proposed and built.
+#[test]
+fn a_payment_of_the_post_quantum_dust_threshold_builds() {
+    let mut st = wallet_with(nu8_network(), &[Received::Orchard(NOTE_VALUE)]);
+    let recipient = post_quantum_only_in(&st);
+
+    let proposal = propose(&mut st, &recipient, PQ_OUTPUT_DUST_THRESHOLD, None)
+        .unwrap_or_else(|e| panic!("the payment proposes: {e:#}"));
+    let tx = build(&mut st, &proposal);
+
+    let outputs = tx.transparent_bundle().unwrap().pq_outputs();
+    assert_eq!(outputs.len(), 1);
+    assert_eq!(outputs[0].value(), PQ_OUTPUT_DUST_THRESHOLD);
+}
+
+/// The rejection `propose` reports for a payment of `amount` with `memo` to a post-quantum only
+/// address.
+fn rejection(amount: Zatoshis, memo: Option<MemoBytes>) -> ProposalRejection {
+    let mut st = wallet_with(nu8_network(), &[Received::Orchard(NOTE_VALUE)]);
+    let recipient = post_quantum_only_in(&st);
+    let error = propose(&mut st, &recipient, amount, memo)
+        .expect_err("the payment is refused before anything is built");
+    error
+        .downcast_ref::<ProposalRejection>()
+        .unwrap_or_else(|| panic!("a classified rejection, not {error:#}"))
+        .clone()
+}
+
+#[test]
+fn a_memo_to_a_post_quantum_only_address_is_refused() {
+    let memo = MemoBytes::from_bytes(b"hello").expect("a short memo");
+
+    assert_eq!(
+        rejection(Zatoshis::const_from_u64(NOTE_VALUE / 2), Some(memo)),
+        ProposalRejection::TransparentMemo
+    );
+}
+
+#[test]
+fn a_zero_payment_to_a_post_quantum_only_address_is_an_invalid_amount() {
+    assert_eq!(
+        rejection(Zatoshis::ZERO, None),
+        ProposalRejection::InvalidAmount
+    );
+}

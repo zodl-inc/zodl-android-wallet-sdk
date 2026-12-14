@@ -1039,6 +1039,35 @@ interface Synchronizer {
     suspend fun isValidTexAddr(address: String): Boolean
 
     /**
+     * Returns true when the given address is one the wallet pays through a post-quantum (ZIP 333) output: a unified
+     * address for this synchronizer's network that carries a post-quantum P2SH receiver and neither an Orchard nor a
+     * Sapling receiver. An address that also has an Orchard receiver is paid to Orchard (Ironwood once Ironwood is
+     * active), not through a post-quantum output, so it returns false.
+     *
+     * This is a pure check of the address: it reads no wallet and does not say whether NU8 is active. Such an
+     * address is still a [AddressType.Unified] for [validateAddress]. A payment to it:
+     * - is a post-quantum output in a version 7 transaction once NU8 is active at the target height; before NU8 the
+     * proposal is refused with [TransactionEncoderException.ProposalUnsupportedRecipientException];
+     * - cannot carry a memo: a proposal with one is refused with
+     * [TransactionEncoderException.ProposalRecipientCannotReceiveMemoException];
+     * - must be at least 57 zatoshis (the post-quantum dust threshold of ZIP 273): a smaller one, zero included, is
+     * refused with [TransactionEncoderException.ProposalInvalidAmountException];
+     * - cannot be made from a hardware-wallet (Keystone or Ledger) account yet: creating the PCZT fails, because
+     * librustzcash does not put post-quantum receivers in a PCZT yet (zcash/librustzcash#3540).
+     *
+     * The recipient's wallet cannot detect or spend the funds until upstream post-quantum wallet support lands.
+     *
+     * Text that is not an address for this network returns false instead of throwing. The default implementation
+     * returns false, so other `Synchronizer` implementations keep compiling; the SDK's own synchronizers answer from
+     * the address.
+     *
+     * @param address the address to check.
+     *
+     * @return true when a payment to [address] is made through a post-quantum output.
+     */
+    suspend fun isPqTransparentAddress(address: String): Boolean = false
+
+    /**
      * Validate whether the server and this SDK share the same consensus branch. This is
      * particularly important to check around network updates so that any wallet that's connected to
      * an incompatible server can surface that information effectively. For the SDK, the consensus

@@ -29,7 +29,10 @@ class ProposalRejectedException(
         /** The recipient has no receiver the wallet is able to pay. */
         const val UNSUPPORTED_ADDRESS = "unsupported_address"
 
-        /** A payment is below the smallest amount a post-quantum output may carry. */
+        /**
+         * A payment is below the smallest amount its output may carry: below the post-quantum dust threshold for a
+         * post-quantum output, or zero for a recipient paid only through a transparent output.
+         */
         const val INVALID_AMOUNT = "invalid_amount"
 
         /** The wallet has not scanned enough of the chain to propose a transaction. */
