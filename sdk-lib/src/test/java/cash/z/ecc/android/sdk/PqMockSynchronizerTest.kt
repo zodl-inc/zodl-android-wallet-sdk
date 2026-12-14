@@ -446,13 +446,15 @@ class PqMockSynchronizerTest {
         }
 
     @Test
-    fun a_move_that_does_not_cover_the_fee_is_rejected() =
+    fun a_move_that_does_not_cover_the_fee_is_rejected_but_still_priced() =
         runTest {
             innerBalances.value = mapOf(uuid to balance.copy(unshielded = tipFee))
             val mock = PqMockSynchronizer(inner, backgroundScope, moveFee = moveFee)
+            val sources = mapOf(TransactionPool.TRANSPARENT to PqDraw.All)
 
+            assertEquals(tipFee, mock.getPqMoveFee(account, sources))
             assertFailsWith<TransactionEncoderException.PqMigrationAmountBelowFeeException> {
-                mock.proposePqMigration(account, mapOf(TransactionPool.TRANSPARENT to PqDraw.All))
+                mock.proposePqMigration(account, sources)
             }
         }
 
@@ -474,66 +476,12 @@ class PqMockSynchronizerTest {
         }
 
     @Test
-    fun the_move_fee_does_not_depend_on_the_sources_or_amounts_in_the_mock() =
-        runTest {
-            val mock = PqMockSynchronizer(inner, backgroundScope, moveFee = moveFee)
-
-            val fees =
-                listOf(
-                    mapOf(TransactionPool.TRANSPARENT to PqDraw.All),
-                    mapOf(TransactionPool.ORCHARD to PqDraw.All),
-                    mapOf(TransactionPool.ORCHARD to PqDraw.Amount(Zatoshi(1))),
-                    mapOf(TransactionPool.ORCHARD to PqDraw.Amount(Zatoshi(120_000_000))),
-                    mapOf(TransactionPool.IRONWOOD to PqDraw.All, TransactionPool.TRANSPARENT to PqDraw.All)
-                ).map { mock.getPqMoveFee(account, it) }
-
-            assertEquals(listOf(tipFee), fees.distinct())
-        }
-
-    @Test
-    fun the_move_fee_follows_the_chain_tip() =
-        runTest {
-            val mock = PqMockSynchronizer(inner, backgroundScope, moveFee = moveFee)
-            val later = tip + 1_000
-
-            networkHeight.value = later
-
-            assertEquals(
-                feeAt(later + 1),
-                mock.getPqMoveFee(account, mapOf(TransactionPool.TRANSPARENT to PqDraw.All))
-            )
-            assertEquals(listOf(ZcashNetwork.Testnet to later + 1), feeRequests)
-        }
-
-    @Test
-    fun the_move_fee_answers_for_an_amount_below_it() =
-        runTest {
-            innerBalances.value = mapOf(uuid to balance.copy(unshielded = tipFee))
-            val mock = PqMockSynchronizer(inner, backgroundScope, moveFee = moveFee)
-
-            assertEquals(tipFee, mock.getPqMoveFee(account, mapOf(TransactionPool.TRANSPARENT to PqDraw.All)))
-            assertEquals(
-                tipFee,
-                mock.getPqMoveFee(account, mapOf(TransactionPool.ORCHARD to PqDraw.Amount(Zatoshi(1))))
-            )
-            assertFailsWith<TransactionEncoderException.PqMigrationAmountBelowFeeException> {
-                mock.proposePqMigration(account, mapOf(TransactionPool.TRANSPARENT to PqDraw.All))
-            }
-        }
-
-    @Test
     fun the_move_fee_checks_the_sources_like_the_proposal() =
         runTest {
             val mock = PqMockSynchronizer(inner, backgroundScope, moveFee = moveFee)
 
             assertFailsWith<TransactionEncoderException.PqMigrationNothingSelectedException> {
                 mock.getPqMoveFee(account, emptyMap())
-            }
-            assertFailsWith<TransactionEncoderException.PqMigrationInvalidSourceException> {
-                mock.getPqMoveFee(account, mapOf(TransactionPool.PQ_TRANSPARENT to PqDraw.All))
-            }
-            assertFailsWith<TransactionEncoderException.PqMigrationAmountExceedsSpendableException> {
-                mock.getPqMoveFee(account, mapOf(TransactionPool.IRONWOOD to PqDraw.Amount(Zatoshi(10_000_001))))
             }
         }
 

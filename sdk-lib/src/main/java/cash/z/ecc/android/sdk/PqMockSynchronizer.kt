@@ -276,12 +276,8 @@ class PqMockSynchronizer(
     }
 
     /**
-     * RUST-PQ(move-fee): core prices the move for these sources here (see `SdkSynchronizer`). The mock answers the fee
-     * [proposePqMigration] charges for the same [sources], from the same [priceMove], so the two cannot drift; unlike
-     * it, the mock answers for amounts below the fee too. As [moveFee] explains, the mock's fee does not depend on the
-     * sources or amounts, only on the chain tip, while the real fee will.
-     *
-     * On mainnet it throws [TransactionEncoderException.PqMigrationNotActiveException] like `SdkSynchronizer`.
+     * RUST-PQ(move-fee): core prices the move here (see `SdkSynchronizer`). The mock answers [priceMove]'s fee, the one
+     * [proposePqMigration] charges, also for amounts below it.
      */
     override suspend fun getPqMoveFee(
         account: Account,

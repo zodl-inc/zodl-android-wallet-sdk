@@ -584,20 +584,13 @@ interface Synchronizer {
      * Returns the fee [proposePqMigration] would charge for the same [account] and [sources], without building a
      * proposal.
      *
-     * The fee depends on what coin selection would spend for exactly these sources and amounts: how many notes and
-     * transparent coins, and whether and where the move leaves change. It can therefore differ between amounts from the
-     * same pool: [PqDraw.All] prices moving all of that pool, [PqDraw.Amount] only the notes that amount needs, plus
-     * change. Price exactly the sources the app will show or propose, and again when they change.
-     *
-     * Unlike [proposePqMigration], this answers for amounts below the fee too, so the app can tell whether a source is
-     * worth moving, for example by comparing the spendable balance of a pool that has one with the fee of [PqDraw.All]
-     * from that pool; [PqDraw.All] from an empty pool, with no other source, throws
-     * [TransactionEncoderException.PqMigrationNothingSelectedException]. [sources] follows the rules of
-     * [proposePqMigration] otherwise.
+     * The fee follows coin selection, so it can differ between amounts from the same pool: price exactly what the app
+     * shows or proposes, and again when it changes. Unlike [proposePqMigration], this also answers when the fee would
+     * swallow the move. [sources] follows the rules of [proposePqMigration] otherwise; [PqDraw.All] from an empty pool
+     * alone throws [TransactionEncoderException.PqMigrationNothingSelectedException].
      *
      * The default implementation throws [TransactionEncoderException.PqMigrationNotActiveException], so other
-     * `Synchronizer` implementations keep compiling. The SDK's own synchronizer throws it as well until librustzcash
-     * can price the move.
+     * `Synchronizer` implementations keep compiling.
      *
      * @throws TransactionEncoderException.PqMigrationNothingSelectedException if [sources] moves nothing
      * @throws TransactionEncoderException.PqMigrationInvalidSourceException if a source is not allowed

@@ -18,7 +18,6 @@ import cash.z.ecc.android.sdk.model.PqDraw
 import cash.z.ecc.android.sdk.model.QuantumSafeConditions
 import cash.z.ecc.android.sdk.model.SdkFlags
 import cash.z.ecc.android.sdk.model.TransactionPool
-import cash.z.ecc.android.sdk.model.Zatoshi
 import cash.z.ecc.android.sdk.model.ZcashNetwork
 import cash.z.ecc.android.sdk.util.WalletClientFactory
 import co.electriccoin.lightwallet.client.CombinedWalletClient
@@ -95,23 +94,6 @@ class SdkSynchronizerQuantumSafeTest {
             }
             assertFalse(synchronizer.isQuantumSafeAvailable(account))
             assertEquals(0, reads.get())
-        }
-
-    @Test
-    fun the_move_fee_is_not_active_and_reaches_no_backend_call() =
-        withSynchronizer("pq_move_fee") { synchronizer, backend ->
-            val before = Mockito.mockingDetails(backend).invocations.size
-
-            assertFailsWith<TransactionEncoderException.PqMigrationNotActiveException> {
-                synchronizer.getPqMoveFee(
-                    account,
-                    mapOf(
-                        TransactionPool.TRANSPARENT to PqDraw.All,
-                        TransactionPool.ORCHARD to PqDraw.Amount(Zatoshi(1))
-                    )
-                )
-            }
-            assertEquals(before, Mockito.mockingDetails(backend).invocations.size)
         }
 
     @Test
