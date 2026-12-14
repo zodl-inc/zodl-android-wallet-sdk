@@ -8,6 +8,16 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `SlipstreamOhttpEnvelopeStateException` (experimental, `com.zodl.slipstream`): a Slipstream sync failure
+  dispatched to `onProcessorErrorHandler` while the network's version 2 OHTTP anti-rollback state fails
+  (`UNREADABLE`, `OTHER_NETWORK` or `STORAGE_FAILED`, as `Ohttp.envelopeV2State` reads it at the failure) is this
+  subclass of `SlipstreamSyncException`, with the network (`isTestnet`) and the `state`, so that the app can offer
+  `Ohttp.resetUnreadableEnvelopeV2State` (for `UNREADABLE`) and start the sync again, instead of polling the state
+  itself. The attribution is by the state at the failure, not by a recorded error: a storage that reads but cannot
+  be written, and failures within the verification budget's window after a repair (up to 10 minutes), read `READY`
+  and stay generic. Every other failure is the generic `SlipstreamSyncException` as before, and a handler that checks
+  only for `SlipstreamSyncException` keeps working. `SlipstreamSyncException` is now `open` (to the SDK; its other
+  constructor is internal); its public constructor is unchanged.
 - Post-quantum OHTTP (experimental; `zodl-ohttp-client` 2.7.0). A key configuration
   that offers the hybrid suite MLKEM1024-P384 is sealed under it; one without it is read and sealed exactly as
   before (the same 33-byte key, the same bytes on the wire). `OhttpVerifiedKey.key` is longer for a hybrid key and

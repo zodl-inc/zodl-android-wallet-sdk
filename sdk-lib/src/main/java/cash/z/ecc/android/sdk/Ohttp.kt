@@ -208,7 +208,10 @@ object Ohttp {
      * [OhttpEnvelopeV2State.STORAGE_FAILED] names the state as the likely cause
      * (no envelope of the network is used until it is repaired). It reads the state, it does not record the error:
      * a storage that reads but cannot be written shows [OhttpEnvelopeV2State.READY]. [OhttpEnvelopeV2State.OFF] while
-     * the native library is not loaded, even when the version 2 envelope is configured.
+     * the native library is not loaded, even when the version 2 envelope is configured. A Slipstream sync failure
+     * reads it for its network and, on [OhttpEnvelopeV2State.UNREADABLE], [OhttpEnvelopeV2State.OTHER_NETWORK] or
+     * [OhttpEnvelopeV2State.STORAGE_FAILED], reaches `onProcessorErrorHandler` as
+     * `com.zodl.slipstream.SlipstreamOhttpEnvelopeStateException`.
      */
     @JvmStatic
     @ExperimentalPostQuantumOhttp
