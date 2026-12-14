@@ -156,6 +156,10 @@ zcash_encoding = "0.5"
 zodl-ohttp-client = { version = "=2.7.0", default-features = false, features = ["unstable-anti-rollback", "unstable-relay-weights-v2"] }
 tonic = "0.14"
 
+# Typed errors of the OHTTP hand-over to the sync engine and of the state repair (the version the
+# graph already resolves).
+thiserror = "2"
+
 # Logging
 log-panics = "2.0.0"
 paranoid-android = "0.2"

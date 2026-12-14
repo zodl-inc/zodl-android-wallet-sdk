@@ -126,7 +126,7 @@ impl TorRuntime {
         };
         // The engine's clients read the version 2 envelope through the SDK's verifiers; never
         // without them (`slipstream/envelope.rs`).
-        crate::slipstream::envelope::hand_off().map_err(|reason| anyhow!(reason))?;
+        crate::slipstream::envelope::hand_off()?;
         let tor = self.ohttp_tor_conn()?;
         tracing::info!(gateway = %ep.host, "FFI Tor client: connecting via OHTTP over Tor");
         let conn = self

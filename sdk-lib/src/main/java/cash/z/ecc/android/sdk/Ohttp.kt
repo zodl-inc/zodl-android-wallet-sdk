@@ -236,23 +236,39 @@ object Ohttp {
 
     /**
      * For an on-device measurement of a sync burst: the sync engine's sealing statistics as one JSON object (seals
-     * per suite, pool hits and misses, a sealing latency histogram, burst sizes; counts and durations only), started
-     * afresh after the read with [reset]. Null in libraries built without the OHTTP trace feature (release builds)
-     * or while the native library is not loaded.
+     * per suite, pool hits and misses, a sealing latency histogram, burst sizes; counts and durations only). Null in
+     * libraries built without the OHTTP trace feature (release builds) or while the native library is not loaded.
      */
     @JvmStatic
     @ExperimentalPostQuantumOhttp
     @Suppress("SwallowedException")
-    fun engineSealStatsJson(reset: Boolean = false): String? =
+    fun engineSealStatsJson(): String? =
         if (RustBackend.isLoaded) {
             try {
-                RustOhttpTool.engineSealStatsNative(reset)
+                RustOhttpTool.engineSealStatsNative()
             } catch (_: UnsatisfiedLinkError) {
                 null
             }
         } else {
             null
         }
+
+    /**
+     * Starts the sync engine's sealing statistics afresh, before the sync a measurement measures. Returns whether
+     * it did: false in libraries built without the OHTTP trace feature (release builds) or while the native library
+     * is not loaded.
+     */
+    @JvmStatic
+    @ExperimentalPostQuantumOhttp
+    @Suppress("SwallowedException")
+    fun resetEngineSealStats(): Boolean =
+        RustBackend.isLoaded &&
+            try {
+                RustOhttpTool.engineSealStatsResetNative()
+                true
+            } catch (_: UnsatisfiedLinkError) {
+                false
+            }
 
     /**
      * The native part of a configuration installed before the library loaded. Installing an equal

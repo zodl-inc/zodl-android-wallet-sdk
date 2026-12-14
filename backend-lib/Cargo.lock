@@ -9148,6 +9148,7 @@ dependencies = [
  "sha2 0.10.9",
  "shardtree 0.8.0",
  "slh-dsa",
+ "thiserror 2.0.20",
  "tokio",
  "tonic 0.14.6",
  "tor-rtcompat",

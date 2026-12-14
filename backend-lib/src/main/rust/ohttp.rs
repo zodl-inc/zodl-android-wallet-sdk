@@ -1861,7 +1861,7 @@ fn apply_envelope_v2(
     state_dir: Option<&std::path::Path>,
     mainnet: Option<&ohttp_pq::EnvelopeV2Values>,
     testnet: Option<&ohttp_pq::EnvelopeV2Values>,
-) -> Result<(), Error> {
+) -> Result<(), ohttp_pq::ConfigureError> {
     crate::slipstream::envelope::HANDED.configure(
         &crate::slipstream::envelope::Slipstream,
         crate::ohttp_config::is_installed,
@@ -1885,13 +1885,14 @@ fn apply_envelope_v2(
     state_dir: Option<&std::path::Path>,
     mainnet: Option<&ohttp_pq::EnvelopeV2Values>,
     testnet: Option<&ohttp_pq::EnvelopeV2Values>,
-) -> Result<(), Error> {
+) -> Result<(), ohttp_pq::ConfigureError> {
     ohttp_pq::configure_envelope_v2(
         &crate::ohttp_state_files::SystemStateFiles,
         state_dir,
         mainnet,
         testnet,
     )
+    .map_err(ohttp_pq::ConfigureError::Refused)
 }
 
 /// Installs the networks' post-quantum settings: for each network null (the defaults: version 1,
@@ -1938,29 +1939,24 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustOhttpTool_nativeC
         };
         let mainnet = string_array(env, &mainnet)?;
         let testnet = string_array(env, &testnet)?;
-        let configured = values(mainnet, mainnet_min_signing_generation).and_then(|mainnet| {
-            let testnet = values(testnet, testnet_min_signing_generation)?;
-            apply_envelope_v2(
-                state_dir.as_deref().map(std::path::Path::new),
-                mainnet.as_ref(),
-                testnet.as_ref(),
-            )
-        });
+        let configured = values(mainnet, mainnet_min_signing_generation)
+            .map_err(ohttp_pq::ConfigureError::Refused)
+            .and_then(|mainnet| {
+                let testnet = values(testnet, testnet_min_signing_generation)?;
+                apply_envelope_v2(
+                    state_dir.as_deref().map(std::path::Path::new),
+                    mainnet.as_ref(),
+                    testnet.as_ref(),
+                )
+            });
         if let Err(e) = configured {
-            // A pending exception wins over the generic one `unwrap_exc_or` would throw.
-            // Settings refused because the sync engine holds the ones in force are not a value
-            // that breaks its rule: `IllegalStateException`, as a different base configuration.
-            #[cfg(feature = "slipstream")]
+            // A pending exception wins over the generic one `unwrap_exc_or` would throw. Settings
+            // refused because the ones in force are set are not a value that breaks its rule:
+            // `IllegalStateException`, as a different base configuration.
             let class = match &e {
-                Error::Setup { rule, .. }
-                    if *rule == crate::slipstream::envelope::ENGINE_HOLDS_SETTINGS =>
-                {
-                    "java/lang/IllegalStateException"
-                }
+                ohttp_pq::ConfigureError::SetOnce => "java/lang/IllegalStateException",
                 _ => "java/lang/IllegalArgumentException",
             };
-            #[cfg(not(feature = "slipstream"))]
-            let class = "java/lang/IllegalArgumentException";
             let _ = env.throw_new(class, e.to_string());
             return Err(e.into());
         }
@@ -2080,15 +2076,14 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustOhttpTool_nativeR
             &crate::ohttp_state_files::SystemStateFiles,
             network_of_flag(is_testnet),
         ) {
-            Ok(removed) => {
+            Ok(ohttp_pq::StateRepair::Removed) => {
                 // The engine reads the same state through the same verifier: a fresh
                 // installation of it there clears the engine's record of the failure.
                 #[cfg(feature = "slipstream")]
-                if removed {
-                    crate::slipstream::envelope::after_state_reset(network_of_flag(is_testnet));
-                }
-                Ok(if removed { JNI_TRUE } else { JNI_FALSE })
+                crate::slipstream::envelope::after_state_reset(network_of_flag(is_testnet));
+                Ok(JNI_TRUE)
             }
+            Ok(ohttp_pq::StateRepair::Kept) => Ok(JNI_FALSE),
             Err(e) => {
                 // A pending exception wins over the generic one `unwrap_exc_or` would throw.
                 let _ = env.throw_new("java/lang/IllegalStateException", e.to_string());
@@ -2101,9 +2096,8 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustOhttpTool_nativeR
 
 /// The sync engine's sealing statistics as one JSON object
 /// (`slipstream_core::ohttp::sender_pool::seal_stats_json`: counts and durations only, no request,
-/// host, key or transaction data), and with `reset` the statistics started afresh after they are
-/// read. Only in libraries built with the `ohttp-trace` feature (QA and E2E builds; Gradle refuses
-/// it for release builds): a release library has no such entry point.
+/// host, key or transaction data). Only in libraries built with the `ohttp-trace` feature (QA and
+/// E2E builds; Gradle refuses it for release builds): a release library has no such entry point.
 #[cfg(all(feature = "slipstream", feature = "ohttp-trace"))]
 #[unsafe(no_mangle)]
 pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustOhttpTool_nativeEngineSealStats<
@@ -2111,16 +2105,29 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustOhttpTool_nativeE
 >(
     mut env: JNIEnv<'local>,
     _: JClass<'local>,
-    reset: jboolean,
 ) -> jstring {
     let res = catch_unwind(&mut env, |env| {
         let json = slipstream_core::ohttp::sender_pool::seal_stats_json();
-        if reset != JNI_FALSE {
-            slipstream_core::ohttp::sender_pool::reset_seal_stats();
-        }
         Ok(env.new_string(json)?.into_raw())
     });
     unwrap_exc_or(&mut env, res, ptr::null_mut())
+}
+
+/// Starts the sync engine's sealing statistics afresh (before the sync a measurement measures).
+/// Only in libraries built with the `ohttp-trace` feature, as `nativeEngineSealStats`.
+#[cfg(all(feature = "slipstream", feature = "ohttp-trace"))]
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustOhttpTool_nativeEngineSealStatsReset<
+    'local,
+>(
+    mut env: JNIEnv<'local>,
+    _: JClass<'local>,
+) {
+    let res = catch_unwind(&mut env, |_| {
+        slipstream_core::ohttp::sender_pool::reset_seal_stats();
+        Ok(())
+    });
+    unwrap_exc_or(&mut env, res, ())
 }
 
 /// The sealing benchmark (`ohttp_pq::seal_benchmark`), in nanoseconds: `[classic inline p50,

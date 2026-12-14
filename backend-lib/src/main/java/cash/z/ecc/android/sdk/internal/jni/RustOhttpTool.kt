@@ -671,13 +671,22 @@ class RustOhttpTool private constructor() : OhttpCodec {
             nativeResetUnreadableEnvelopeV2State(isTestnet)
 
         /**
-         * The sync engine's sealing statistics as one JSON object (counts and durations only), started afresh
-         * after the read with [reset]. Only libraries built with the OHTTP trace feature have the entry point.
+         * The sync engine's sealing statistics as one JSON object (counts and durations only). Only libraries
+         * built with the OHTTP trace feature have the entry point.
          *
          * @throws UnsatisfiedLinkError in any other library
          */
         @ExperimentalPostQuantumOhttp
-        fun engineSealStatsNative(reset: Boolean): String = nativeEngineSealStats(reset)
+        fun engineSealStatsNative(): String = nativeEngineSealStats()
+
+        /**
+         * Starts the sync engine's sealing statistics afresh. Only libraries built with the OHTTP trace feature
+         * have the entry point.
+         *
+         * @throws UnsatisfiedLinkError in any other library
+         */
+        @ExperimentalPostQuantumOhttp
+        fun engineSealStatsResetNative() = nativeEngineSealStatsReset()
 
         /**
          * Times [iterations] sealings of each kind, in nanoseconds: classic inline p50/p95, hybrid inline
@@ -743,7 +752,11 @@ class RustOhttpTool private constructor() : OhttpCodec {
 
         /** Only in libraries built with the OHTTP trace feature. */
         @JvmStatic
-        private external fun nativeEngineSealStats(reset: Boolean): String
+        private external fun nativeEngineSealStats(): String
+
+        /** Only in libraries built with the OHTTP trace feature. */
+        @JvmStatic
+        private external fun nativeEngineSealStatsReset()
 
         @JvmStatic
         private external fun nativeSealBenchmark(iterations: Int): LongArray

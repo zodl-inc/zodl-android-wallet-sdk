@@ -351,7 +351,8 @@ impl ZodlOhttpRoute {
         // The engine's clients read the version 2 envelope through the SDK's verifiers; never
         // without them (`slipstream/envelope.rs`).
         #[cfg(feature = "slipstream")]
-        crate::slipstream::envelope::hand_off().map_err(RouteError::before_dispatch)?;
+        crate::slipstream::envelope::hand_off()
+            .map_err(|e| RouteError::before_dispatch(e.to_string()))?;
 
         Ok(Self {
             lists: Arc::clone(lists),

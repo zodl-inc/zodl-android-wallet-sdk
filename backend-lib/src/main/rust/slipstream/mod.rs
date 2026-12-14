@@ -529,7 +529,7 @@ fn start_session(
     // engine reads the version 2 envelope through the SDK's verifiers, handed over before the
     // session's first client is created (normally done already when the configuration was
     // installed; this is the safety net). The session does not start without them.
-    envelope::hand_off().map_err(|reason| anyhow!(reason))?;
+    envelope::hand_off()?;
     let mut cfg = EngineConfig::new(
         h.network,
         h.wallet_db_path.clone(),
@@ -1024,6 +1024,13 @@ pub extern "C" fn Java_com_zodl_slipstream_SlipstreamNative_restoreAnchor<'local
             .build()
             .map_err(|e| anyhow!("tokio runtime: {e}"))?;
 
+        // The engine's clients read the version 2 envelope through the SDK's verifiers, never
+        // without them: without the hand-over the anchor resolves OFFLINE, as without Tor.
+        if let Err(error) = envelope::hand_off() {
+            tracing::warn!(%error, "restore anchor: OHTTP hand-over failed — resolving OFFLINE");
+            let anchor = offline_anchor(intent);
+            return restore_anchor_object(env, anchor);
+        }
         let anchor = runtime.block_on(async {
             let tor_conn = match &tor_dir_opt {
                 Some(dir) => match TorConn::bootstrap(dir, false, None).await {
@@ -1045,22 +1052,30 @@ pub extern "C" fn Java_com_zodl_slipstream_SlipstreamNative_restoreAnchor<'local
             restore_anchor(&networks, &endpoint, network.into(), intent, tor_conn.as_ref()).await
         });
 
-        // Copy the treestate into a jbyteArray (or null); the Rust Vec is dropped here.
-        let treestate_obj: JObject = match anchor.treestate {
-            Some(ts) => env.byte_array_from_slice(&ts.encode_to_vec())?.into(),
-            None => JObject::null(),
-        };
-        let obj = env.new_object(
-            JNI_RESTORE_ANCHOR,
-            RESTORE_ANCHOR_CTOR,
-            &[
-                JValue::Long(anchor.height as i64),
-                JValue::Object(&treestate_obj),
-            ],
-        )?;
-        Ok(obj.into_raw())
+        restore_anchor_object(env, anchor)
     });
     unwrap_exc_or(&mut env, res, std::ptr::null_mut())
+}
+
+/// The `SlipstreamRestoreAnchor` of `anchor` for the JVM.
+fn restore_anchor_object(
+    env: &mut JNIEnv,
+    anchor: slipstream_core::anchor::Anchor,
+) -> anyhow::Result<jobject> {
+    // Copy the treestate into a jbyteArray (or null); the Rust Vec is dropped here.
+    let treestate_obj: JObject = match anchor.treestate {
+        Some(ts) => env.byte_array_from_slice(&ts.encode_to_vec())?.into(),
+        None => JObject::null(),
+    };
+    let obj = env.new_object(
+        JNI_RESTORE_ANCHOR,
+        RESTORE_ANCHOR_CTOR,
+        &[
+            JValue::Long(anchor.height as i64),
+            JValue::Object(&treestate_obj),
+        ],
+    )?;
+    Ok(obj.into_raw())
 }
 
 // ════════════════════════════════════════════════════════════════════════════════════════

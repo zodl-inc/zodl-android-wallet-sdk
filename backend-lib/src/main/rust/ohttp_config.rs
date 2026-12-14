@@ -501,8 +501,8 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustOhttpTool_nativeC
         // engine gets the version 2 verifiers before anything can start it. Should it refuse
         // them, every engine entry point tries again and fails closed (`slipstream/envelope.rs`).
         #[cfg(feature = "slipstream")]
-        if let Err(reason) = crate::slipstream::envelope::hand_off() {
-            tracing::error!(%reason, "OHTTP version 2 settings not taken by the sync engine");
+        if let Err(error) = crate::slipstream::envelope::hand_off() {
+            tracing::error!(%error, "OHTTP hand-over failed");
         }
         Ok(())
     });

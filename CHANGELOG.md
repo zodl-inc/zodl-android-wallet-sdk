@@ -71,10 +71,11 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   never a configuration error; a state file that cannot be opened, read or written is logged and the state is kept
   in memory (no lockout).
 
-- `Ohttp.engineSealStatsJson(reset)` (experimental): the sync engine's sealing statistics as one JSON object
-  (seals per suite, pool hits and misses, a sealing latency histogram, burst sizes; counts and durations only, no
-  request, host, key or transaction data), for an on-device measurement of a sync burst. Only libraries built with
-  the OHTTP trace feature (QA and E2E builds) carry it; anywhere else it returns null.
+- `Ohttp.engineSealStatsJson()` and `Ohttp.resetEngineSealStats()` (experimental): the sync engine's sealing
+  statistics as one JSON object (seals per suite, pool hits and misses, a sealing latency histogram, burst sizes;
+  counts and durations only, no request, host, key or transaction data), and their restart, for an on-device
+  measurement of a sync burst. Only libraries built with the OHTTP trace feature (QA and E2E builds) carry them;
+  anywhere else they return null and false.
 
 ### Changed
 - The sync engine (`zodl-slipstream`) moves to the 0.8 line with its post-quantum client. With a network whose

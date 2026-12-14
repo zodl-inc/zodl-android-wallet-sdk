@@ -1305,15 +1305,29 @@ pub(crate) enum EnvelopeV2State {
     StorageFailed,
 }
 
+// The codes of `EnvelopeV2State` across the native boundary: the `code` of each
+// `OhttpEnvelopeV2State` entry in Kotlin (`lightwallet-client-lib`), which maps an unknown code to
+// `STORAGE_FAILED`.
+/// [`EnvelopeV2State::Off`].
+pub(crate) const STATE_CODE_OFF: i32 = 0;
+/// [`EnvelopeV2State::Ready`].
+pub(crate) const STATE_CODE_READY: i32 = 1;
+/// [`EnvelopeV2State::Unreadable`].
+pub(crate) const STATE_CODE_UNREADABLE: i32 = 2;
+/// [`EnvelopeV2State::OtherNetwork`].
+pub(crate) const STATE_CODE_OTHER_NETWORK: i32 = 3;
+/// [`EnvelopeV2State::StorageFailed`].
+pub(crate) const STATE_CODE_STORAGE_FAILED: i32 = 4;
+
 impl EnvelopeV2State {
-    /// The code that crosses the native boundary (`OhttpEnvelopeV2State` in Kotlin).
+    /// The code that crosses the native boundary (`OhttpEnvelopeV2State.code` in Kotlin).
     pub(crate) fn code(self) -> i32 {
         match self {
-            Self::Off => 0,
-            Self::Ready => 1,
-            Self::Unreadable => 2,
-            Self::OtherNetwork => 3,
-            Self::StorageFailed => 4,
+            Self::Off => STATE_CODE_OFF,
+            Self::Ready => STATE_CODE_READY,
+            Self::Unreadable => STATE_CODE_UNREADABLE,
+            Self::OtherNetwork => STATE_CODE_OTHER_NETWORK,
+            Self::StorageFailed => STATE_CODE_STORAGE_FAILED,
         }
     }
 
@@ -1335,11 +1349,47 @@ pub(crate) fn envelope_v2_state(network: Network) -> EnvelopeV2State {
     }
 }
 
+/// What [`reset_unreadable_envelope_v2_state`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StateRepair {
+    /// The unreadable state was removed.
+    Removed,
+    /// Nothing was removed: the network reads the version 1 envelope, or its state is not
+    /// unreadable (readable, of the other network, or a storage that fails).
+    Kept,
+}
+
+/// Why the anti-rollback state could not be repaired.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub(crate) enum RepairError {
+    /// The unreadable state (or its temporary file) could not be removed; the unreadable state
+    /// is still in place, so the repair can be retried.
+    #[error("the anti-rollback state could not be removed")]
+    Remove(#[source] std::io::Error),
+}
+
+/// Why post-quantum settings were refused; nothing changed.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub(crate) enum ConfigureError {
+    /// The settings in force are set for the process (the base configuration is installed, or
+    /// the sync engine reads them), and these differ (`IllegalStateException` in Kotlin).
+    #[cfg_attr(not(feature = "slipstream"), allow(dead_code))]
+    #[error("post-quantum settings: are set once per process once the configuration is installed")]
+    SetOnce,
+    /// A value breaks its rule (`IllegalArgumentException` in Kotlin); the text names the field
+    /// and the rule, never a value.
+    #[error(transparent)]
+    Refused(#[from] Error),
+}
+
 /// Serializes the repairs of the anti-rollback state ([`reset_unreadable_envelope_v2_state`]).
 static STATE_REPAIR: Mutex<()> = Mutex::new(());
 
 /// Removes `network`'s anti-rollback state file when, and only when, the state stored there is
-/// unreadable ([`EnvelopeV2State::Unreadable`]); returns whether it did. A readable state is never
+/// unreadable ([`EnvelopeV2State::Unreadable`]): [`StateRepair::Removed`], else
+/// [`StateRepair::Kept`]. A readable state is never
 /// removed (that would let an older envelope back in), nor one of the other network, nor a storage
 /// that fails. Removing it also drops what the state recorded (the accepted position, the signed
 /// floor, the revocation floor, the time floor): the release's compiled floors apply alone until
@@ -1354,7 +1404,7 @@ static STATE_REPAIR: Mutex<()> = Mutex::new(());
 pub(crate) fn reset_unreadable_envelope_v2_state(
     files: &dyn crate::ohttp_state_files::StateFiles,
     network: Network,
-) -> Result<bool, Error> {
+) -> Result<StateRepair, RepairError> {
     let _repair = STATE_REPAIR.lock().unwrap_or_else(PoisonError::into_inner);
     let Some((dir, verifier, state_failure)) =
         ENVELOPE_V2.read().unwrap_or_else(PoisonError::into_inner)[slot(network)]
@@ -1367,10 +1417,10 @@ pub(crate) fn reset_unreadable_envelope_v2_state(
                 )
             })
     else {
-        return Ok(false);
+        return Ok(StateRepair::Kept);
     };
     if EnvelopeV2State::of(verifier.rollback().state()) != EnvelopeV2State::Unreadable {
-        return Ok(false);
+        return Ok(StateRepair::Kept);
     }
     let path = rollback_state_path(&dir, network);
     let mut tmp = path.clone().into_os_string();
@@ -1379,10 +1429,7 @@ pub(crate) fn reset_unreadable_envelope_v2_state(
     // compare-and-swap, so a `.tmp` can only be stale, and a failure here leaves the unreadable
     // state in place for a retry.
     for file in [PathBuf::from(tmp), path] {
-        files.remove_file(&file).map_err(|_| Error::Setup {
-            what: "anti-rollback state",
-            rule: "must be a file the app can remove",
-        })?;
+        files.remove_file(&file).map_err(RepairError::Remove)?;
     }
     *state_failure
         .0
@@ -1397,7 +1444,7 @@ pub(crate) fn reset_unreadable_envelope_v2_state(
         network = network.as_str(),
         "OHTTP version 2 anti-rollback state was unreadable and is removed; the compiled floors apply until the next envelope"
     );
-    Ok(true)
+    Ok(StateRepair::Removed)
 }
 
 /// Whether the post-quantum settings in force are exactly `state_dir`, `mainnet` and `testnet`
@@ -3099,7 +3146,7 @@ pub(crate) mod tests {
         // Off: no state, nothing to remove.
         configure_envelope_v2(files, None, None, None).unwrap();
         assert_eq!(envelope_v2_state(Network::Testnet), EnvelopeV2State::Off);
-        assert!(!reset(Network::Testnet));
+        assert_eq!(reset(Network::Testnet), StateRepair::Kept);
 
         let dir = temp_dir("state-report");
         let path = rollback_state_path(&dir, Network::Testnet);
@@ -3121,7 +3168,7 @@ pub(crate) mod tests {
         )
         .unwrap();
         let stored = std::fs::read(&path).unwrap();
-        assert!(!reset(Network::Testnet));
+        assert_eq!(reset(Network::Testnet), StateRepair::Kept);
         assert_eq!(std::fs::read(&path).unwrap(), stored);
 
         // Damaged: reported, and removed on request; the network then starts from the compiled
@@ -3142,7 +3189,7 @@ pub(crate) mod tests {
             ),
             Err(AcceptError::State(RollbackError::UnreadableState))
         ));
-        assert!(reset(Network::Testnet));
+        assert_eq!(reset(Network::Testnet), StateRepair::Removed);
         assert!(!path.exists());
         assert_eq!(envelope_v2_state(Network::Testnet), EnvelopeV2State::Ready);
         assert!(state.0.lock().unwrap().is_none());
@@ -3177,7 +3224,7 @@ pub(crate) mod tests {
             envelope_v2_state(Network::Testnet),
             EnvelopeV2State::OtherNetwork
         );
-        assert!(!reset(Network::Testnet));
+        assert_eq!(reset(Network::Testnet), StateRepair::Kept);
         assert!(path.exists());
 
         // A storage that fails: reported, nothing removed.
@@ -3187,7 +3234,7 @@ pub(crate) mod tests {
             envelope_v2_state(Network::Testnet),
             EnvelopeV2State::StorageFailed
         );
-        assert!(!reset(Network::Testnet));
+        assert_eq!(reset(Network::Testnet), StateRepair::Kept);
         assert!(path.is_dir());
         configure_envelope_v2(files, None, None, None).unwrap();
     }
