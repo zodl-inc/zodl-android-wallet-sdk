@@ -6,7 +6,7 @@
 use secrecy::{ExposeSecret, SecretVec};
 use zcash_client_backend::{
     data_api::{
-        AccountBirthday, AccountPurpose,
+        AccountBirthday, AccountPurpose, WalletTest,
         wallet::{ConfirmationsPolicy, SpendingKeys, create_proposed_transactions},
     },
     wallet::OvkPolicy,
@@ -64,6 +64,42 @@ fn derived_receiver(st: &TestWallet, index: u32) -> zcash_address::unified::PqP2
         KeyMode::default(),
     );
     pq_receiver(&signer.public_key(&origin).unwrap())
+}
+
+/// The ZIP 32 index of the test account and the receivers its wallet requests, read as
+/// [`provision_pq_receivers`] reads them before deriving.
+fn pending(st: &TestWallet) -> (zip32::AccountId, PqReceiverRequest<AccountUuid>) {
+    pending_request(
+        st.wallet().db(),
+        &nu8_network(),
+        seed_account(st),
+        &test_seed(st),
+    )
+    .unwrap()
+    .expect("a fresh account lacks its receivers")
+}
+
+/// The receivers of the test account at every index of `indices`, derived from the test seed.
+fn derived_for(st: &TestWallet, indices: &RangeInclusive<PqKeyIndex>) -> DerivedReceivers {
+    let network = nu8_network();
+    let deriver = Deriver::new(test_seed(st), &network, zip32::AccountId::ZERO).unwrap();
+    let mut derived = DerivedReceivers::new();
+    deriver.derive_missing(indices, &mut derived).unwrap();
+    derived
+}
+
+/// Runs the storing transaction of [`provision_pq_receivers`] with the receivers in `derived`.
+fn store(st: &mut TestWallet, derived: &mut DerivedReceivers) -> Result<(), PqReceiversError> {
+    let account = seed_account(st);
+    let network = nu8_network();
+    let deriver = Deriver::new(test_seed(st), &network, zip32::AccountId::ZERO).unwrap();
+    store_derived(
+        st.wallet_mut().db_mut(),
+        &network,
+        account,
+        &deriver,
+        derived,
+    )
 }
 
 #[test]
@@ -286,11 +322,91 @@ fn an_unknown_account_is_an_error() {
     );
 }
 
+#[test]
+fn receivers_derived_outside_the_transaction_are_stored() {
+    let mut st = scanned_wallet();
+    let (account_index, request) = pending(&st);
+    assert_eq!(account_index, zip32::AccountId::ZERO);
+    let mut derived = derived_for(&st, request.indices());
+
+    store(&mut st, &mut derived).unwrap();
+
+    assert!(!missing_receivers(&st));
+    assert_eq!(
+        address(&mut st).unwrap().unwrap().pq_p2sh(),
+        Some(&derived_receiver(&st, 0))
+    );
+}
+
+#[test]
+fn receivers_stored_by_another_call_in_between_are_harmless() {
+    let mut st = scanned_wallet();
+    let (_, request) = pending(&st);
+    let mut derived = derived_for(&st, request.indices());
+    provision(&mut st).unwrap();
+    let first = address(&mut st).unwrap().unwrap();
+
+    store(&mut st, &mut derived).unwrap();
+
+    assert!(!missing_receivers(&st));
+    assert_eq!(address(&mut st).unwrap(), Some(first));
+}
+
+/// The request gains key indices when a scan widens the watch window between the derivation and
+/// the store. The test wallet requests one index, so nothing derived beforehand stands in for a
+/// request that gained every index.
+#[test]
+fn receivers_the_request_gained_in_between_are_derived_in_the_store() {
+    let mut st = scanned_wallet();
+    let mut derived = DerivedReceivers::new();
+
+    store(&mut st, &mut derived).unwrap();
+
+    assert!(!missing_receivers(&st));
+    assert_eq!(
+        address(&mut st).unwrap().unwrap().pq_p2sh(),
+        Some(&derived_receiver(&st, 0)),
+        "the receiver the store derived itself is the one ZIP 333 derives"
+    );
+}
+
+#[test]
+fn conditions_that_stop_holding_before_the_store_store_nothing() {
+    let mut st = scanned_wallet();
+    let account = seed_account(&st);
+    let (_, request) = pending(&st);
+    let mut derived = derived_for(&st, request.indices());
+    let network = network_with_nu8_at(None);
+    let deriver = Deriver::new(test_seed(&st), &network, zip32::AccountId::ZERO).unwrap();
+
+    let error = store_derived(
+        st.wallet_mut().db_mut(),
+        &network,
+        account,
+        &deriver,
+        &mut derived,
+    )
+    .unwrap_err();
+
+    assert!(
+        matches!(error, PqReceiversError::UpgradeInactive),
+        "{error:?}"
+    );
+    assert_eq!(pending(&st).1, request, "nothing is stored");
+}
+
 /// UPSTREAM(lrz): post-quantum wallet coins (zcash/librustzcash#3614). The move to the account's
 /// own post-quantum address builds, but the wallet records its output only as a payment to an
 /// outside address: once mined, the moved value is gone from the account's balance. This is why
-/// the Kotlin SDK keeps the move unavailable. When this test fails because the balance keeps the
-/// moved value, upstream tracks post-quantum coins and the move can be reconsidered.
+/// the Kotlin SDK keeps the move unavailable. When this test fails because the wallet records the
+/// moved value as its own, upstream tracks post-quantum coins and the move can be reconsidered.
+///
+/// The test checks both the balance and that the wallet's history of the move counts no output
+/// the wallet owns, because `AccountBalance::total` need not include a post-quantum balance once
+/// upstream adds one. (`WalletRead::get_received_outputs` is no such check: it lists every output
+/// of the transaction, the payment included.)
+/// Revisit both checks on every bump of the librustzcash pin: a new balance field or another way
+/// of recording the output can make this test pass although the wallet tracks the moved value.
 #[test]
 fn a_move_to_the_own_post_quantum_address_leaves_the_balance_until_upstream_tracks_pq_coins() {
     let mut st = wallet_with(nu8_network(), &[Received::Orchard(NOTE_VALUE)]);
@@ -347,5 +463,15 @@ fn a_move_to_the_own_post_quantum_address_leaves_the_balance_until_upstream_trac
         balance.total(),
         zcash_protocol::value::Zatoshis::ZERO,
         "the moved value is not in the account's balance"
+    );
+    let history = st.wallet().get_tx_history().unwrap();
+    let summary = history
+        .iter()
+        .find(|summary| summary.txid() == txid)
+        .expect("the move is in the wallet's history");
+    assert_eq!(
+        (summary.received_note_count(), summary.total_received()),
+        (0, zcash_protocol::value::Zatoshis::ZERO),
+        "the wallet owns no output of the move"
     );
 }

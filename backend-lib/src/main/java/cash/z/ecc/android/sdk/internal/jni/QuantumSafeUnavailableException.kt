@@ -9,9 +9,9 @@ import androidx.annotation.Keep
  * [RuntimeException].
  *
  * This is a distinct type so that `sdk-lib` can report the move as not available instead of matching message text.
- * It is constructed from native code, which is why it must be kept: the class name and the `(String)` constructor
- * signature are part of the JNI contract with `throw_if_quantum_safe_unavailable` in `lib.rs`, and are never
- * referenced from bytecode. Its message names no key, receiver or address.
+ * It is constructed only from native code, which is why it must be kept: no bytecode calls its constructor, and the
+ * class name and the `(String)` constructor signature are part of the JNI contract with
+ * `throw_if_quantum_safe_unavailable` in `lib.rs`. Its message names no key, receiver or address.
  */
 @Keep
 class QuantumSafeUnavailableException(

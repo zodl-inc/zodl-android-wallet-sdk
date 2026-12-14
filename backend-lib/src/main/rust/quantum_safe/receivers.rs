@@ -12,11 +12,14 @@
 //!
 //! [ZIP 333]: https://zips.z.cash/zip-0333
 
-use std::fmt;
+use std::{collections::BTreeMap, fmt, ops::RangeInclusive};
 
 use secrecy::{ExposeSecret, SecretVec};
 use transparent::bundle::pq::{Scheme, bonsai::KeyMode};
-use zcash_client_backend::data_api::{Account, AccountSource, WalletRead, WalletWrite};
+use zcash_address::unified::PqP2shReceiver;
+use zcash_client_backend::data_api::{
+    Account, AccountSource, PqReceiverRequest, WalletRead, WalletWrite,
+};
 use zcash_client_sqlite::{AccountUuid, WalletDb, error::SqliteClientError, util::Clock};
 use zcash_keys::{
     address::UnifiedAddress,
@@ -166,16 +169,20 @@ where
 /// - [`PqReceiversError::UnknownAccount`] for an account the wallet does not know.
 /// - [`PqReceiversError::NotSeedAccount`], [`PqReceiversError::UpgradeInactive`],
 ///   [`PqReceiversError::UnsupportedNetwork`] when a condition does not hold.
-/// - [`PqReceiversError::SeedMismatch`] when the fingerprint of `seed` is not the account's.
-/// - [`PqReceiversError::Derivation`] when ZIP 333 refuses to derive a key (such as a seed that is
-///   not a ZIP 32 seed).
+/// - [`PqReceiversError::SeedMismatch`] when `seed` has no ZIP 32 seed fingerprint (it is shorter
+///   than 32 or longer than 252 bytes) or its fingerprint is not the account's.
+/// - [`PqReceiversError::Derivation`] when ZIP 333 refuses to derive a key of the account.
 /// - [`PqReceiversError::Wallet`] when the wallet cannot be read or written, including a receiver
 ///   that differs from the one stored at the same key index.
 ///
-/// Side effects: in one database transaction, reads the wallet's
-/// [`WalletRead::pq_p2sh_receiver_request`] and stores the requested receivers with
-/// [`WalletWrite::store_pq_p2sh_receivers`]. On an error nothing is stored. Calling it again is
-/// harmless: a wallet that lacks no receiver stores nothing.
+/// Side effects: a first database transaction checks the conditions and the seed and reads the
+/// wallet's [`WalletRead::pq_p2sh_receiver_request`]. The receivers are then derived with no
+/// database transaction open, because a ZIP 333 key takes long to derive. A second transaction
+/// checks the conditions again, reads the request again and stores the requested receivers with
+/// [`WalletWrite::store_pq_p2sh_receivers`], deriving inside it only the receivers of key indices
+/// that the request gained in between. On an error nothing is stored. Calling it again is
+/// harmless: a wallet that lacks no receiver stores nothing, and a receiver stored in between is
+/// stored again unchanged, which the wallet ignores.
 ///
 /// [ZIP 333]: https://zips.z.cash/zip-0333
 pub(crate) fn provision_pq_receivers<PDb, P, CL, R>(
@@ -190,46 +197,138 @@ where
     CL: Clock,
     R: rand::Rng,
 {
+    let Some((account_index, request)) =
+        db.transactionally(|wdb| pending_request(wdb, params, account, &seed))?
+    else {
+        return Ok(());
+    };
+    let deriver = Deriver::new(seed, params, account_index)?;
+    let mut derived = DerivedReceivers::new();
+    deriver.derive_missing(request.indices(), &mut derived)?;
+    store_derived(db, params, account, &deriver, &mut derived)
+}
+
+/// The receivers derived so far, by key index.
+type DerivedReceivers = BTreeMap<u32, PqP2shReceiver>;
+
+/// Derives the external-scope post-quantum P2SH receivers of one account from its seed.
+///
+/// It holds the seed in a [`SecretVec`] inside the [`SeedPqSigner`], so the seed is erased when
+/// it is dropped.
+struct Deriver<'a, P> {
+    signer: SeedPqSigner,
+    params: &'a P,
+    account_index: zip32::AccountId,
+}
+
+impl<'a, P: Parameters> Deriver<'a, P> {
+    /// Takes `seed` for the account at ZIP 32 index `account_index` on `params`.
+    ///
+    /// Fails with [`PqReceiversError::Derivation`] if `seed` is not a ZIP 32 seed; `seed` is
+    /// erased either way.
+    fn new(
+        seed: SecretVec<u8>,
+        params: &'a P,
+        account_index: zip32::AccountId,
+    ) -> Result<Self, PqReceiversError> {
+        Ok(Self {
+            signer: SeedPqSigner::new(seed).map_err(PqReceiversError::Derivation)?,
+            params,
+            account_index,
+        })
+    }
+
+    /// Derives into `derived` the receiver of every index in `indices` that it lacks.
+    fn derive_missing(
+        &self,
+        indices: &RangeInclusive<PqKeyIndex>,
+        derived: &mut DerivedReceivers,
+    ) -> Result<(), PqReceiversError> {
+        for index in indices.start().to_u32()..=indices.end().to_u32() {
+            if derived.contains_key(&index) {
+                continue;
+            }
+            // Every integer between two key indices is a key index.
+            let Some(key_index) = PqKeyIndex::from_u32(index) else {
+                continue;
+            };
+            let origin = PqKeyOrigin::new(
+                self.params.network_type(),
+                self.account_index,
+                Scope::External,
+                key_index,
+                Scheme::BONSAI,
+                KeyMode::default(),
+            );
+            let public_key = self
+                .signer
+                .public_key(&origin)
+                .map_err(PqReceiversError::Derivation)?;
+            derived.insert(index, pq_receiver(&public_key));
+        }
+        Ok(())
+    }
+}
+
+/// In one database transaction: fails unless the conditions of `account` hold and `seed` is the
+/// seed it was derived from, and returns its ZIP 32 account index with the receivers the wallet
+/// requests, or `None` if the wallet lacks none.
+fn pending_request<DbT, P>(
+    wdb: &DbT,
+    params: &P,
+    account: AccountUuid,
+    seed: &SecretVec<u8>,
+) -> Result<Option<(zip32::AccountId, PqReceiverRequest<AccountUuid>)>, PqReceiversError>
+where
+    DbT: WalletRead<AccountId = AccountUuid, Error = SqliteClientError>,
+    P: Parameters,
+{
+    require_conditions(wdb, params, account)?;
+    let derivation = match wdb
+        .get_account(account)?
+        .ok_or(PqReceiversError::UnknownAccount)?
+        .source()
+    {
+        AccountSource::Derived { derivation, .. } => derivation.clone(),
+        AccountSource::Imported { .. } => return Err(PqReceiversError::NotSeedAccount),
+    };
+    if SeedFingerprint::from_seed(seed.expose_secret()).as_ref()
+        != Some(derivation.seed_fingerprint())
+    {
+        return Err(PqReceiversError::SeedMismatch);
+    }
+    Ok(wdb
+        .pq_p2sh_receiver_request(account)?
+        .map(|request| (derivation.account_index(), request)))
+}
+
+/// In one database transaction: checks the conditions of `account` again, reads the wallet's
+/// request again, derives into `derived` the receivers of the indices it lacks (only those the
+/// request gained since `derived` was filled) and stores the requested receivers.
+fn store_derived<PDb, P, CL, R>(
+    db: &mut WalletDb<rusqlite::Connection, PDb, CL, R>,
+    params: &P,
+    account: AccountUuid,
+    deriver: &Deriver<'_, P>,
+    derived: &mut DerivedReceivers,
+) -> Result<(), PqReceiversError>
+where
+    PDb: Parameters,
+    P: Parameters,
+    CL: Clock,
+    R: rand::Rng,
+{
     db.transactionally(|wdb| {
         require_conditions(wdb, params, account)?;
-        let derivation = match wdb
-            .get_account(account)?
-            .ok_or(PqReceiversError::UnknownAccount)?
-            .source()
-        {
-            AccountSource::Derived { derivation, .. } => derivation.clone(),
-            AccountSource::Imported { .. } => return Err(PqReceiversError::NotSeedAccount),
-        };
-        if SeedFingerprint::from_seed(seed.expose_secret()).as_ref()
-            != Some(derivation.seed_fingerprint())
-        {
-            return Err(PqReceiversError::SeedMismatch);
-        }
-
         let Some(request) = wdb.pq_p2sh_receiver_request(account)? else {
             return Ok(());
         };
-        let signer = SeedPqSigner::new(seed).map_err(PqReceiversError::Derivation)?;
-        let start = *request.indices().start();
-        // Every integer between two key indices is a key index, so nothing is filtered out.
-        let receivers = (start.to_u32()..=request.indices().end().to_u32())
-            .filter_map(PqKeyIndex::from_u32)
-            .map(|index| {
-                let origin = PqKeyOrigin::new(
-                    params.network_type(),
-                    derivation.account_index(),
-                    Scope::External,
-                    index,
-                    Scheme::BONSAI,
-                    KeyMode::default(),
-                );
-                signer
-                    .public_key(&origin)
-                    .map(|public_key| pq_receiver(&public_key))
-                    .map_err(PqReceiversError::Derivation)
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        wdb.store_pq_p2sh_receivers(account, start, &receivers)?;
+        deriver.derive_missing(request.indices(), derived)?;
+        let receivers = derived
+            .range(request.indices().start().to_u32()..=request.indices().end().to_u32())
+            .map(|(_, receiver)| *receiver)
+            .collect::<Vec<_>>();
+        wdb.store_pq_p2sh_receivers(account, *request.indices().start(), &receivers)?;
         Ok(())
     })
 }

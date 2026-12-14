@@ -511,9 +511,10 @@ interface Synchronizer {
      * [AccountBalance].
      *
      * @return the address, or `null` while it is not available: before NU8, before the account's receivers are
-     * provisioned, or while this wallet cannot derive it.
+     * provisioned, or while this wallet cannot derive it. The SDK's own synchronizer also answers `null` for an account
+     * the wallet does not know and for a wallet whose [getQuantumSafeConditions] cannot be read.
      *
-     * @throws RustLayerException.GetAddressException when the wallet cannot be read or written
+     * @throws RustLayerException.GetAddressException when the wallet fails while the address is read or issued
      */
     @Throws(RustLayerException.GetAddressException::class)
     suspend fun getPqTransparentAddress(account: Account): String? = null
@@ -525,7 +526,7 @@ interface Synchronizer {
      * cannot make them on its own. [seed] must be the seed [account] was derived from; it is used for the derivation
      * only, is not kept and is never logged. Calling this again is harmless: it stores only the receivers the wallet
      * does not have yet. The receivers are derived under ZIP 333 and stored in one database transaction, so a failed
-     * call stores nothing.
+     * store stores nothing.
      *
      * The SDK's own synchronizer provisions only while the move is available for [account]
      * ([getQuantumSafeConditions] all hold, and the SDK can build the move); until librustzcash tracks post-quantum
@@ -537,9 +538,11 @@ interface Synchronizer {
      * message or keep it longer than this call, and do not call its `toString`, which prints every byte as hex.
      *
      * @throws TransactionEncoderException.PqMigrationNotActiveException while the move is not available for [account]:
-     * not a seed account, NU8 not active, mainnet, or a synchronizer that cannot store post-quantum receivers
-     * @throws RustLayerException.ProvisionPqReceiversException when the account is not in the wallet, [seed] is not
-     * the seed [account] was derived from, or the wallet cannot be read or written
+     * not a seed account, NU8 not active, mainnet, or a synchronizer that cannot store post-quantum receivers. The
+     * SDK's own synchronizer throws it as well for an account the wallet does not know and for a wallet whose
+     * [getQuantumSafeConditions] cannot be read.
+     * @throws RustLayerException.ProvisionPqReceiversException when [seed] is not the seed [account] was derived from,
+     * or the wallet fails while the receivers are stored
      */
     @Throws(
         TransactionEncoderException.PqMigrationNotActiveException::class,

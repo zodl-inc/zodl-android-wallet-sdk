@@ -22,6 +22,7 @@ import cash.z.ecc.android.sdk.model.ZcashNetwork
 import cash.z.ecc.android.sdk.util.WalletClientFactory
 import co.electriccoin.lightwallet.client.CombinedWalletClient
 import co.electriccoin.lightwallet.client.model.LightWalletEndpoint
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -247,6 +248,26 @@ class SdkSynchronizerQuantumSafeTest {
                     synchronizer.getPqTransparentAddress(account, isMoveBuildable = true)
                 }
             assertSame(failure, thrown.cause)
+        }
+
+    @Test
+    fun cancellation_in_the_backend_is_rethrown_unwrapped() =
+        withSynchronizer("pq_cancellation") { synchronizer, backend ->
+            val cancellation = CancellationException("cancelled")
+            `when`(backend.getQuantumSafeConditions(account.accountUuid)).thenReturn(allHold)
+            `when`(backend.provisionPqReceivers(account.accountUuid, seed)).thenThrow(cancellation)
+            `when`(backend.getPqTransparentAddress(account.accountUuid)).thenThrow(cancellation)
+
+            val fromProvisioning =
+                assertFailsWith<CancellationException> {
+                    synchronizer.provisionPqReceivers(account, seed, isMoveBuildable = true)
+                }
+            val fromAddress =
+                assertFailsWith<CancellationException> {
+                    synchronizer.getPqTransparentAddress(account, isMoveBuildable = true)
+                }
+            assertSame(cancellation, fromProvisioning)
+            assertSame(cancellation, fromAddress)
         }
 
     private fun backendCalls(
