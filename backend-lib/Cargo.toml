@@ -396,14 +396,14 @@ zip321 = { git = "https://github.com/zcash/librustzcash", rev = "d067be10aa63848
 # librustzcash revision. Cargo does not apply a dependency's own patches, so the patches each of
 # them needs are repeated here.
 #
-# zodl-slipstream 0.8.0 lives in the private zodl-inc/slipstream-internal repository (head of
-# branch michal/MOB-2959/MOB-2963-librustzcash-d067be10, built against librustzcash d067be10; it
+# zodl-slipstream 0.8.0 lives in the private zodl-inc/slipstream-internal repository (feature/nu8 at
+# the merge of slipstream-internal #116, built against librustzcash d067be10; it
 # implements the post-quantum receiver methods that `WalletRead` and `WalletWrite` require at that
 # revision), fetched over SSH. Cargo resolves every patch source and the lockfile pins it whatever
 # features are on, so every build of backend-lib needs a GitHub SSH key with access to that
 # repository. CI gets access through the App token
 # rewrite in .github/actions/setup/action.yml.
-zodl-slipstream = { git = "ssh://git@github.com/zodl-inc/slipstream-internal.git", rev = "386e0a79235c1aaf8dcb3c095667e88be3c9db4d" }
+zodl-slipstream = { git = "ssh://git@github.com/zodl-inc/slipstream-internal.git", rev = "9a8bb6d01a42b90f696cea27e17722e70145ea9f" }
 # Head of pczt-ledger PR #34 (feature/firmware-3.12.0, based on feature/nu8) at e23057d3: the
 # firmware pin at Zcash app v3.12.0 with the user-address and destination-account output extensions
 # and the ZeroValuedOutputNotReviewed refusal, built against librustzcash e7a3eb01. Its library code
