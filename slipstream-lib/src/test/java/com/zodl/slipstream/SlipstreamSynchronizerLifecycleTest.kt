@@ -6,6 +6,7 @@ import cash.z.ecc.android.sdk.WalletInitMode
 import cash.z.ecc.android.sdk.exception.InitializeException
 import cash.z.ecc.android.sdk.exception.RustLayerException
 import cash.z.ecc.android.sdk.exception.TorUnavailableException
+import cash.z.ecc.android.sdk.exception.TransactionEncoderException
 import cash.z.ecc.android.sdk.internal.Backend
 import cash.z.ecc.android.sdk.internal.FastestServerFetcher
 import cash.z.ecc.android.sdk.internal.model.JniAccount
@@ -215,6 +216,22 @@ class SlipstreamSynchronizerLifecycleTest {
                         synchronizer.getQuantumSafeConditions(account)
                     }
                 assertSame(failure, thrown.cause)
+            }
+        } finally {
+            synchronizer.close()
+        }
+    }
+
+    @Test
+    fun provisioning_post_quantum_receivers_is_not_active() {
+        val backend = mock(Backend::class.java)
+        val synchronizer = buildSynchronizer(backend = backend)
+        val account = Account.new(AccountUuid.new(ByteArray(ACCOUNT_UUID_BYTES)))
+        try {
+            runBlocking {
+                assertFailsWith<TransactionEncoderException.PqMigrationNotActiveException> {
+                    synchronizer.provisionPqReceivers(account, FirstClassByteArray(ByteArray(SEED_BYTES)))
+                }
             }
         } finally {
             synchronizer.close()

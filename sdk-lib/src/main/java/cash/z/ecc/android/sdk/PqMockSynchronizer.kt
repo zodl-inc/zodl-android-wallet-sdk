@@ -29,6 +29,7 @@ import cash.z.ecc.android.sdk.model.ZcashNetwork
 import cash.z.ecc.android.sdk.model.Zip317
 import cash.z.ecc.android.sdk.model.Zip318Kind
 import co.electriccoin.lightwallet.client.model.LightWalletEndpoint
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -178,16 +179,31 @@ class PqMockSynchronizer(
         inner.getPqTransparentAddress(account) ?: pqAddress
 
     /**
-     * RUST-PQ(mock): reports that every condition holds, except that the network is reported as it is: on mainnet
-     * [QuantumSafeConditions.isNetworkSupported] is `false`. Nothing is read from [inner]'s wallet, so it answers for
-     * any account.
+     * RUST-PQ(mock): fakes only [QuantumSafeConditions.isUpgradeActive], which is always `true`.
+     * [QuantumSafeConditions.isSeedAccount] is [inner]'s answer, so a hardware-wallet or view-only account is not
+     * movable here either, and [QuantumSafeConditions.isNetworkSupported] follows [inner]'s network: on mainnet it is
+     * `false`.
+     *
+     * When [inner] cannot answer (an account its wallet does not know, a wallet it cannot read, a synchronizer that is
+     * not ready or that has no conditions at all), the account is reported as not derived from the seed, so the mock
+     * never offers the move for an account the wallet did not confirm. Cancellation is not caught.
      */
     override suspend fun getQuantumSafeConditions(account: Account): QuantumSafeConditions =
         QuantumSafeConditions(
-            isSeedAccount = true,
+            isSeedAccount = isSeedAccount(account),
             isUpgradeActive = true,
             isNetworkSupported = !inner.network.isMainnet()
         )
+
+    @Suppress("TooGenericExceptionCaught")
+    private suspend fun isSeedAccount(account: Account): Boolean =
+        try {
+            inner.getQuantumSafeConditions(account).isSeedAccount
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            false
+        }
 
     /**
      * RUST-PQ(mock), RUST-PQ(provision): succeeds without storing anything, however often it is called; the mock's

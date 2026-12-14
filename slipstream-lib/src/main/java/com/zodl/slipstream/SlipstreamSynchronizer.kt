@@ -1171,7 +1171,12 @@ class SlipstreamSynchronizer internal constructor(
      * A read-only lookup, so it waits only for the wallet database ([awaitDbReady]), like [getAccounts]: a database
      * that never becomes ready fails with [SlipstreamNotReadyException], not with
      * [RustLayerException.QuantumSafeConditionsException].
+     *
+     * @throws SlipstreamNotReadyException when the wallet database never became ready
+     * @throws RustLayerException.QuantumSafeConditionsException when [account] is not in the wallet, or the wallet
+     * cannot be read
      */
+    @Throws(SlipstreamNotReadyException::class, RustLayerException.QuantumSafeConditionsException::class)
     override suspend fun getQuantumSafeConditions(account: Account): QuantumSafeConditions {
         awaitDbReady()
         return runCatchingCancellable {

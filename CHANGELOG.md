@@ -16,6 +16,14 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and fee rule: 53 logical actions, so 265,000 zatoshi before the ZIP 2009 fee reduction and 53,000 from it. A shielded
   destination or shielded change costs more and is not priced. It is not gated on NU8 and fails like
   `Zip317.marginalFee(network, targetHeight)`.
+- Post-quantum (PQ) transparent migration on `Synchronizer`: `getPqTransparentAddress(account)` (nullable) and
+  `proposePqMigration(account, sources)`, which moves funds of an account to its own PQ transparent address in one
+  transaction. `sources` maps each pool to `PqDraw.All` or `PqDraw.Amount`; submit the returned `Proposal` with
+  `createProposedTransactions` (no hardware-wallet path). Both have defaults, so other `Synchronizer`
+  implementations keep compiling; the default of `proposePqMigration` throws
+  `TransactionEncoderException.PqMigrationNotActiveException`. Core cannot build PQ transactions yet:
+  `SdkSynchronizer` returns no address and throws `PqMigrationNotActiveException`; `PqMockSynchronizer` stands in for
+  development and uses the wrapped synchronizer's PQ address when there is one. `docs/pq-core-dependencies.md` lists what core must deliver.
 - `PqMockSynchronizer.reset()` forgets the faked move (balances, pending amount, fake transactions, proposals) so the
   PQ flow can be run again.
 - `PqMockSynchronizer` prices its fake move with its `moveFee: suspend (ZcashNetwork, BlockHeight) -> Zatoshi`
@@ -27,24 +35,21 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   replaces that row, and a new transaction from the same proposal gets its own row next to it. A new proposal for the
   account forgets the failed transaction and its proposal, so the abandoned move can no longer be submitted; its row
   stays in the history as failed.
-- Post-quantum (PQ) transparent migration on `Synchronizer`: `getPqTransparentAddress(account)` (nullable) and
-  `proposePqMigration(account, sources)`, which moves funds of an account to its own PQ transparent address in one
-  transaction. `sources` maps each pool to `PqDraw.All` or `PqDraw.Amount`; submit the returned `Proposal` with
-  `createProposedTransactions` (no hardware-wallet path). Both have defaults, so other `Synchronizer`
-  implementations keep compiling; the default of `proposePqMigration` throws
-  `TransactionEncoderException.PqMigrationNotActiveException`. Core cannot build PQ transactions yet:
-  `SdkSynchronizer` returns no address and throws `PqMigrationNotActiveException`; `PqMockSynchronizer` stands in for
-  development and uses the wrapped synchronizer's PQ address when there is one. `docs/pq-core-dependencies.md` lists what core must deliver.
 - `Synchronizer.getQuantumSafeConditions(account)` returns `QuantumSafeConditions` (`isSeedAccount`,
   `isUpgradeActive`, `isNetworkSupported` and `allHold`): whether the account is derived from the wallet's seed, NU8 is
   active at the block after the wallet's chain tip (`false` before the wallet has scanned), and the network is not
   mainnet, as the wallet reports them. The move to the PQ address can stay unavailable while all three hold, because
   it also needs librustzcash to build it. It throws `RustLayerException.QuantumSafeConditionsException` for an account
-  the wallet does not know or a wallet that cannot be read. `QuantumSafeConditions` has a public constructor, so tests
-  and app-side simulators can build one. `PqMockSynchronizer` reports every condition as holding, except that it
-  reports mainnet as not supported.
+  the wallet does not know or a wallet that cannot be read. The default implementation throws
+  `TransactionEncoderException.PqMigrationNotActiveException`, and `SlipstreamSynchronizer` throws
+  `SlipstreamNotReadyException` when its wallet database never became ready. `QuantumSafeConditions` has a public
+  constructor, so tests and app-side simulators can build one. `PqMockSynchronizer` reports `isUpgradeActive` as
+  `true`, takes `isSeedAccount` from the wrapped synchronizer (so hardware-wallet and view-only accounts are not
+  movable) and reports mainnet as not supported; when the wrapped synchronizer cannot answer, it reports the account
+  as not derived from the seed.
 - `Synchronizer.provisionPqReceivers(account, seed: FirstClassByteArray)` stores the account's post-quantum receivers,
   derived from the seed the account came from; the seed is used for the derivation only and is not kept or logged.
+  The caller must not log it either: `FirstClassByteArray.toString()` prints every byte as hex.
   `getPqTransparentAddress` needs it to have run first, and calling it again is harmless. `SdkSynchronizer` and
   `SlipstreamSynchronizer` throw `TransactionEncoderException.PqMigrationNotActiveException` until librustzcash can
   store post-quantum receivers. `PqMockSynchronizer` succeeds and stores nothing.

@@ -482,14 +482,20 @@ interface Synchronizer {
      * has scanned, [QuantumSafeConditions.isUpgradeActive] is `false`.
      *
      * The default implementation throws [TransactionEncoderException.PqMigrationNotActiveException], so other
-     * `Synchronizer` implementations keep compiling.
+     * `Synchronizer` implementations keep compiling. An implementation whose wallet is opened asynchronously can also
+     * throw its own not-ready exception while the wallet cannot be read yet; see its documentation.
      *
      * @param account the account to ask about.
      *
      * @throws RustLayerException.QuantumSafeConditionsException when [account] is not in the wallet, or the wallet
      * cannot be read
+     * @throws TransactionEncoderException.PqMigrationNotActiveException from the default implementation, for a
+     * synchronizer that cannot report the conditions
      */
-    @Throws(RustLayerException.QuantumSafeConditionsException::class)
+    @Throws(
+        RustLayerException.QuantumSafeConditionsException::class,
+        TransactionEncoderException.PqMigrationNotActiveException::class
+    )
     suspend fun getQuantumSafeConditions(account: Account): QuantumSafeConditions =
         throw TransactionEncoderException.PqMigrationNotActiveException
 
@@ -519,7 +525,8 @@ interface Synchronizer {
      * RUST-PQ(provision), UPSTREAM(lrz): store post-quantum receivers (zcash/librustzcash#3586, COR-3356).
      *
      * @param account the account to provision.
-     * @param seed the seed [account] was derived from.
+     * @param seed the seed [account] was derived from. It is secret material: never log it, put it in an exception
+     * message or keep it longer than this call, and do not call its `toString`, which prints every byte as hex.
      *
      * @throws TransactionEncoderException.PqMigrationNotActiveException while post-quantum receivers cannot be stored
      */
