@@ -31,6 +31,22 @@ object Zip317 {
     ): Zatoshi = Zatoshi(RustZip317.minimumFee(network.id, targetHeight.value))
 
     /**
+     * The ZIP 317 fee of a transaction expected to be mined at [targetHeight] on [network] that spends one coin of a
+     * post-quantum (PQ) transparent address with a single-key body, in full, to one transparent address. This is the
+     * cheapest way to spend such a coin. A shielded destination or shielded change costs more and is not priced here.
+     * For a transaction built now, [targetHeight] is the block after the chain tip.
+     *
+     * The input size and the fee come from librustzcash, never from a constant in the SDK. The value follows the
+     * ZIP 2009 fee reduction like [marginalFee], and it does not depend on NU8 being active. It fails like
+     * [marginalFee]: the first call loads the native library on a background dispatcher, and an unknown network or a
+     * height outside the range of block heights throws from the Rust backend.
+     */
+    suspend fun pqCoinSpendFee(
+        network: ZcashNetwork,
+        targetHeight: BlockHeight
+    ): Zatoshi = Zatoshi(RustZip317.pqCoinSpendFee(network.id, targetHeight.value))
+
+    /**
      * The ZIP 317 marginal fee before ZIP 2009: 5,000 zatoshi. Transactions now pay less per logical action on
      * Mainnet and on Testnet, so a caller that uses this value keeps back more than the fee needs.
      */

@@ -11,6 +11,11 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `Zip317.marginalFee(network, targetHeight)` and `Zip317.minimumFee(network, targetHeight)`: the ZIP 317 marginal
   and minimum fee for a transaction expected to be mined at `targetHeight` on `network`, from librustzcash. For a
   transaction built now, pass the block after the chain tip. They follow the ZIP 2009 fee reduction.
+- `Zip317.pqCoinSpendFee(network, targetHeight)`: the ZIP 317 fee of a transaction that spends one post-quantum
+  transparent coin with a single-key body in full to one transparent address, from librustzcash's own PQ input size
+  and fee rule: 53 logical actions, so 265,000 zatoshi before the ZIP 2009 fee reduction and 53,000 from it. A shielded
+  destination or shielded change costs more and is not priced. It is not gated on NU8 and fails like
+  `Zip317.marginalFee(network, targetHeight)`.
 - `PqMockSynchronizer.reset()` forgets the faked move (balances, pending amount, fake transactions, proposals) so the
   PQ flow can be run again.
 - Post-quantum (PQ) transparent migration on `Synchronizer`: `getPqTransparentAddress(account)` (nullable) and
@@ -44,6 +49,12 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - `TransactionPool` has a new `PQ_TRANSPARENT` value, so an exhaustive `when` over it needs a branch.
+- **Breaking:** `PqMockSynchronizer` prices its fake move with `Zip317.minimumFee` at the block after the wrapped
+  synchronizer's chain tip (the Sapling activation height while the tip is unknown) instead of a fixed 20,000 zatoshi,
+  so the fee follows the ZIP 2009 reduction. Its `fee: Zatoshi` constructor parameter is replaced by
+  `moveFee: suspend (ZcashNetwork, BlockHeight) -> Zatoshi`, and `PqMockSynchronizer.MOCK_FEE` is removed. A mock
+  built with the default arguments calls `Zip317.minimumFee`, which needs the native library, so JVM unit tests and
+  Compose previews must inject `moveFee`.
 - The Rust backend builds on the unreleased librustzcash NU8 pre-release generation (librustzcash `5cb957bc`:
   `zcash_protocol` 0.12.0-pre.1, `zcash_keys` 0.18.0-pre.0, `orchard` 0.17.0-pre.0, `sapling-crypto` 0.10.0-pre.0),
   with `zodl-slipstream` 0.8.0 (zodl-inc/slipstream-internal `b4b85426`), `pczt_ledger` (zodl-inc/pczt-ledger
@@ -60,6 +71,14 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     with it has opened a wallet database, older builds can no longer open that database.
   - All-uppercase Bech32 and Bech32m addresses and keys (Sapling, TEX, unified addresses and viewing keys, Sapling
     keys) are accepted, as BIP 173, BIP 350, ZIP 173 and ZIP 320 require (upstream `e2755472f7`).
+  - On testnet from the NU8 height, ZIP 219 applies: the transaction builder refuses a transaction that adds value to
+    the Sapling pool (its Sapling outputs are worth more than its Sapling spends), for example a payment to a Sapling
+    address funded from Orchard or Ironwood. Creating such a transaction fails in the builder
+    (`SaplingPoolDeposit`). The rule was already in the builder; the testnet NU8 height is what turns it on.
+  - A Revision 0 unified address (`u1...`, `utest1...`) that holds a post-quantum P2SH receiver (ZIP 273 typecode
+    `0x04`) next to an Orchard receiver now decodes, as ZIP 273 now requires of a consumer (upstream `38232e227`), so
+    address validation reports it as a valid unified address. One that holds the PQ P2SH receiver next to a P2PKH,
+    P2SH or Sapling receiver, or without an Orchard receiver, is still rejected.
 - Fees: proposals and the Orchard to Ironwood migration engine now use the height-based ZIP 317 fee from upstream.
   The ZIP 2009 reduction (mainnet 3,590,000, testnet 4,465,026, both already passed) makes sends and migrations pay
   1,000 zatoshi per logical action instead of 5,000.

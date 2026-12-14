@@ -34,6 +34,26 @@ class Zip317Test {
             }
         }
 
+    /**
+     * One post-quantum coin spent in full to one transparent address costs 53 logical actions on both sides of the
+     * ZIP 2009 reduction, with no synchronizer and no post-quantum wallet layer.
+     */
+    @Test
+    @SmallTest
+    fun pqCoinSpendFeeIsFiftyThreeLogicalActions() =
+        runTest {
+            for ((network, reduction) in REDUCTION_HEIGHTS) {
+                assertEquals(Zatoshi(265_000), Zip317.pqCoinSpendFee(network, BlockHeight.new(reduction - 1)))
+                assertEquals(Zatoshi(53_000), Zip317.pqCoinSpendFee(network, BlockHeight.new(reduction)))
+                for (height in listOf(BlockHeight.new(reduction - 1), BlockHeight.new(reduction))) {
+                    assertEquals(
+                        Zatoshi(PQ_COIN_SPEND_LOGICAL_ACTIONS * Zip317.marginalFee(network, height).value),
+                        Zip317.pqCoinSpendFee(network, height)
+                    )
+                }
+            }
+        }
+
     /** The deprecated function keeps the value it always returned: the fee before ZIP 2009. */
     @Test
     @SmallTest
@@ -44,6 +64,9 @@ class Zip317Test {
         }
 
     private companion object {
+        /** The logical actions of one single-key PQ input and one P2PKH output under ZIP 317. */
+        const val PQ_COIN_SPEND_LOGICAL_ACTIONS = 53L
+
         /** The height from which ZIP 2009 applies on each network. */
         val REDUCTION_HEIGHTS =
             listOf(

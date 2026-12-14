@@ -4,6 +4,7 @@ import cash.z.ecc.android.sdk.exception.TransactionEncoderException
 import cash.z.ecc.android.sdk.model.Account
 import cash.z.ecc.android.sdk.model.AccountBalance
 import cash.z.ecc.android.sdk.model.AccountUuid
+import cash.z.ecc.android.sdk.model.BlockHeight
 import cash.z.ecc.android.sdk.model.CreatedTransaction
 import cash.z.ecc.android.sdk.model.PqDraw
 import cash.z.ecc.android.sdk.model.PqTransparentBalance
@@ -13,6 +14,7 @@ import cash.z.ecc.android.sdk.model.TransactionSubmitResult
 import cash.z.ecc.android.sdk.model.UnifiedSpendingKey
 import cash.z.ecc.android.sdk.model.WalletBalance
 import cash.z.ecc.android.sdk.model.Zatoshi
+import cash.z.ecc.android.sdk.model.ZcashNetwork
 import co.electriccoin.lightwallet.client.model.LightWalletEndpoint
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -50,18 +52,40 @@ class PqMockSynchronizerTest {
 
     private val innerBalances = MutableStateFlow<Map<AccountUuid, AccountBalance>?>(mapOf(uuid to balance))
 
+    private val tip = BlockHeight.new(4_800_000L)
+    private val networkHeight = MutableStateFlow<BlockHeight?>(tip)
+
     private val inner =
         mock(Synchronizer::class.java).also {
             `when`(it.walletBalances).thenReturn(innerBalances)
             `when`(it.allTransactions).thenReturn(flowOf(emptyList()))
+            `when`(it.network).thenReturn(ZcashNetwork.Testnet)
+            `when`(it.networkHeight).thenReturn(networkHeight)
         }
+
+    /** Every network and target height the mock asked [moveFee] for, in order. */
+    private val feeRequests = mutableListOf<Pair<ZcashNetwork, BlockHeight>>()
+
+    /**
+     * Stands in for `Zip317.minimumFee`, which needs the native library. Each height gets its own fee, so a test can
+     * tell which height the mock priced the move at.
+     */
+    private val moveFee: suspend (ZcashNetwork, BlockHeight) -> Zatoshi = { network, height ->
+        feeRequests += network to height
+        feeAt(height)
+    }
+
+    private fun feeAt(height: BlockHeight) = Zatoshi(height.value / 100)
+
+    /** The fee of a move built now: the fee at the block after the chain tip. */
+    private val tipFee get() = feeAt(tip + 1)
 
     private val usk = mock(UnifiedSpendingKey::class.java)
 
     @Test
     fun the_address_is_fixed_and_not_null() =
         runTest {
-            val mock = PqMockSynchronizer(inner, backgroundScope)
+            val mock = PqMockSynchronizer(inner, backgroundScope, moveFee = moveFee)
             assertEquals(PqMockSynchronizer.MOCK_PQ_ADDRESS, mock.getPqTransparentAddress(account))
         }
 
@@ -70,7 +94,7 @@ class PqMockSynchronizerTest {
         runTest {
             val real = "tu1pqrealaddress"
             `when`(inner.getPqTransparentAddress(account)).thenReturn(real)
-            val mock = PqMockSynchronizer(inner, backgroundScope)
+            val mock = PqMockSynchronizer(inner, backgroundScope, moveFee = moveFee)
 
             assertEquals(real, mock.getPqTransparentAddress(account))
             val proposal = mock.proposePqMigration(account, mapOf(TransactionPool.TRANSPARENT to PqDraw.All))
@@ -82,7 +106,7 @@ class PqMockSynchronizerTest {
     @Test
     fun without_any_address_the_migration_is_not_active() =
         runTest {
-            val mock = PqMockSynchronizer(inner, backgroundScope, pqAddress = null)
+            val mock = PqMockSynchronizer(inner, backgroundScope, moveFee = moveFee, pqAddress = null)
 
             assertNull(mock.getPqTransparentAddress(account))
             assertFailsWith<TransactionEncoderException.PqMigrationNotActiveException> {
@@ -103,7 +127,7 @@ class PqMockSynchronizerTest {
     @Test
     fun a_proposal_reports_what_it_draws_from_each_pool_and_the_fee() =
         runTest {
-            val mock = PqMockSynchronizer(inner, backgroundScope)
+            val mock = PqMockSynchronizer(inner, backgroundScope, moveFee = moveFee)
 
             val proposal =
                 mock.proposePqMigration(
@@ -118,16 +142,42 @@ class PqMockSynchronizerTest {
             assertEquals(Zatoshi(50_000_000), proposal.amountDrawnFrom(TransactionPool.TRANSPARENT))
             assertEquals(Zatoshi(120_000_000), proposal.amountDrawnFrom(TransactionPool.ORCHARD))
             assertEquals(Zatoshi(10_000_000), proposal.amountDrawnFrom(TransactionPool.IRONWOOD))
-            assertEquals(PqMockSynchronizer.MOCK_FEE, proposal.totalFeeRequired())
+            assertEquals(tipFee, proposal.totalFeeRequired())
+            assertEquals(listOf(ZcashNetwork.Testnet to tip + 1), feeRequests)
+        }
+
+    @Test
+    fun the_fee_follows_the_chain_tip() =
+        runTest {
+            val mock = PqMockSynchronizer(inner, backgroundScope, moveFee = moveFee)
+            val later = tip + 1_000
+
+            networkHeight.value = later
+            val proposal = mock.proposePqMigration(account, mapOf(TransactionPool.TRANSPARENT to PqDraw.All))
+
+            assertEquals(feeAt(later + 1), proposal.totalFeeRequired())
+            assertEquals(listOf(ZcashNetwork.Testnet to later + 1), feeRequests)
+        }
+
+    @Test
+    fun without_a_chain_tip_the_fee_is_priced_at_the_sapling_activation_height() =
+        runTest {
+            networkHeight.value = null
+            val mock = PqMockSynchronizer(inner, backgroundScope, moveFee = moveFee)
+
+            val proposal = mock.proposePqMigration(account, mapOf(TransactionPool.TRANSPARENT to PqDraw.All))
+
+            assertEquals(feeAt(ZcashNetwork.Testnet.saplingActivationHeight), proposal.totalFeeRequired())
+            assertEquals(listOf(ZcashNetwork.Testnet to ZcashNetwork.Testnet.saplingActivationHeight), feeRequests)
         }
 
     @Test
     fun submitting_moves_the_funds_to_pending_and_then_to_spendable() =
         runTest {
-            val mock = PqMockSynchronizer(inner, backgroundScope, confirmationDelayMillis = 1_000L)
+            val mock = PqMockSynchronizer(inner, backgroundScope, moveFee = moveFee, confirmationDelayMillis = 1_000L)
             runCurrent()
             val proposal = mock.proposePqMigration(account, mapOf(TransactionPool.TRANSPARENT to PqDraw.All))
-            val received = Zatoshi(50_000_000 - PqMockSynchronizer.MOCK_FEE.value)
+            val received = Zatoshi(50_000_000 - tipFee.value)
 
             val results = mock.createProposedTransactions(proposal, usk)
             assertIs<TransactionSubmitResult.Success>(results.first())
@@ -168,7 +218,7 @@ class PqMockSynchronizerTest {
     @Test
     fun a_failed_submit_changes_no_balance() =
         runTest {
-            val mock = PqMockSynchronizer(inner, backgroundScope)
+            val mock = PqMockSynchronizer(inner, backgroundScope, moveFee = moveFee)
             mock.failNextSubmit = true
             val proposal = mock.proposePqMigration(account, mapOf(TransactionPool.TRANSPARENT to PqDraw.All))
 
@@ -186,8 +236,8 @@ class PqMockSynchronizerTest {
     @Test
     fun a_move_that_does_not_cover_the_fee_is_rejected() =
         runTest {
-            innerBalances.value = mapOf(uuid to balance.copy(unshielded = Zatoshi(10_000)))
-            val mock = PqMockSynchronizer(inner, backgroundScope)
+            innerBalances.value = mapOf(uuid to balance.copy(unshielded = tipFee))
+            val mock = PqMockSynchronizer(inner, backgroundScope, moveFee = moveFee)
 
             assertFailsWith<TransactionEncoderException.PqMigrationAmountBelowFeeException> {
                 mock.proposePqMigration(account, mapOf(TransactionPool.TRANSPARENT to PqDraw.All))
@@ -197,7 +247,7 @@ class PqMockSynchronizerTest {
     @Test
     fun the_broadcaster_path_creates_and_submits_a_mocked_proposal() =
         runTest {
-            val mock = PqMockSynchronizer(inner, backgroundScope, confirmationDelayMillis = 1_000L)
+            val mock = PqMockSynchronizer(inner, backgroundScope, moveFee = moveFee, confirmationDelayMillis = 1_000L)
             runCurrent()
             val proposal = mock.proposePqMigration(account, mapOf(TransactionPool.TRANSPARENT to PqDraw.All))
 
@@ -218,7 +268,7 @@ class PqMockSynchronizerTest {
     @Test
     fun a_failed_submit_can_be_retried_with_the_same_proposal() =
         runTest {
-            val mock = PqMockSynchronizer(inner, backgroundScope)
+            val mock = PqMockSynchronizer(inner, backgroundScope, moveFee = moveFee)
             val proposal = mock.proposePqMigration(account, mapOf(TransactionPool.TRANSPARENT to PqDraw.All))
             mock.failNextSubmit = true
 
@@ -229,7 +279,7 @@ class PqMockSynchronizerTest {
     @Test
     fun two_migrations_get_different_transaction_ids() =
         runTest {
-            val mock = PqMockSynchronizer(inner, backgroundScope)
+            val mock = PqMockSynchronizer(inner, backgroundScope, moveFee = moveFee)
             val first = mock.proposePqMigration(account, mapOf(TransactionPool.TRANSPARENT to PqDraw.All))
             val second = mock.proposePqMigration(account, mapOf(TransactionPool.ORCHARD to PqDraw.All))
 
@@ -244,7 +294,7 @@ class PqMockSynchronizerTest {
     fun transactions_of_an_account_include_the_mocked_migration() =
         runTest {
             `when`(inner.getTransactions(uuid)).thenReturn(flowOf(emptyList()))
-            val mock = PqMockSynchronizer(inner, backgroundScope)
+            val mock = PqMockSynchronizer(inner, backgroundScope, moveFee = moveFee)
             val proposal = mock.proposePqMigration(account, mapOf(TransactionPool.TRANSPARENT to PqDraw.All))
             mock.createProposedTransactions(proposal, usk).first()
 
@@ -257,7 +307,7 @@ class PqMockSynchronizerTest {
     @Test
     fun a_proposal_uses_the_balances_of_the_wallet_at_the_time_of_the_call() =
         runTest {
-            val mock = PqMockSynchronizer(inner, backgroundScope)
+            val mock = PqMockSynchronizer(inner, backgroundScope, moveFee = moveFee)
             innerBalances.value = mapOf(uuid to balance.copy(unshielded = Zatoshi(70_000_000)))
 
             val proposal = mock.proposePqMigration(account, mapOf(TransactionPool.TRANSPARENT to PqDraw.All))
@@ -269,7 +319,8 @@ class PqMockSynchronizerTest {
     fun a_demo_transparent_balance_replaces_a_smaller_real_one() =
         runTest {
             innerBalances.value = mapOf(uuid to balance.copy(unshielded = Zatoshi(0)))
-            val mock = PqMockSynchronizer(inner, backgroundScope, demoTransparent = Zatoshi(10_000_000))
+            val mock =
+                PqMockSynchronizer(inner, backgroundScope, moveFee = moveFee, demoTransparent = Zatoshi(10_000_000))
             runCurrent()
 
             assertEquals(
@@ -285,7 +336,7 @@ class PqMockSynchronizerTest {
     @Test
     fun reset_forgets_the_faked_move_and_the_proposals() =
         runTest {
-            val mock = PqMockSynchronizer(inner, backgroundScope, confirmationDelayMillis = 1_000L)
+            val mock = PqMockSynchronizer(inner, backgroundScope, moveFee = moveFee, confirmationDelayMillis = 1_000L)
             runCurrent()
             val proposal = mock.proposePqMigration(account, mapOf(TransactionPool.TRANSPARENT to PqDraw.All))
             mock.createProposedTransactions(proposal, usk).first()
@@ -307,7 +358,7 @@ class PqMockSynchronizerTest {
     @Test
     fun a_confirmation_scheduled_before_reset_is_dropped() =
         runTest {
-            val mock = PqMockSynchronizer(inner, backgroundScope, confirmationDelayMillis = 1_000L)
+            val mock = PqMockSynchronizer(inner, backgroundScope, moveFee = moveFee, confirmationDelayMillis = 1_000L)
             runCurrent()
             val proposal = mock.proposePqMigration(account, mapOf(TransactionPool.TRANSPARENT to PqDraw.All))
             mock.createProposedTransactions(proposal, usk).first()
