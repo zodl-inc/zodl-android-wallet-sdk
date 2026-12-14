@@ -581,6 +581,32 @@ interface Synchronizer {
     ): Proposal = throw TransactionEncoderException.PqMigrationNotActiveException
 
     /**
+     * Returns the fee [proposePqMigration] would charge for the same [account] and [sources], without building a
+     * proposal.
+     *
+     * The fee follows coin selection, so it can differ between amounts from the same pool: price exactly what the app
+     * shows or proposes, and again when it changes. Unlike [proposePqMigration], this also answers when the fee would
+     * swallow the move. [sources] follows the rules of [proposePqMigration] otherwise; [PqDraw.All] from an empty pool
+     * alone throws [TransactionEncoderException.PqMigrationNothingSelectedException].
+     *
+     * The default implementation throws [TransactionEncoderException.PqMigrationNotActiveException], so other
+     * `Synchronizer` implementations keep compiling.
+     *
+     * @throws TransactionEncoderException.PqMigrationNothingSelectedException if [sources] moves nothing
+     * @throws TransactionEncoderException.PqMigrationInvalidSourceException if a source is not allowed
+     * @throws TransactionEncoderException.PqMigrationAmountExceedsSpendableException if an amount is above its pool's
+     * spendable balance
+     * @throws TransactionEncoderException.PqMigrationNotActiveException if the migration is not available yet
+     * @throws TransactionEncoderException.PqMigrationMixedInputsUnsupportedException if core cannot build the
+     * selection as one transaction
+     * @throws TransactionEncoderException.ProposalSyncRequiredException if the wallet must sync further first
+     */
+    suspend fun getPqMoveFee(
+        account: Account,
+        sources: Map<TransactionPool, PqDraw>
+    ): Zatoshi = throw TransactionEncoderException.PqMigrationNotActiveException
+
+    /**
      * Creates a signed Coinbase Onramp buy session request for an external transparent address of
      * [account], to send with [cash.z.ecc.android.sdk.onramp.CoinbaseOnramp.requestBuySession].
      *

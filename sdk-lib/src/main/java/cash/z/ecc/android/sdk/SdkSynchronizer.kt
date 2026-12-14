@@ -1403,6 +1403,26 @@ class SdkSynchronizer private constructor(
             throw TransactionEncoderException.PqMigrationNotActiveException
         }
 
+    /**
+     * Throws [TransactionEncoderException.PqMigrationNotActiveException] for every account: nothing can price the move
+     * yet, whether or not it is available (see [isQuantumSafeAvailable]).
+     *
+     * RUST-PQ(move-fee), UPSTREAM(lrz): price a move for chosen sources (COR-3362). It needs the same input selection
+     * as [proposePqMigration] and is blocked by the same librustzcash work its note names.
+     * Expected: the [Proposal.totalFeeRequired] that [proposePqMigration] would return for the same [sources], also
+     * for amounts below that fee. Run [validatePqSources] before the call, it needs no core support.
+     * Until then both branches below throw on purpose, and the available one is where the backend call goes.
+     */
+    override suspend fun getPqMoveFee(
+        account: Account,
+        sources: Map<TransactionPool, PqDraw>
+    ): Zatoshi =
+        if (isQuantumSafeAvailable(account)) {
+            throw TransactionEncoderException.PqMigrationNotActiveException
+        } else {
+            throw TransactionEncoderException.PqMigrationNotActiveException
+        }
+
     // The backend's JNI failures are plain `RuntimeException`s. Cancellation is one too, so it is rethrown first.
     @Suppress("TooGenericExceptionCaught", "SwallowedException")
     @ExperimentalCoinbaseOnrampApi

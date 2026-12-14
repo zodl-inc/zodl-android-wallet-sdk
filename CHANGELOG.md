@@ -62,6 +62,12 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `@Throws(RustLayerException.GetAddressException::class)`, throws `GetAddressException` for a wallet failure.
   `getQuantumSafeConditions` and `provisionPqReceivers` have defaults that throw `PqMigrationNotActiveException`, so
   other `Synchronizer` implementations keep compiling.
+- `Synchronizer.getPqMoveFee(account, sources: Map<TransactionPool, PqDraw>): Zatoshi` returns the fee
+  `proposePqMigration` would charge for the same sources and amounts, without building a proposal, also for amounts
+  below that fee. It can differ between pools and amounts, so price exactly what the app shows or proposes. `sources`
+  is checked, and the call throws, like `proposePqMigration`, except for an amount below the fee. The default throws
+  `TransactionEncoderException.PqMigrationNotActiveException`; `SdkSynchronizer` and `SlipstreamSynchronizer` throw it
+  for every account until librustzcash can price the move. `PqMockSynchronizer` answers its proposal's fee.
 - `AccountBalance.pqTransparent` (`PqTransparentBalance`), `TransactionOverview.pqTransparentReceived`,
   `Proposal.amountDrawnFrom(pool)` and `Proposal.changeAmount()`. The new constructor parameters default, so existing
   calls keep compiling.
@@ -122,7 +128,7 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `zcash_protocol` 0.12.0-pre.1, `zcash_keys` 0.18.0-pre.1, `zcash_primitives` 0.32.0-pre.1, `zcash_transparent`
   0.13.0-pre.1, `zcash_address` 0.15.0-pre.1, `orchard` 0.17.0-pre.0, `sapling-crypto` 0.10.0-pre.0), with
   `zodl-slipstream` 0.8.0 (zodl-inc/slipstream-internal `9a8bb6d0`), `pczt_ledger`
-  (zodl-inc/pczt-ledger `e23057d3`, the head of pull request #34) and `zcash_voting` (zodl-inc/zcash_voting `bee69b7a`) taken by
+  (zodl-inc/pczt-ledger `4a496482`, the head of pull request #34) and `zcash_voting` (zodl-inc/zcash_voting `bee69b7a`) taken by
   `[patch.crates-io]` git revisions. `voting-circuits` and `voting-crypto-deps` (zodl-inc/voting-circuits `37095fe6`)
   and `zakura-wallet-lib` (zodl-inc/zakura-wallet-libraries `6db36418`) come from git the same way. This state must
   not be released. The pinned crates now carry ZIP 333 post-quantum transparent key derivation, which
@@ -209,9 +215,9 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   device I/O, with the new `LedgerException.UserAddressRefused`, when an output records an address the user entered
   (as `createPcztFromProposal` records the address of each payment) that is not a Zcash address for the network, or
   does not contain the receiver the output pays.
-- The Ledger engine (`pczt_ledger`) comes from zodl-inc/pczt-ledger `e23057d3`, the head of pull request #34
+- The Ledger engine (`pczt_ledger`) comes from zodl-inc/pczt-ledger `4a496482`, the head of pull request #34
   (https://github.com/zodl-inc/pczt-ledger/pull/34): the firmware pin at Zcash app 3.12.0, built against the same
-  librustzcash revision (`e7a3eb01`) as the rest of the backend, with the refusal of unreviewed zero-valued outputs.
+  librustzcash revision (`d067be10`) as the rest of the backend, with the refusal of unreviewed zero-valued outputs.
   This revision is not released. With it,
   `Synchronizer.signPcztWithLedger` refuses with `LedgerException.TransactionNotSignable`, before any device I/O:
   - a transaction that moves value into the Orchard pool under NU6.3, NU7 or NU8, which close the pool to deposits;

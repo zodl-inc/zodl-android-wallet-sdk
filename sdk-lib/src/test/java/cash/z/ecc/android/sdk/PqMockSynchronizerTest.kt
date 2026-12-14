@@ -180,6 +180,9 @@ class PqMockSynchronizerTest {
             assertFailsWith<TransactionEncoderException.PqMigrationNotActiveException> {
                 synchronizer.provisionPqReceivers(account, seed)
             }
+            assertFailsWith<TransactionEncoderException.PqMigrationNotActiveException> {
+                synchronizer.getPqMoveFee(account, mapOf(TransactionPool.TRANSPARENT to PqDraw.All))
+            }
         }
 
     @Test
@@ -253,6 +256,9 @@ class PqMockSynchronizerTest {
             assertNull(mock.getPqTransparentAddress(account))
             assertFailsWith<TransactionEncoderException.PqMigrationNotActiveException> {
                 mock.proposePqMigration(account, mapOf(TransactionPool.TRANSPARENT to PqDraw.All))
+            }
+            assertFailsWith<TransactionEncoderException.PqMigrationNotActiveException> {
+                mock.getPqMoveFee(account, mapOf(TransactionPool.TRANSPARENT to PqDraw.All))
             }
             assertTrue(feeRequests.isEmpty())
         }
@@ -452,13 +458,74 @@ class PqMockSynchronizerTest {
         }
 
     @Test
-    fun a_move_that_does_not_cover_the_fee_is_rejected() =
+    fun a_move_that_does_not_cover_the_fee_is_rejected_but_still_priced() =
         runTest {
             innerBalances.value = mapOf(uuid to balance.copy(unshielded = tipFee))
             val mock = PqMockSynchronizer(inner, backgroundScope, moveFee = moveFee)
+            val sources = mapOf(TransactionPool.TRANSPARENT to PqDraw.All)
 
+            assertEquals(tipFee, mock.getPqMoveFee(account, sources))
             assertFailsWith<TransactionEncoderException.PqMigrationAmountBelowFeeException> {
-                mock.proposePqMigration(account, mapOf(TransactionPool.TRANSPARENT to PqDraw.All))
+                mock.proposePqMigration(account, sources)
+            }
+        }
+
+    @Test
+    fun the_move_fee_is_the_fee_of_the_proposal_for_the_same_sources() =
+        runTest {
+            val mock = PqMockSynchronizer(inner, backgroundScope, moveFee = moveFee)
+            val sources =
+                mapOf(
+                    TransactionPool.TRANSPARENT to PqDraw.All,
+                    TransactionPool.ORCHARD to PqDraw.Amount(Zatoshi(120_000_000))
+                )
+
+            val fee = mock.getPqMoveFee(account, sources)
+            val proposal = mock.proposePqMigration(account, sources)
+
+            assertEquals(tipFee, fee)
+            assertEquals(proposal.totalFeeRequired(), fee)
+        }
+
+    @Test
+    fun the_move_fee_checks_the_sources_like_the_proposal() =
+        runTest {
+            val mock = PqMockSynchronizer(inner, backgroundScope, moveFee = moveFee)
+
+            assertFailsWith<TransactionEncoderException.PqMigrationNothingSelectedException> {
+                mock.getPqMoveFee(account, emptyMap())
+            }
+        }
+
+    @Test
+    fun pricing_a_move_keeps_the_failed_transaction() =
+        runTest {
+            val mock = PqMockSynchronizer(inner, backgroundScope, moveFee = moveFee, confirmationDelayMillis = 1_000L)
+            runCurrent()
+            val proposal = mock.proposePqMigration(account, mapOf(TransactionPool.TRANSPARENT to PqDraw.All))
+            val failed = mock.broadcaster.createProposedTransactions(proposal, usk).single()
+            val endpoint = mock(LightWalletEndpoint::class.java)
+            mock.failNextSubmit = true
+            assertIs<TransactionSubmitResult.Failure>(mock.broadcaster.submit(failed, endpoint))
+
+            mock.getPqMoveFee(account, mapOf(TransactionPool.TRANSPARENT to PqDraw.All))
+
+            assertIs<TransactionSubmitResult.Success>(mock.broadcaster.submit(failed, endpoint))
+            assertTrue(innerBroadcaster.submitted.isEmpty())
+        }
+
+    @Test
+    fun the_move_fee_and_the_proposal_require_a_sync_while_the_balances_are_unknown() =
+        runTest {
+            innerBalances.value = null
+            val mock = PqMockSynchronizer(inner, backgroundScope, moveFee = moveFee)
+            val sources = mapOf(TransactionPool.TRANSPARENT to PqDraw.All)
+
+            assertFailsWith<TransactionEncoderException.ProposalSyncRequiredException> {
+                mock.getPqMoveFee(account, sources)
+            }
+            assertFailsWith<TransactionEncoderException.ProposalSyncRequiredException> {
+                mock.proposePqMigration(account, sources)
             }
         }
 
