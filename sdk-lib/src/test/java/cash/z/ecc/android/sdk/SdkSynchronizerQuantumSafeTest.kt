@@ -18,6 +18,7 @@ import cash.z.ecc.android.sdk.model.PqDraw
 import cash.z.ecc.android.sdk.model.QuantumSafeConditions
 import cash.z.ecc.android.sdk.model.SdkFlags
 import cash.z.ecc.android.sdk.model.TransactionPool
+import cash.z.ecc.android.sdk.model.Zatoshi
 import cash.z.ecc.android.sdk.model.ZcashNetwork
 import cash.z.ecc.android.sdk.util.WalletClientFactory
 import co.electriccoin.lightwallet.client.CombinedWalletClient
@@ -49,11 +50,11 @@ private const val PORT = 9067
 private const val PQ_ADDRESS = "tutest1pqaddress"
 
 /**
- * [SdkSynchronizer.getPqTransparentAddress], [SdkSynchronizer.provisionPqReceivers] and
- * [SdkSynchronizer.proposePqMigration] do not read the Quantum Safe conditions from the backend while
- * [cash.z.ecc.android.sdk.internal.model.QuantumSafeGate] keeps the move unbuildable, and a failed read once it is
- * buildable counts as "not available". Once it is buildable, provisioning and the address reach the backend only
- * while every condition holds.
+ * [SdkSynchronizer.getPqTransparentAddress], [SdkSynchronizer.provisionPqReceivers],
+ * [SdkSynchronizer.proposePqMigration] and [SdkSynchronizer.getPqMoveFee] do not read the Quantum Safe conditions
+ * from the backend while [cash.z.ecc.android.sdk.internal.model.QuantumSafeGate] keeps the move unbuildable, and a
+ * failed read once it is buildable counts as "not available". Once it is buildable, provisioning and the address reach
+ * the backend only while every condition holds.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class SdkSynchronizerQuantumSafeTest {
@@ -89,8 +90,28 @@ class SdkSynchronizerQuantumSafeTest {
             assertFailsWith<TransactionEncoderException.PqMigrationNotActiveException> {
                 synchronizer.proposePqMigration(account, mapOf(TransactionPool.TRANSPARENT to PqDraw.All))
             }
+            assertFailsWith<TransactionEncoderException.PqMigrationNotActiveException> {
+                synchronizer.getPqMoveFee(account, mapOf(TransactionPool.TRANSPARENT to PqDraw.All))
+            }
             assertFalse(synchronizer.isQuantumSafeAvailable(account))
             assertEquals(0, reads.get())
+        }
+
+    @Test
+    fun the_move_fee_is_not_active_and_reaches_no_backend_call() =
+        withSynchronizer("pq_move_fee") { synchronizer, backend ->
+            val before = Mockito.mockingDetails(backend).invocations.size
+
+            assertFailsWith<TransactionEncoderException.PqMigrationNotActiveException> {
+                synchronizer.getPqMoveFee(
+                    account,
+                    mapOf(
+                        TransactionPool.TRANSPARENT to PqDraw.All,
+                        TransactionPool.ORCHARD to PqDraw.Amount(Zatoshi(1))
+                    )
+                )
+            }
+            assertEquals(before, Mockito.mockingDetails(backend).invocations.size)
         }
 
     @Test

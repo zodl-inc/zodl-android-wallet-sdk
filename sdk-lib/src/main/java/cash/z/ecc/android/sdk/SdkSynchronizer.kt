@@ -1403,6 +1403,30 @@ class SdkSynchronizer private constructor(
             throw TransactionEncoderException.PqMigrationNotActiveException
         }
 
+    /**
+     * A stand-in: throws [TransactionEncoderException.PqMigrationNotActiveException] for every account. While the move
+     * is not available (see [isQuantumSafeAvailable]), which is always the case until
+     * [QuantumSafeGate.IS_MOVE_BUILDABLE] is switched on, that is the answer of the contract. Once it is available it
+     * still throws, because nothing can price the move yet.
+     *
+     * RUST-PQ(move-fee), UPSTREAM(lrz): price a move for chosen sources (COR-3362). The fee is what coin selection
+     * would spend for these sources, so it needs the same input selection as [proposePqMigration]: per-pool amounts
+     * with the fee taken from what arrives (fee-included transfer, zcash/librustzcash#3185), and a move the wallet can
+     * see and spend (post-quantum wallet coins, zcash/librustzcash#3614).
+     * Expected: the [Proposal.totalFeeRequired] that [proposePqMigration] would return for the same [sources], also
+     * for amounts below that fee. Run [validatePqSources] before the call, it needs no core support.
+     * Until then both branches below throw on purpose, and the available one is where the backend call goes.
+     */
+    override suspend fun getPqMoveFee(
+        account: Account,
+        sources: Map<TransactionPool, PqDraw>
+    ): Zatoshi =
+        if (isQuantumSafeAvailable(account)) {
+            throw TransactionEncoderException.PqMigrationNotActiveException
+        } else {
+            throw TransactionEncoderException.PqMigrationNotActiveException
+        }
+
     // The backend's JNI failures are plain `RuntimeException`s. Cancellation is one too, so it is rethrown first.
     @Suppress("TooGenericExceptionCaught", "SwallowedException")
     @ExperimentalCoinbaseOnrampApi

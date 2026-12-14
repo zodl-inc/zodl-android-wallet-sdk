@@ -581,6 +581,35 @@ interface Synchronizer {
     ): Proposal = throw TransactionEncoderException.PqMigrationNotActiveException
 
     /**
+     * Returns the fee [proposePqMigration] would charge for the same [account] and [sources], without building a
+     * proposal.
+     *
+     * The fee depends on what coin selection would spend for exactly these sources and amounts: how many notes and
+     * transparent coins, and whether and where the move leaves change. It can therefore differ between amounts from the
+     * same pool: [PqDraw.All] prices moving all of that pool, [PqDraw.Amount] only the notes that amount needs, plus
+     * change. Price exactly the sources the app will show or propose, and again when they change.
+     *
+     * Unlike [proposePqMigration], this answers for amounts below the fee too, so the app can tell whether a source is
+     * worth moving, for example by comparing a pool's spendable balance with the fee of [PqDraw.All] from that pool.
+     * [sources] follows the rules of [proposePqMigration] otherwise.
+     *
+     * The default implementation throws [TransactionEncoderException.PqMigrationNotActiveException], so other
+     * `Synchronizer` implementations keep compiling. The SDK's own synchronizer throws it as well until librustzcash
+     * can price the move.
+     *
+     * @throws TransactionEncoderException.PqMigrationNothingSelectedException if [sources] moves nothing
+     * @throws TransactionEncoderException.PqMigrationInvalidSourceException if a source is not allowed
+     * @throws TransactionEncoderException.PqMigrationAmountExceedsSpendableException if an amount is above its pool's
+     * spendable balance
+     * @throws TransactionEncoderException.PqMigrationNotActiveException if the migration is not available yet
+     * @throws TransactionEncoderException.ProposalSyncRequiredException if the wallet must sync further first
+     */
+    suspend fun getPqMoveFee(
+        account: Account,
+        sources: Map<TransactionPool, PqDraw>
+    ): Zatoshi = throw TransactionEncoderException.PqMigrationNotActiveException
+
+    /**
      * Creates a signed Coinbase Onramp buy session request for an external transparent address of
      * [account], to send with [cash.z.ecc.android.sdk.onramp.CoinbaseOnramp.requestBuySession].
      *

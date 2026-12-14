@@ -62,6 +62,18 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `@Throws(RustLayerException.GetAddressException::class)`, throws `GetAddressException` for a wallet failure.
   `getQuantumSafeConditions` and `provisionPqReceivers` have defaults that throw `PqMigrationNotActiveException`, so
   other `Synchronizer` implementations keep compiling.
+- `Synchronizer.getPqMoveFee(account, sources: Map<TransactionPool, PqDraw>): Zatoshi` returns the fee
+  `proposePqMigration` would charge for exactly the same sources and amounts, without building a proposal. The fee
+  follows what coin selection would spend, so it can differ between pools and between amounts from the same pool:
+  price exactly what the app shows or proposes, and again when it changes. Unlike `proposePqMigration` it answers for
+  amounts below the fee too, so the app can tell whether a source is worth moving. `sources` is checked like
+  `proposePqMigration`'s (`PqMigrationNothingSelectedException`, `PqMigrationInvalidSourceException`,
+  `PqMigrationAmountExceedsSpendableException`). The default throws
+  `TransactionEncoderException.PqMigrationNotActiveException`, so other `Synchronizer` implementations keep compiling;
+  `SdkSynchronizer` and `SlipstreamSynchronizer` throw it for every account until librustzcash can price the move.
+  `PqMockSynchronizer` answers the fee its `proposePqMigration` charges for the same sources (its `moveFee` at the
+  block after the chain tip, the same for every source and amount), and throws `PqMigrationNotActiveException` on
+  mainnet.
 - `AccountBalance.pqTransparent` (`PqTransparentBalance`), `TransactionOverview.pqTransparentReceived`,
   `Proposal.amountDrawnFrom(pool)` and `Proposal.changeAmount()`. The new constructor parameters default, so existing
   calls keep compiling.
