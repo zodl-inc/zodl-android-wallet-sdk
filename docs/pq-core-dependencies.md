@@ -113,8 +113,7 @@ source of truth for the pin; this page can go stale. `zodl-slipstream`, `pczt_le
 `voting-circuits` and `zakura-wallet-lib` are pinned to revisions built against the same generation, so the build
 graph holds one copy of each `zcash_*` crate. The voting revisions are the merged commits of their pull requests
 (zcash_voting `bc0ab48c`, voting-circuits `80a4a5dd`, zakura-wallet-libraries `a6ed84b8`); `pczt_ledger` is at
-`ad444f86`, the head of the open https://github.com/zodl-inc/pczt-ledger/pull/34, and moves to its merged commit
-before this state merges. Nothing on this generation may be released while the patch block exists.
+`e5b54b12`, the merge of https://github.com/zodl-inc/pczt-ledger/pull/34 into pczt-ledger `feature/nu8`. Nothing on this generation may be released while the patch block exists.
 
 So the merged PQ code above is in the build. What keeps the markers open is the "Still missing" list: PQ spending
 and the move, fee-included transfer and the light client protocol. The SDK enables the `pq-transparent` feature

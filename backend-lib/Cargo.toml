@@ -438,12 +438,11 @@ zip321 = { git = "https://github.com/zcash/librustzcash", rev = "46dd0a784fa718b
 # repository. CI gets access through the App token
 # rewrite in .github/actions/setup/action.yml.
 zodl-slipstream = { git = "ssh://git@github.com/zodl-inc/slipstream-internal.git", rev = "e99a72a173181d711ecdf34e3ec37e70318e0c38" }
-# Head of pczt-ledger PR #34 (feature/firmware-3.12.0) at ad444f86, pending merge: the firmware pin
-# at Zcash app v3.12.0 with the user-address and destination-account output extensions and the
-# ZeroValuedOutputNotReviewed refusal, merged with pczt-ledger feature/nu8, so it builds against
-# librustzcash 46dd0a78 and the released orchard 0.17.0 like the rest of the backend. Repin to the
-# merged commit once #34 merges; a rebase there would orphan this revision.
-pczt_ledger = { git = "https://github.com/zodl-inc/pczt-ledger", rev = "ad444f8676f8cbb5731852d11fc6d96e40677df7" }
+# The merge of pczt-ledger PR #34 (feature/firmware-3.12.0) into feature/nu8 at e5b54b12: the
+# firmware pin at Zcash app v3.12.0 with the user-address and destination-account output extensions
+# and the ZeroValuedOutputNotReviewed refusal, on pczt-ledger feature/nu8, so it builds against
+# librustzcash 46dd0a78 and the released orchard 0.17.0 like the rest of the backend.
+pczt_ledger = { git = "https://github.com/zodl-inc/pczt-ledger", rev = "e5b54b129921de06c837ee9f365aebe751388408" }
 # The voting stack: its `lrz` backend needs the voting-circuits, voting-crypto-deps and
 # zakura-wallet-lib releases moved to this generation as well. These revisions are the merge commits
 # of zodl-inc/zcash_voting#14, zodl-inc/voting-circuits#8 and zodl-inc/zakura-wallet-libraries#8 on
