@@ -98,13 +98,15 @@ Still missing:
 
 ## The SDK's pin
 
-`backend-lib/Cargo.toml` pins librustzcash `main` at d067be10aa, the NU8 crate generation (`zcash_protocol`
-0.12.0-pre.1, `zcash_keys` 0.18.0-pre.1, `orchard` 0.17, `sapling-crypto` 0.10, see
+`backend-lib/Cargo.toml` pins librustzcash `main` at 46dd0a78, the NU8 crate generation (`zcash_protocol`
+0.12.0, `zcash_keys` 0.18.0, `orchard` 0.17, `sapling-crypto` 0.10, see
 https://github.com/zcash/librustzcash/pull/3525), through `[patch.crates-io]` git revisions. The manifest is the
 source of truth for the pin; this page can go stale. `zodl-slipstream`, `pczt_ledger`, `zcash_voting`,
 `voting-circuits` and `zakura-wallet-lib` are pinned to revisions built against the same generation, so the build
-graph holds one copy of each `zcash_*` crate. The voting revisions are heads of open pull requests and move to their
-merged commits before this state merges. Nothing on this generation may be released while the patch block exists.
+graph holds one copy of each `zcash_*` crate. The voting revisions are the merged commits of their pull requests
+(zcash_voting `bc0ab48c`, voting-circuits `80a4a5dd`, zakura-wallet-libraries `a6ed84b8`); `pczt_ledger` is at
+`ad444f86`, the head of the open https://github.com/zodl-inc/pczt-ledger/pull/34, and moves to its merged commit
+before this state merges. Nothing on this generation may be released while the patch block exists.
 
 So the merged PQ code above is in the build. What keeps the markers open is the "Still missing" list: PQ wallet
 coins and the move, fee-included transfer and the light client protocol. The SDK enables the `pq-transparent` feature

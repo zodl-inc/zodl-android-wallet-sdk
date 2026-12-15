@@ -438,21 +438,22 @@ zip321 = { git = "https://github.com/zcash/librustzcash", rev = "46dd0a784fa718b
 # repository. CI gets access through the App token
 # rewrite in .github/actions/setup/action.yml.
 zodl-slipstream = { git = "ssh://git@github.com/zodl-inc/slipstream-internal.git", rev = "e99a72a173181d711ecdf34e3ec37e70318e0c38" }
-# Head of pczt-ledger PR #34 (feature/firmware-3.12.0) at 4a496482: the firmware pin at Zcash app
-# v3.12.0 with the user-address and destination-account output extensions and the
-# ZeroValuedOutputNotReviewed refusal, merged with pczt-ledger feature/nu8 (#37), so it builds against
-# librustzcash d067be10 like the rest of the backend. Repin to the merged commit once #34 merges; a
-# rebase there would orphan this revision.
-pczt_ledger = { git = "https://github.com/zodl-inc/pczt-ledger", rev = "4a496482c87681fc7acbcf9ba93ba49ae4e80623" }
+# Head of pczt-ledger PR #34 (feature/firmware-3.12.0) at ad444f86, pending merge: the firmware pin
+# at Zcash app v3.12.0 with the user-address and destination-account output extensions and the
+# ZeroValuedOutputNotReviewed refusal, merged with pczt-ledger feature/nu8, so it builds against
+# librustzcash 46dd0a78 and the released orchard 0.17.0 like the rest of the backend. Repin to the
+# merged commit once #34 merges; a rebase there would orphan this revision.
+pczt_ledger = { git = "https://github.com/zodl-inc/pczt-ledger", rev = "ad444f8676f8cbb5731852d11fc6d96e40677df7" }
 # The voting stack: its `lrz` backend needs the voting-circuits, voting-crypto-deps and
-# zakura-wallet-lib releases moved to this generation as well. These revisions are the heads of
-# open pull requests (zodl-inc/zcash_voting#13, zodl-inc/voting-circuits#7 and
-# zodl-inc/zakura-wallet-libraries#7). Do not merge this pin set until those three merge; a rebase
-# there would orphan these revisions, so repin them to the merged commits first.
-zcash_voting = { git = "https://github.com/zodl-inc/zcash_voting", rev = "bee69b7ab7ab4a55934fe7c965363b58c2f14341" }
-voting-circuits = { git = "https://github.com/zodl-inc/voting-circuits", rev = "37095fe6cbddab8c852fba11551e635c4eeab21e" }
-voting-crypto-deps = { git = "https://github.com/zodl-inc/voting-circuits", rev = "37095fe6cbddab8c852fba11551e635c4eeab21e" }
-zakura-wallet-lib = { git = "https://github.com/zodl-inc/zakura-wallet-libraries", rev = "6db36418d1043cfac1538d7675647ca29099df55" }
+# zakura-wallet-lib releases moved to this generation as well. These revisions are the merge commits
+# of zodl-inc/zcash_voting#14, zodl-inc/voting-circuits#8 and zodl-inc/zakura-wallet-libraries#8 on
+# their `feature/librustzcash-nu8-pre` branches. `zcash_voting` names the other three by crates.io
+# version and patches them in its own workspace, which Cargo does not apply here, so these entries
+# alone decide which single copy of each the graph holds.
+zcash_voting = { git = "https://github.com/zodl-inc/zcash_voting", rev = "bc0ab48c785856764ee057a175feeaecf0f30f60" }
+voting-circuits = { git = "https://github.com/zodl-inc/voting-circuits", rev = "80a4a5dd76a84f2d2b773530e028b93f2e341fe5" }
+voting-crypto-deps = { git = "https://github.com/zodl-inc/voting-circuits", rev = "80a4a5dd76a84f2d2b773530e028b93f2e341fe5" }
+zakura-wallet-lib = { git = "https://github.com/zodl-inc/zakura-wallet-libraries", rev = "a6ed84b86caae75db9d10f1bb32ad5788ccc2814" }
 
 # The Ledger tests build the Orchard proving key once, to extract and verify a proof-bearing
 # transaction a device signed. Key generation synthesizes the Orchard circuit, which takes minutes
