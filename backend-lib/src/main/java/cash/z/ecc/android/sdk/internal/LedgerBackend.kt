@@ -48,6 +48,16 @@ interface LedgerBackend {
         ufvk: String
     ): String
 
+    /**
+     * The transparent address the device shows next to the unified address for transparent address
+     * index 0. Throws [cash.z.ecc.android.sdk.internal.model.ledger.JniLedgerException] of the
+     * invalid-input kind unless [ufvk] is exactly an Orchard item and a P2PKH item.
+     */
+    fun expectedTransparentAddress(
+        networkId: Int,
+        ufvk: String
+    ): String
+
     fun unifiedAddressApdu(
         networkId: Int,
         zip32AccountIndex: Long,

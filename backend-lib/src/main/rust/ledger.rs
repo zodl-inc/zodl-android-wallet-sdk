@@ -315,6 +315,32 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_LedgerRustBackend_exp
     unwrap_or(&mut env, res, ptr::null_mut())
 }
 
+/// The transparent address the device shows next to the unified address for transparent address
+/// index 0: the external P2PKH address at child index 0 of the account whose viewing key is
+/// `ufvk`. Throws `InvalidInput` when `ufvk` does not decode for the network, or is not exactly an
+/// Orchard item and a P2PKH item, as the Zcash app exports it.
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_LedgerRustBackend_expectedTransparentAddressNative<
+    'local,
+>(
+    mut env: JNIEnv<'local>,
+    _: JClass<'local>,
+    network_id: jint,
+    ufvk: JString<'local>,
+) -> jstring {
+    let res = catch_unwind(&mut env, |env| {
+        let network = crate::parse_network(network_id)
+            .map_err(|_| LedgerError::invalid_input("unknown network id"))?;
+        let ufvk = Zeroizing::new(
+            java_string_to_rust(env, &ufvk)
+                .map_err(|_| LedgerError::internal("a string could not be read"))?,
+        );
+        let address = account_keys::displayed_transparent_address(&network, &ufvk)?;
+        string_to_java(env, &address)
+    });
+    unwrap_or(&mut env, res, ptr::null_mut())
+}
+
 /// The `GET_SHIELD_ADDR` command for the account's unified address, optionally displayed on the
 /// device for the user to compare.
 #[unsafe(no_mangle)]
