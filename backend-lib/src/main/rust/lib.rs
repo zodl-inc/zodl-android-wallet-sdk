@@ -2729,6 +2729,26 @@ fn encode_transaction_data_request<'a>(
     }
 }
 
+/// Whether the SDK can serve `request` through lightwalletd.
+///
+/// A post-quantum P2SH receiver has no address lightwalletd can be queried with, so its
+/// `TransactionsInvolvingAddress` requests are dropped, as upstream's `sync` and the Slipstream
+/// engine do. The wallet database asks only for P2PKH and P2SH receivers today.
+fn lightwalletd_can_serve(request: &TransactionDataRequest) -> bool {
+    match request {
+        TransactionDataRequest::TransactionsInvolvingAddress(txs) => {
+            let legacy = txs.address().is_legacy();
+            if !legacy {
+                tracing::warn!(
+                    "Skipping a TransactionsInvolvingAddress request for a post-quantum P2SH receiver"
+                );
+            }
+            legacy
+        }
+        _ => true,
+    }
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_transactionDataRequests<
     'local,
@@ -2743,25 +2763,11 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_transacti
         let network = parse_network(network_id)?;
         let db_data = wallet_db(system_rng(), env, network, db_data)?;
 
-        // A post-quantum P2SH receiver has no address lightwalletd can be queried with, so its
-        // `TransactionsInvolvingAddress` requests are dropped, as upstream's `sync` and the
-        // Slipstream engine do. The wallet database asks only for P2PKH and P2SH receivers today.
         let ranges = db_data
             .transaction_data_requests()
             .map_err(|e| anyhow!("Error while fetching transaction data requests: {}", e))?
             .into_iter()
-            .filter(|request| match request {
-                TransactionDataRequest::TransactionsInvolvingAddress(txs) => {
-                    let legacy = txs.address().is_legacy();
-                    if !legacy {
-                        tracing::warn!(
-                            "Skipping a TransactionsInvolvingAddress request for a post-quantum P2SH receiver"
-                        );
-                    }
-                    legacy
-                }
-                _ => true,
-            })
+            .filter(lightwalletd_can_serve)
             .collect::<Vec<_>>();
 
         let net = network.network_type();
@@ -2775,6 +2781,55 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_transacti
         .into_raw())
     });
     unwrap_exc_or(&mut env, res, ptr::null_mut())
+}
+
+#[cfg(test)]
+mod transaction_data_request_tests {
+    use transparent::address::TransparentAddress;
+    use zcash_address::unified::{PqP2shReceiver, PqScheme};
+    use zcash_client_backend::{
+        address::TransparentReceiver,
+        data_api::{OutputStatusFilter, TransactionDataRequest, TransactionStatusFilter},
+    };
+    use zcash_protocol::{TxId, consensus::BlockHeight};
+
+    use super::lightwalletd_can_serve;
+
+    fn involving(address: impl Into<TransparentReceiver>) -> TransactionDataRequest {
+        TransactionDataRequest::transactions_involving_address(
+            address,
+            BlockHeight::from_u32(10),
+            None,
+            None,
+            TransactionStatusFilter::All,
+            OutputStatusFilter::All,
+        )
+    }
+
+    /// `transactionDataRequests` hands Kotlin only requests lightwalletd can answer: the requests
+    /// for P2PKH and P2SH receivers and every transaction request stay, the request for a
+    /// post-quantum P2SH receiver is dropped.
+    #[test]
+    fn only_the_requests_for_a_post_quantum_receiver_are_dropped() {
+        let p2pkh = involving(TransparentAddress::PublicKeyHash([1; 20]));
+        let p2sh = involving(TransparentAddress::ScriptHash([2; 20]));
+        let pq = involving(PqP2shReceiver::from_parts(PqScheme::BONSAI, [3; 32]));
+        let status = TransactionDataRequest::GetStatus(TxId::from_bytes([4; 32]));
+        let enhancement = TransactionDataRequest::Enhancement(TxId::from_bytes([5; 32]));
+
+        let kept = [
+            p2pkh.clone(),
+            pq,
+            p2sh.clone(),
+            status.clone(),
+            enhancement.clone(),
+        ]
+        .into_iter()
+        .filter(lightwalletd_can_serve)
+        .collect::<Vec<_>>();
+
+        assert_eq!(kept, vec![p2pkh, p2sh, status, enhancement]);
+    }
 }
 
 #[unsafe(no_mangle)]

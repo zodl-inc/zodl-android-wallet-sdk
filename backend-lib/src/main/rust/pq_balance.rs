@@ -78,6 +78,7 @@ pub(crate) type PqTransparentBalances = HashMap<AccountUuid, PqTransparentBalanc
 
 /// Why the post-quantum part of the balances could not be read.
 #[derive(Debug)]
+#[non_exhaustive]
 pub(crate) enum PqBalanceError {
     /// The wallet could not be read.
     Wallet(SqliteClientError),

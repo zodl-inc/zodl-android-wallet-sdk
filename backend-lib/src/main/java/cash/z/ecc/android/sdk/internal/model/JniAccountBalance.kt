@@ -104,6 +104,12 @@ class JniAccountBalance(
         require(unshieldedBalance >= MIN_INCLUSIVE) {
             "Unshielded balance $unshieldedBalance must by equal or above $MIN_INCLUSIVE"
         }
+        require(pqTransparentSpendable >= MIN_INCLUSIVE) {
+            "PQ transparent spendable $pqTransparentSpendable must by equal or above $MIN_INCLUSIVE"
+        }
+        require(pqTransparentPending >= MIN_INCLUSIVE) {
+            "PQ transparent pending $pqTransparentPending must by equal or above $MIN_INCLUSIVE"
+        }
     }
 
     companion object {

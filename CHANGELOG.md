@@ -203,6 +203,10 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   compiling until the new cases are handled.
   Code that catches `GetAddressException` from `Synchronizer.getSingleUseTransparentAddress` no longer sees a reached
   gap limit: catch the new exception for it.
+- **Breaking: `SlipstreamAccountBalance` (`com.zodl.slipstream.model`) has two new required `Long` parameters,
+  `pqTransparentSpendable` and `pqTransparentPending`,** the post-quantum transparent value the engine reports apart
+  from `unshielded`. They have no defaults, so code that constructs one must pass both; this breaks source and binary
+  compatibility for it.
 - The Rust backend builds on the unreleased librustzcash NU8 generation (librustzcash `46dd0a78`:
   `zcash_protocol` 0.12.0, `zcash_keys` 0.18.0, `zcash_primitives` 0.32.0, `zcash_transparent` 0.13.0,
   `zcash_address` 0.15.0, `zcash_client_backend` 0.25.0, `zcash_client_sqlite` 0.23.0, on the released `orchard`
