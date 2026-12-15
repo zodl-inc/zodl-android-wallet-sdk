@@ -7,11 +7,13 @@ import cash.z.ecc.android.sdk.internal.model.JniOhttpProfile
 import cash.z.ecc.android.sdk.internal.model.JniOhttpSealed
 import cash.z.ecc.android.sdk.internal.model.JniOhttpStreamEvents
 import cash.z.ecc.android.sdk.internal.model.JniRelayChoice
+import co.electriccoin.lightwallet.client.ExperimentalPostQuantumOhttp
 import co.electriccoin.lightwallet.client.KeyConfigVerificationFailedException
 import co.electriccoin.lightwallet.client.OhttpCodec
 import co.electriccoin.lightwallet.client.OhttpCodecRequest
 import co.electriccoin.lightwallet.client.OhttpCodecResponse
 import co.electriccoin.lightwallet.client.OhttpCompletion
+import co.electriccoin.lightwallet.client.OhttpEnvelopeStateException
 import co.electriccoin.lightwallet.client.OhttpException
 import co.electriccoin.lightwallet.client.OhttpHostListRefresh
 import co.electriccoin.lightwallet.client.OhttpHostListRefreshOutcome
@@ -25,7 +27,10 @@ import co.electriccoin.lightwallet.client.OhttpResponseHead
 import co.electriccoin.lightwallet.client.OhttpResponseOpener
 import co.electriccoin.lightwallet.client.OhttpResponseTooLargeException
 import co.electriccoin.lightwallet.client.OhttpSealedRequest
+import co.electriccoin.lightwallet.client.OhttpSenderPoolStats
+import co.electriccoin.lightwallet.client.OhttpSuite
 import co.electriccoin.lightwallet.client.OhttpVerifiedKey
+import co.electriccoin.lightwallet.client.model.OhttpEnvelopeV2State
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -123,6 +128,20 @@ class RustOhttpTool private constructor() : OhttpCodec {
 
     override fun relaysFor(gatewayHost: String): List<String> = nativeRelaysFor(gatewayHost).toList()
 
+    override fun keySourcesFor(gatewayHost: String): List<String> =
+        nativeKeySourcesFor(PROFILE_ANDROID, gatewayHost).toList()
+
+    override fun relayWeightsSources(
+        gatewayHost: String,
+        nowSeconds: Long,
+    ): List<String> = nativeRelayWeightsSources(gatewayHost, nowSeconds).toList()
+
+    override fun takeRelayWeights(
+        gatewayHost: String,
+        envelope: ByteArray,
+        nowSeconds: Long,
+    ): Boolean = translating { nativeTakeRelayWeights(PROFILE_ANDROID, gatewayHost, envelope, nowSeconds) }
+
     override fun chooseRelayFor(gatewayHost: String): String? = nativeChooseRelayFor(gatewayHost)
 
     override fun chooseRelayWhere(
@@ -132,6 +151,11 @@ class RustOhttpTool private constructor() : OhttpCodec {
         nativeChooseRelayForWhere(gatewayHost, ineligible.toTypedArray())
             // The same 64 bits, passed back unchanged with the report.
             ?.let { OhttpRelayChoice(it.url, it.probe.toULong()) }
+
+    override fun relayPermitted(
+        gatewayHost: String,
+        relayUrl: String,
+    ): Boolean = nativeRelayPermitted(gatewayHost, relayUrl)
 
     override fun noteRelayAnswered(
         relayUrl: String,
@@ -230,13 +254,28 @@ class RustOhttpTool private constructor() : OhttpCodec {
     override fun signedConfigUrl(relayUrl: String): String =
         translating { Companion.signedConfigUrl(PROFILE_ANDROID, relayUrl) }
 
+    override fun keyConfigUrl(
+        gatewayHost: String,
+        relayUrl: String,
+    ): String = translating { nativeKeyConfigUrl(PROFILE_ANDROID, gatewayHost, relayUrl) }
+
+    override fun keyFetchAccept(gatewayHost: String): String? = nativeKeyFetchAccept(gatewayHost)
+
     override fun verifyKeyConfig(
         gatewayHost: String,
         envelopeJson: ByteArray,
         nowSeconds: Long,
     ): OhttpVerifiedKey =
         translating { Companion.verifyKeyConfig(PROFILE_ANDROID, gatewayHost, envelopeJson, nowSeconds) }
-            .let { OhttpVerifiedKey(key = it.key, notAfter = it.notAfter, network = it.network) }
+            .let {
+                OhttpVerifiedKey(
+                    key = it.key,
+                    notAfter = it.notAfter,
+                    network = it.network,
+                    suite = OhttpSuite(it.suite),
+                    weightsSupplied = it.weightsSupplied,
+                )
+            }
 
     override fun keyConfigDnsName(gatewayHost: String): String =
         translating { nativeKeyConfigDnsName(gatewayHost) }
@@ -250,9 +289,41 @@ class RustOhttpTool private constructor() : OhttpCodec {
     override fun dohResolvers(): Array<String> =
         nativeDohResolvers()
 
+    override fun dohV2ManifestUrl(
+        resolver: String,
+        gatewayHost: String,
+    ): String? = nativeDohV2ManifestUrl(resolver, gatewayHost)
+
+    override fun dohV2PartUrls(
+        resolver: String,
+        gatewayHost: String,
+        manifestBody: ByteArray,
+    ): List<String> = translating { nativeDohV2PartUrls(resolver, gatewayHost, manifestBody) }.toList()
+
+    override fun dohV2Assemble(
+        gatewayHost: String,
+        manifestBody: ByteArray,
+        partBodies: List<ByteArray>,
+    ): ByteArray = translating { nativeDohV2Assemble(gatewayHost, manifestBody, partBodies.toTypedArray()) }
+
     override fun encapsulate(
         key: ByteArray,
         request: OhttpCodecRequest,
+        pinnedSuite: OhttpSuite,
+    ): OhttpSealedRequest = seal(null, key, request, pinnedSuite)
+
+    override fun encapsulateFor(
+        gatewayHost: String,
+        key: ByteArray,
+        request: OhttpCodecRequest,
+        pinnedSuite: OhttpSuite,
+    ): OhttpSealedRequest = seal(gatewayHost, key, request, pinnedSuite)
+
+    private fun seal(
+        gatewayHost: String?,
+        key: ByteArray,
+        request: OhttpCodecRequest,
+        pinnedSuite: OhttpSuite,
     ): OhttpSealedRequest =
         translating(sealing = true) {
             Companion.encapsulate(
@@ -264,8 +335,12 @@ class RustOhttpTool private constructor() : OhttpCodec {
                 request.path.toByteArray(Charsets.US_ASCII),
                 OhttpFields.pack(request.headers),
                 request.body,
+                pinnedSuite.kemId,
+                gatewayHost,
             )
-        }.let { OhttpSealedRequest(body = it.body, opener = ResponseOpenerImpl(it.opener)) }
+        }.let {
+            OhttpSealedRequest(body = it.body, opener = ResponseOpenerImpl(it.opener), suite = OhttpSuite(it.suite))
+        }
 
     private fun complete(
         opener: Long,
@@ -358,6 +433,7 @@ class RustOhttpTool private constructor() : OhttpCodec {
         internal const val KIND_NOT_A_RESPONSE = 4
         internal const val KIND_BHTTP_FORMAT = 5
         internal const val KIND_TOO_LARGE = 6
+        internal const val KIND_ENVELOPE_STATE = 10
 
         private val instance = RustOhttpTool()
 
@@ -413,7 +489,8 @@ class RustOhttpTool private constructor() : OhttpCodec {
 
         /**
          * Maps a failure of the native core to the exceptions of the [OhttpCodec] contract: a rejected
-         * key configuration is a [KeyConfigVerificationFailedException], an answer that does not open
+         * key configuration is a [KeyConfigVerificationFailedException], a failure of the version 2 envelope's
+         * anti-rollback state an [OhttpEnvelopeStateException], an answer that does not open
          * (AEAD, chunk framing, Binary HTTP) an [OhttpInternalException], a request over the size cap
          * ([sealing]) an [OhttpRequestTooLargeException], an answer over it an [OhttpResponseTooLargeException],
          * anything else an [OhttpException].
@@ -424,6 +501,7 @@ class RustOhttpTool private constructor() : OhttpCodec {
         ): OhttpException =
             when {
                 e.kind == KIND_KEY_CONFIG -> KeyConfigVerificationFailedException(e.message.orEmpty(), e)
+                e.kind == KIND_ENVELOPE_STATE -> OhttpEnvelopeStateException(e.message.orEmpty(), e)
                 e.kind in ANSWER_DOES_NOT_OPEN -> OhttpInternalException(e.message.orEmpty(), e)
                 sealing && e.kind == KIND_TOO_LARGE -> OhttpRequestTooLargeException(e.message.orEmpty(), e)
                 e.kind == KIND_TOO_LARGE -> OhttpResponseTooLargeException(e.message.orEmpty(), e)
@@ -451,6 +529,8 @@ class RustOhttpTool private constructor() : OhttpCodec {
             path: ByteArray,
             headers: ByteArray,
             body: ByteArray,
+            pinnedSuite: Int,
+            gatewayHost: String?,
         ): JniOhttpSealed
 
         @JvmStatic
@@ -514,6 +594,173 @@ class RustOhttpTool private constructor() : OhttpCodec {
             testnetRelayWeightsPublicKey: String?,
         )
 
+        /**
+         * Installs the networks' post-quantum settings: for each network null (the defaults: the version 1
+         * envelope, no floor) or `[signingPublicKeyV2Ed25519, signingPublicKeyPq, signingPublicKeyV2Ed25519Next,
+         * signingPublicKeyPqNext, pqFloor, relayWeightsPublicKeyPq]` (empty: not set) with its
+         * `minSigningGeneration`. A network with version 2 keys requires the version 2 envelope, its
+         * anti-rollback state in the app-private directory [stateDirectory]; with [stateDirectory] null version 2
+         * is off. A network whose version 2 setting changes forgets its gateway key. The library must be loaded.
+         *
+         * @throws IllegalArgumentException when a value breaks its rule (the message names the field and the
+         *   rule, never a value); nothing changes then
+         * @throws IllegalStateException when different settings are set already (in libraries built with the sync
+         *   engine, once the base configuration is installed); nothing changes then
+         */
+        fun configureEnvelopeV2Native(
+            stateDirectory: String?,
+            mainnet: List<String>?,
+            mainnetMinSigningGeneration: Long,
+            testnet: List<String>?,
+            testnetMinSigningGeneration: Long,
+        ) = nativeConfigureEnvelopeV2(
+            stateDirectory,
+            mainnet?.toTypedArray(),
+            mainnetMinSigningGeneration,
+            testnet?.toTypedArray(),
+            testnetMinSigningGeneration,
+        )
+
+        /**
+         * The counters of the pool of prepared sender contexts of the hybrid suite: hits, misses, prepared,
+         * expired, discarded, failed preparations, and how many are ready now. Counts only. The library must
+         * be loaded.
+         */
+        @ExperimentalPostQuantumOhttp
+        fun poolStatsNative(): OhttpSenderPoolStats =
+            nativePoolStats().let {
+                OhttpSenderPoolStats(
+                    hits = it[0],
+                    misses = it[1],
+                    prepared = it[2],
+                    expired = it[3],
+                    discarded = it[4],
+                    prepareFailures = it[5],
+                    ready = it[6],
+                )
+            }
+
+        /**
+         * Lets the sender-context pool fill and fills it in the background (nothing is prepared without a hybrid
+         * key); from then on it refills only when a request asks it for one. Returns at once.
+         */
+        fun poolWarmNative() = nativePoolWarm()
+
+        /**
+         * Drops every prepared sender context and stops refilling until the next [poolWarmNative]; the sync
+         * engine's pool too (it fills again at its next key load or request).
+         */
+        fun poolClearNative() = nativePoolClear()
+
+        /**
+         * The condition of testnet's ([isTestnet] true) or mainnet's version 2 anti-rollback state, read from its
+         * storage now; the same for the SDK's transport and the sync engine. The library must be loaded.
+         */
+        @ExperimentalPostQuantumOhttp
+        fun envelopeV2StateNative(isTestnet: Boolean): OhttpEnvelopeV2State =
+            OhttpEnvelopeV2State.of(nativeEnvelopeV2State(isTestnet))
+
+        /**
+         * Removes the network's anti-rollback state only when it is unreadable; returns whether it did. The
+         * library must be loaded.
+         *
+         * @throws IllegalStateException when the file cannot be removed
+         */
+        @ExperimentalPostQuantumOhttp
+        fun resetUnreadableEnvelopeV2StateNative(isTestnet: Boolean): Boolean =
+            nativeResetUnreadableEnvelopeV2State(isTestnet)
+
+        /**
+         * The sync engine's sealing statistics as one JSON object (counts and durations only). Only libraries
+         * built with the OHTTP trace feature have the entry point.
+         *
+         * @throws UnsatisfiedLinkError in any other library
+         */
+        @ExperimentalPostQuantumOhttp
+        fun engineSealStatsNative(): String = nativeEngineSealStats()
+
+        /**
+         * Starts the sync engine's sealing statistics afresh. Only libraries built with the OHTTP trace feature
+         * have the entry point.
+         *
+         * @throws UnsatisfiedLinkError in any other library
+         */
+        @ExperimentalPostQuantumOhttp
+        fun engineSealStatsResetNative() = nativeEngineSealStatsReset()
+
+        /**
+         * Times [iterations] sealings of each kind, in nanoseconds: classic inline p50/p95, hybrid inline
+         * p50/p95, hybrid with a prepared context p50/p95, preparation p50/p95. Blocks; never on the main
+         * thread or the request path. Uses keys and contexts of its own. Only in debug builds and builds with the
+         * native test fixtures (the device benchmark runs); a release library has no such entry point.
+         */
+        internal fun sealBenchmarkNative(iterations: Int): LongArray = nativeSealBenchmark(iterations)
+
+        @JvmStatic
+        private external fun nativeDohV2ManifestUrl(
+            resolver: String,
+            gatewayHost: String,
+        ): String?
+
+        @JvmStatic
+        private external fun nativeDohV2PartUrls(
+            resolver: String,
+            gatewayHost: String,
+            manifestBody: ByteArray,
+        ): Array<String>
+
+        @JvmStatic
+        private external fun nativeDohV2Assemble(
+            gatewayHost: String,
+            manifestBody: ByteArray,
+            partBodies: Array<ByteArray>,
+        ): ByteArray
+
+        @JvmStatic
+        private external fun nativeKeyConfigUrl(
+            profile: Int,
+            gatewayHost: String,
+            relayUrl: String,
+        ): String
+
+        @JvmStatic
+        private external fun nativeKeyFetchAccept(gatewayHost: String): String?
+
+        @JvmStatic
+        private external fun nativeConfigureEnvelopeV2(
+            stateDirectory: String?,
+            mainnet: Array<String>?,
+            mainnetMinSigningGeneration: Long,
+            testnet: Array<String>?,
+            testnetMinSigningGeneration: Long,
+        )
+
+        @JvmStatic
+        private external fun nativePoolStats(): LongArray
+
+        @JvmStatic
+        private external fun nativePoolWarm()
+
+        @JvmStatic
+        private external fun nativePoolClear()
+
+        @JvmStatic
+        private external fun nativeEnvelopeV2State(isTestnet: Boolean): Int
+
+        @JvmStatic
+        private external fun nativeResetUnreadableEnvelopeV2State(isTestnet: Boolean): Boolean
+
+        /** Only in libraries built with the OHTTP trace feature. */
+        @JvmStatic
+        private external fun nativeEngineSealStats(): String
+
+        /** Only in libraries built with the OHTTP trace feature. */
+        @JvmStatic
+        private external fun nativeEngineSealStatsReset()
+
+        @JvmStatic
+        private external fun nativeSealBenchmark(iterations: Int): LongArray
+
         /** The relay weights block id of the network, empty for the app's own shares; never null. */
         @JvmStatic
         private external fun nativeRelayWeightsBlockId(isTestnet: Boolean): String
@@ -533,6 +780,40 @@ class RustOhttpTool private constructor() : OhttpCodec {
         @JvmStatic
         private external fun nativeRelaysFor(gatewayHost: String): Array<String>
 
+        /**
+         * The relays to fetch the signed key configuration of [gatewayHost] through, in the order to try them:
+         * the list order, or with version 2 relay weights on the core's draw (no excluded relay, the first drawn
+         * among the relays above weight 0, those of weight 0 last).
+         */
+        @JvmStatic
+        private external fun nativeKeySourcesFor(
+            profile: Int,
+            gatewayHost: String,
+        ): Array<String>
+
+        /**
+         * The relays to ask for the version 2 relay weights object alone after a key fetch for [gatewayHost]:
+         * empty unless the envelope gave no valid object and one is due (none in force, or the one in force in
+         * the last quarter of its validity); never an excluded relay or one of weight 0.
+         */
+        @JvmStatic
+        private external fun nativeRelayWeightsSources(
+            gatewayHost: String,
+            nowSecs: Long,
+        ): Array<String>
+
+        /**
+         * Verifies the envelope of another source and takes its relay weights object (its key is not used);
+         * whether it gave a valid one.
+         */
+        @JvmStatic
+        private external fun nativeTakeRelayWeights(
+            profile: Int,
+            gatewayHost: String,
+            envelope: ByteArray,
+            nowSecs: Long,
+        ): Boolean
+
         /** The relay for one post to [gatewayHost] (a fresh choice per call with a relay list), or null. */
         @JvmStatic
         private external fun nativeChooseRelayFor(gatewayHost: String): String?
@@ -546,6 +827,16 @@ class RustOhttpTool private constructor() : OhttpCodec {
             gatewayHost: String,
             ineligible: Array<String>,
         ): JniRelayChoice?
+
+        /**
+         * Whether a post or a key fetch may go through [relayUrl] to [gatewayHost] now (one of its relays, not
+         * excluded by a version 2 relay weights object); false for a host that is no configured gateway.
+         */
+        @JvmStatic
+        private external fun nativeRelayPermitted(
+            gatewayHost: String,
+            relayUrl: String,
+        ): Boolean
 
         /** Reports an outer status about the request itself for the post with the raw probe bits [probe]. */
         @JvmStatic

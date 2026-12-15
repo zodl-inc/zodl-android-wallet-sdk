@@ -5,12 +5,18 @@ import androidx.annotation.Keep
 // Cross layer (Kotlin, Rust) classes of the OHTTP JNI surface (`ohttp.rs`). Constructed from native
 // code, so the class names and constructor signatures are part of the JNI contract and must be kept.
 
-/** A verified gateway key: the 33 public bytes, the end of its validity (Unix seconds) and its network. */
+/**
+ * A verified gateway key: its bytes (33 for the classic suite, longer for the hybrid one), the end of its
+ * validity (Unix seconds), its network, the KEM id of its suite, and whether its envelope gave a valid version
+ * 2 relay weights object.
+ */
 @Keep
 class JniOhttpKey(
     val key: ByteArray,
     val notAfter: Long,
     val network: String,
+    val suite: Int,
+    val weightsSupplied: Boolean,
 )
 
 /**
@@ -23,11 +29,15 @@ class JniRelayChoice(
     val probe: Long,
 )
 
-/** A sealed request and the native handle of what opens its answer (0 when there is none). */
+/**
+ * A sealed request, the native handle of what opens its answer (0 when there is none) and the KEM id of
+ * the suite it was sealed under.
+ */
 @Keep
 class JniOhttpSealed(
     val body: ByteArray,
     val opener: Long,
+    val suite: Int,
 )
 
 /**

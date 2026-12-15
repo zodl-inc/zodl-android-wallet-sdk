@@ -22,6 +22,17 @@ class OhttpInternalException(
 ) : OhttpException(message, null, cause)
 
 /**
+ * The anti-rollback state of the version 2 key-configuration envelope failed: it cannot be read, belongs to
+ * another network, or its storage fails. No key source can give a key until the app repairs the state (the
+ * state directory passed to the configuration), so a key fetch ends at the first such failure: no other relay
+ * and no DNS resolver is asked. The message names the failure, never a value.
+ */
+class OhttpEnvelopeStateException(
+    message: String,
+    cause: Throwable? = null,
+) : OhttpException(message, null, cause)
+
+/**
  * The sealed request is larger than the relay and the gateway accept, so it was not sent; handled
  * like an outer 413 (gRPC `RESOURCE_EXHAUSTED`).
  */

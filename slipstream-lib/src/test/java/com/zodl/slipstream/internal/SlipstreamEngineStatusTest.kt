@@ -1,7 +1,11 @@
 package com.zodl.slipstream.internal
 
 import cash.z.ecc.android.sdk.Synchronizer.Status
+import co.electriccoin.lightwallet.client.ExperimentalPostQuantumOhttp
 import co.electriccoin.lightwallet.client.model.LightWalletEndpoint
+import co.electriccoin.lightwallet.client.model.OhttpEnvelopeV2State
+import com.zodl.slipstream.SlipstreamOhttpEnvelopeStateException
+import com.zodl.slipstream.SlipstreamSyncException
 import com.zodl.slipstream.model.SlipstreamEvent
 import com.zodl.slipstream.model.SlipstreamSnapshot
 import com.zodl.slipstream.model.SlipstreamWalletSummary
@@ -9,14 +13,17 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Test
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
 /**
@@ -25,6 +32,7 @@ import kotlin.test.assertTrue
  * native start, so a start that throws is reported, and that the previous tick's snapshot is the one
  * [serverReached] compares with.
  */
+@OptIn(ExperimentalPostQuantumOhttp::class)
 class SlipstreamEngineStatusTest {
     private class FakeNative : EngineNative {
         @Volatile
@@ -77,18 +85,22 @@ class SlipstreamEngineStatusTest {
         override fun free(handle: Long) = Unit
     }
 
-    private class Harness {
+    private class Harness(
+        networkId: Int = 1,
+        envelopeV2State: (Boolean) -> OhttpEnvelopeV2State = { OhttpEnvelopeV2State.OFF }
+    ) {
         val native = FakeNative()
         private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val engine =
             SlipstreamEngine(
                 dbPath = "wallet.db",
                 endpoint = LightWalletEndpoint("relay.test", 443, true),
-                networkId = 1,
+                networkId = networkId,
                 torDir = null,
                 scope = scope,
                 native = native,
-                pollIntervalMs = POLL_MS
+                pollIntervalMs = POLL_MS,
+                failureOf = { chainTip, isTestnet -> syncFailure(chainTip, isTestnet, envelopeV2State) }
             )
         private val ticks = Channel<SlipstreamSnapshot>(Channel.UNLIMITED)
 
@@ -183,6 +195,119 @@ class SlipstreamEngineStatusTest {
                 h.close()
             }
         }
+
+    /**
+     * A sync failure while the network's version 2 OHTTP anti-rollback state is unreadable reaches the error
+     * handler as [SlipstreamOhttpEnvelopeStateException], read for the engine's network; with a readable state
+     * the same failure is the generic [SlipstreamSyncException].
+     */
+    @Test
+    fun a_sync_failure_with_an_unreadable_envelope_state_is_typed() =
+        runBlocking {
+            val (typed, askedTyped) = dispatchedFailure(OhttpEnvelopeV2State.UNREADABLE)
+            assertIs<SlipstreamOhttpEnvelopeStateException>(typed)
+            assertEquals(100L, typed.chainTip)
+            assertTrue(typed.isTestnet)
+            assertEquals(OhttpEnvelopeV2State.UNREADABLE, typed.state)
+            assertEquals(listOf(true), askedTyped, "the engine's network (testnet) is the one read")
+
+            val (generic, _) = dispatchedFailure(OhttpEnvelopeV2State.READY)
+            assertIs<SlipstreamSyncException>(generic)
+            assertFalse(generic is SlipstreamOhttpEnvelopeStateException)
+
+            val (mainnet, askedMainnet) = dispatchedFailure(OhttpEnvelopeV2State.STORAGE_FAILED, networkId = 1)
+            assertIs<SlipstreamOhttpEnvelopeStateException>(mainnet)
+            assertFalse(mainnet.isTestnet)
+            assertEquals(listOf(false), askedMainnet, "the engine's network (mainnet) is the one read")
+        }
+
+    /**
+     * The typed path across episodes: a handler that returns `true` on a [SlipstreamOhttpEnvelopeStateException]
+     * restarts the engine (the app repaired the state); the failure resolves; a second error episode dispatches
+     * again, with the state read afresh for it, and is generic once the state reads [OhttpEnvelopeV2State.READY].
+     */
+    @Test
+    fun a_typed_failure_retries_and_a_second_episode_reads_the_state_again() =
+        runBlocking {
+            val reads = AtomicInteger()
+            val stateNow = AtomicReference(OhttpEnvelopeV2State.UNREADABLE)
+            val h =
+                Harness(networkId = 0) {
+                    reads.incrementAndGet()
+                    stateNow.get()
+                }
+            val dispatched = Channel<Throwable?>(Channel.UNLIMITED)
+            val resolved = Channel<Unit>(Channel.UNLIMITED)
+            h.engine.onProcessorErrorHandler = { error ->
+                dispatched.trySend(error)
+                // As an app does: repair the state, then ask for the retry.
+                val typed = error is SlipstreamOhttpEnvelopeStateException
+                if (typed) stateNow.set(OhttpEnvelopeV2State.READY)
+                typed
+            }
+            h.engine.onProcessorErrorResolved = { resolved.trySend(Unit) }
+            try {
+                h.engine.open(totalMemoryBytes = 0)
+                h.native.snapshot = snapshotOf(ENGINE_STATE_ERROR)
+                h.engine.start(ufvk = null, birthday = 0)
+                val startsBefore = h.native.starts.get()
+                h.engine.startPolling()
+
+                val first = withTimeout(WAIT_MS) { dispatched.receive() }
+                assertIs<SlipstreamOhttpEnvelopeStateException>(first)
+                withTimeout(WAIT_MS) { while (h.native.starts.get() == startsBefore) delay(POLL_MS) }
+                // The episode lasts (the retried pass fails too): no further read, dispatch or restart.
+                h.awaitTicks(3)
+                assertEquals(1, reads.get(), "one read for the episode")
+                assertTrue(dispatched.tryReceive().isFailure, "one dispatch for the episode")
+                assertEquals(startsBefore + 1, h.native.starts.get(), "one retry for the episode")
+
+                // The repair worked: the next pass completes and the episode ends.
+                h.native.snapshot = snapshotOf(ENGINE_STATE_DONE)
+                withTimeout(WAIT_MS) { resolved.receive() }
+                h.awaitTicks(3)
+                assertTrue(dispatched.tryReceive().isFailure, "no dispatch while the episode is clear or ongoing")
+
+                // A second episode: dispatched once more, with the state read again.
+                h.native.snapshot = snapshotOf(ENGINE_STATE_ERROR)
+                val second = withTimeout(WAIT_MS) { dispatched.receive() }
+                assertIs<SlipstreamSyncException>(second)
+                assertFalse(second is SlipstreamOhttpEnvelopeStateException)
+                assertEquals(2, reads.get(), "the second episode reads the state again")
+                h.awaitTicks(3)
+                assertTrue(dispatched.tryReceive().isFailure, "one dispatch per episode")
+                assertEquals(2, reads.get(), "no read while the episode lasts")
+            } finally {
+                h.close()
+            }
+        }
+
+    /** The exception an engine's first error episode dispatches with [stateNow], and the networks read. */
+    private suspend fun dispatchedFailure(
+        stateNow: OhttpEnvelopeV2State,
+        networkId: Int = 0
+    ): Pair<Throwable?, List<Boolean>> {
+        val asked = java.util.Collections.synchronizedList(mutableListOf<Boolean>())
+        val h =
+            Harness(networkId = networkId) { isTestnet ->
+                asked += isTestnet
+                stateNow
+            }
+        val dispatched = Channel<Throwable?>(Channel.UNLIMITED)
+        h.engine.onProcessorErrorHandler = { error ->
+            dispatched.trySend(error)
+            false
+        }
+        return try {
+            h.engine.open(totalMemoryBytes = 0)
+            h.native.snapshot = snapshotOf(ENGINE_STATE_ERROR)
+            h.engine.start(ufvk = null, birthday = 0)
+            h.engine.startPolling()
+            withTimeout(WAIT_MS) { dispatched.receive() } to asked.toList()
+        } finally {
+            h.close()
+        }
+    }
 
     private companion object {
         const val HANDLE = 7L

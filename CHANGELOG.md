@@ -112,6 +112,85 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   output paying another account of the same device as that account). `LedgerDevice.appVersion()` and
   `LedgerAccountPairing.appVersion` report them. Both are true for every app the SDK pairs with, which is 3.12.0 or
   later.
+- `SlipstreamOhttpEnvelopeStateException` (experimental, `com.zodl.slipstream`): a Slipstream sync failure
+  dispatched to `onProcessorErrorHandler` while the network's version 2 OHTTP anti-rollback state fails
+  (`UNREADABLE`, `OTHER_NETWORK` or `STORAGE_FAILED`, as `Ohttp.envelopeV2State` reads it at the failure) is this
+  subclass of `SlipstreamSyncException`, with the network (`isTestnet`) and the `state`, so that the app can offer
+  `Ohttp.resetUnreadableEnvelopeV2State` (for `UNREADABLE`) and start the sync again, instead of polling the state
+  itself. The attribution is by the state at the failure, not by a recorded error: a storage that reads but cannot
+  be written, and failures within the verification budget's window after a repair (up to 10 minutes), read `READY`
+  and stay generic. Every other failure is the generic `SlipstreamSyncException` as before, and a handler that checks
+  only for `SlipstreamSyncException` keeps working. `SlipstreamSyncException` is now `open` (to the SDK; its other
+  constructor is internal); its public constructor is unchanged.
+- Post-quantum OHTTP (experimental; `zodl-ohttp-client` 2.7.0). A key configuration
+  that offers the hybrid suite MLKEM1024-P384 is sealed under it; one without it is read and sealed exactly as
+  before (the same 33-byte key, the same bytes on the wire). `OhttpVerifiedKey.key` is longer for a hybrid key and
+  `OhttpVerifiedKey.suite`, `OhttpSealedRequest.suite` name the suite; `OhttpCodec.encapsulate` takes the suite of
+  the call's first attempt (`pinnedSuite`, default unpinned), so that the retry after a freshness refusal is never
+  sealed under another suite. Hybrid requests take a context from a per-process pool of up to 16 sender contexts
+  per network, prepared ahead on low-priority background threads (dropped on a key change, never used after 5
+  minutes by the monotonic or the wall clock, never persisted; inline sealing when the pool is empty): `Ohttp.warmSenderPool()`, `Ohttp.clearSenderPool()` and
+  `Ohttp.senderPoolStats()` (counts only). Optional post-quantum values of `OhttpNetworkConfiguration`:
+  `signingPublicKeyV2Ed25519`, `signingPublicKeyPq` (and the successor pair `signingPublicKeyV2Ed25519Next`,
+  `signingPublicKeyPqNext`), `minSigningGeneration`, `pqFloor` (`none` or `pq1`) and `relayWeightsPublicKeyPq`. The version 2 key-configuration envelope (Ed25519 and SLH-DSA-SHA2-256s, with an
+  anti-rollback state) is off by default: `OhttpConfiguration.envelopeV2StateDirectory` (an app-private directory)
+  and a network's version 2 keys turn it on for that network, which then fetches and accepts only the version 2
+  envelope (never the version 1 one, from the relay or DNS) and seals under the higher of its `pqFloor` and the
+  floor the envelope signs (`pq1`: only the hybrid suite). This covers every OHTTP route of the process: the SDK's
+  own transport (the light client calls through the gateway and their key fetches) and, in libraries built with
+  the sync engine, the routes the engine makes on its own (the Slipstream sync, OHTTP over Tor, voting, the
+  third-party host list refresh), which read the version 2 envelope through the SDK's own verifier of the network
+  (one anti-rollback state, one verification budget); an engine route that cannot get the verifier fails instead
+  of reading the version 1 envelope. In those libraries the post-quantum settings are set for the rest of the
+  process once the configuration is installed, as the base configuration is: different ones are refused with
+  `IllegalStateException`. The keys
+  and the floor are typed (`OhttpEnvelopeV2Ed25519Key`, `OhttpEnvelopeV2SlhDsaKey`,
+  `OhttpRelayWeightsMlDsaKey`, `OhttpPqFloor`; the form of a key is checked by the native library when the
+  configuration is installed), and the suite of a key or a sealing is an `OhttpSuite`.
+  A failure of the version 2 envelope's anti-rollback state (it cannot be read or written) ends a key fetch at
+  its first source with an `OhttpEnvelopeStateException`: no other relay and no DNS resolver is asked, since only
+  the app can repair the state. The sync engine meets the same failure as a sync error (its session retries the
+  pass by itself). `Ohttp.envelopeV2State(isTestnet)` tells the state's condition, the same for both
+  (`OhttpEnvelopeV2State`: `OFF`, `READY`, `UNREADABLE`, `OTHER_NETWORK`, `STORAGE_FAILED`), and
+  `Ohttp.resetUnreadableEnvelopeV2State(isTestnet)` repairs an `UNREADABLE` state by removing it (never a readable
+  state, one of the other network, or a storage that fails; returns whether it removed it): what the state recorded
+  is dropped and the release's compiled floors apply alone until the next envelope is accepted, and the network's
+  next request fetches the envelope afresh (an engine client created before the repair may keep reporting the
+  failure until its session restarts or for up to 10 minutes; for up to 10 minutes a fetch may still be refused for the verification
+  budget the failures used). `envelopeV2State` reads the state; it does not record errors (a storage that reads but
+  cannot be written shows `READY`).
+  Sender-context pool policy: up to 16 contexts per network, filled after Ohttp.warmSenderPool() (the app's
+  foreground; a sync start calls it) and refilled only when a request asks it for one, at most 2 fill
+  threads on devices of up to 4 cores (else 4), contexts older than 5 minutes (monotonic or wall clock) never
+  used and dropped at the next take, refill, stats or clear, and dropped at once on a key change;
+  Ohttp.clearSenderPool() (the app's background) empties it and stops refilling, also a refill that is running, and
+  empties the sync engine's pool of the same kind (it fills again at its next key load or request). The version 2
+  envelope is also read from DNS (its manifest and parts, through the same verifier, budget and
+  anti-rollback state); the version 1 DNS record is never read for such a network. The key
+  configuration read cap is 96 KiB (the version 2 envelope's limit). Ohttp.configure refuses, naming the field:
+  `pqFloor` `pq1` on a network without the version 2 envelope on; version 2 keys without
+  `envelopeV2StateDirectory`; an empty or relative `envelopeV2StateDirectory`; a negative `minSigningGeneration`,
+  one above 0 without version 2 keys, or one above the highest configured signing generation. `pqFloor` and the
+  keys are compared trimmed and ignoring case. When the base configuration is refused after the post-quantum
+  settings were accepted, the post-quantum settings are reset, so that neither stays installed alone. The new API
+  is `@ExperimentalPostQuantumOhttp` (opt-in, also on the constructors that take the post-quantum values; the
+  constructors without them need none); the sealing benchmark entry point exists in debug and test builds only.
+- Relay weights version 2 (experimental, with the version 2 envelope): with a network's
+  `relayWeightsPublicKeyPq` (and its `relayWeightsPublicKey`, the Ed25519 half), the relays' shares and per-relay
+  exclusions come from the version 2 relay weights object the version 2 envelope carries (policy version 2), signed
+  with Ed25519 and ML-DSA-87 and checked on its own; a version 1 block is then never taken. An excluded relay gets
+  no post and no key fetch (`OhttpCodec.relayPermitted`, checked immediately before each). The newest object and
+  the rollback floor are kept in `<envelopeV2StateDirectory>/ohttp-relay-weights-v2-<network>.bin` (mode 0600, one
+  writer per process) across restarts, so an older object is refused after a restart too. A key that is empty,
+  malformed or unusable (no `relayWeightsPublicKey`) leaves the network on version 1 relay weights, logged by name,
+  never a configuration error; a state file that cannot be opened, read or written is logged and the state is kept
+  in memory (no lockout).
+
+- `Ohttp.engineSealStatsJson()` and `Ohttp.resetEngineSealStats()` (experimental): the sync engine's sealing
+  statistics as one JSON object (seals per suite, pool hits and misses, a sealing latency histogram, burst sizes;
+  counts and durations only, no request, host, key or transaction data), and their restart, for an on-device
+  measurement of a sync burst. Only libraries built with the OHTTP trace feature (QA and E2E builds) carry them;
+  anywhere else they return null and false.
 
 ### Deprecated
 - `Zip317.marginalFee()` without arguments. It keeps returning 5,000 zatoshi, the marginal fee before ZIP 2009,
@@ -127,7 +206,7 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The Rust backend builds on the unreleased librustzcash NU8 pre-release generation (librustzcash `d067be10`:
   `zcash_protocol` 0.12.0-pre.1, `zcash_keys` 0.18.0-pre.1, `zcash_primitives` 0.32.0-pre.1, `zcash_transparent`
   0.13.0-pre.1, `zcash_address` 0.15.0-pre.1, `orchard` 0.17.0-pre.0, `sapling-crypto` 0.10.0-pre.0), with
-  `zodl-slipstream` 0.8.0 (zodl-inc/slipstream-internal `9a8bb6d0`), `pczt_ledger`
+  `zodl-slipstream` 0.8.0 (zodl-inc/slipstream-internal `ecebd127`), `pczt_ledger`
   (zodl-inc/pczt-ledger `4a496482`, the head of pull request #34) and `zcash_voting` (zodl-inc/zcash_voting `bee69b7a`) taken by
   `[patch.crates-io]` git revisions. `voting-circuits` and `voting-crypto-deps` (zodl-inc/voting-circuits `37095fe6`)
   and `zakura-wallet-lib` (zodl-inc/zakura-wallet-libraries `6db36418`) come from git the same way. This state must
@@ -237,6 +316,31 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `siblingAccounts: List<LedgerSiblingAccount> = emptyList()` before `onProgress`. Calls with named arguments or a
   trailing `onProgress` lambda compile unchanged; a call passing `onProgress` as the fifth positional argument must
   name it. Any `Synchronizer` implementation or test fake must add the parameter to its override.
+- `zcash-android-sdk-slipstream` now declares its `zcash-android-sdk` dependency as `api` instead of
+  `implementation`: it is on consumers' compile classpaths (Maven `compile` scope, the Gradle module metadata's API
+  variants), and with it that artifact's own API dependencies (`lightwallet-client`, `kotlinx-datetime`). The
+  Slipstream public API is written in their types (`SlipstreamSynchronizer` implements `Synchronizer`;
+  `BlockHeight`, `ZcashNetwork`; `lightwallet-client`'s `OhttpEnvelopeV2State` of
+  `SlipstreamOhttpEnvelopeStateException`), so an app that depends on the Slipstream artifact alone now compiles
+  against them without declaring the SDK artifact itself. No dependency is added or removed, and the native
+  backend stays a runtime dependency only.
+- The sync engine (`zodl-slipstream`) moves to the 0.8 line with its post-quantum client. With a network whose
+  relay URL is a relay list, the engine's own OHTTP routes now use every relay of the list as the SDK's transport
+  does (a relay drawn for each post, the key configuration fetched through each relay in turn, then DNS), where
+  they used only the first relay. An outer `400`/`422` no longer makes the engine fetch the key configuration and
+  send the request again: the request fails and the next one fetches the configuration afresh. Engine error and
+  log text no longer quotes text written by the relay. No call site changes.
+- TLS (libraries built with the sync engine): the native library now runs the sync engine's TLS on the aws-lc-rs
+  provider of rustls (non-FIPS), whose
+  TLS 1.3 handshakes offer the hybrid post-quantum key exchange X25519MLKEM768 first, with an X25519 share
+  alongside (a server without it completes in one round trip as before). The library installs this provider as
+  the process-wide rustls default when it loads, before any other TLS use (a provider installed earlier in the
+  process stays), so the TLS clients built on that default
+  (Arti's TLS to Tor relays among them) offer X25519MLKEM768 too. This concerns TLS only: the OHTTP suite still
+  follows the key configuration and the floor (above), certificate signatures stay classical, and trust anchors and
+  certificate checks are unchanged. Nothing to change at a call site. Native code that shares the process and builds its own rustls 0.23 client on the process-wide
+  default now gets this provider.
+- The native library is larger with the engine update, the aws-lc-rs cryptography included (stripped, per ABI): arm64-v8a +2.7 MiB, armeabi-v7a +1.5 MiB, x86 +2.2 MiB, x86_64 +3.6 MiB.
 
 ### Fixed
 - Submitting a transaction checked its consensus branch against the NU7 boundary only. Past the testnet NU8

@@ -3,7 +3,11 @@ package co.electriccoin.lightwallet.client
 import co.electriccoin.lightwallet.client.internal.OhttpEndpoints
 import co.electriccoin.lightwallet.client.model.LightWalletEndpoint
 import co.electriccoin.lightwallet.client.model.OhttpConfiguration
+import co.electriccoin.lightwallet.client.model.OhttpEnvelopeV2Ed25519Key
+import co.electriccoin.lightwallet.client.model.OhttpEnvelopeV2SlhDsaKey
 import co.electriccoin.lightwallet.client.model.OhttpNetworkConfiguration
+import co.electriccoin.lightwallet.client.model.OhttpPqFloor
+import co.electriccoin.lightwallet.client.model.OhttpRelayWeightsMlDsaKey
 import org.junit.After
 import org.junit.Before
 import org.junit.Test
@@ -17,7 +21,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
-@OptIn(InternalOhttpApi::class)
+@OptIn(InternalOhttpApi::class, ExperimentalPostQuantumOhttp::class)
 class OhttpConfigurationTest {
     private val mainnet =
         OhttpNetworkConfiguration(
@@ -224,5 +228,79 @@ class OhttpConfigurationTest {
         assertNull(LightWalletClient.ohttpGatewayHost(isTestnet = false))
         assertFalse(LightWalletClient.isOhttpGateway(LightWalletEndpoint(mainnet.gatewayHost, 443, true)))
         assertFailsWith<IllegalStateException> { OhttpEndpoints.install(both) {} }
+    }
+
+    @Test
+    fun thePostQuantumValuesAreNormalizedComparedAndNeverShown() {
+        val ed = "ed25519:1:" + "ab".repeat(32)
+        val pq = "slh-dsa-sha2-256s:1:" + "cd".repeat(64)
+        val relay = "ml-dsa-87:1:" + "ef".repeat(2592)
+        val padded =
+            OhttpNetworkConfiguration(
+                gatewayHost = mainnet.gatewayHost,
+                relayUrl = mainnet.relayUrl,
+                keysDnsName = mainnet.keysDnsName,
+                signingPublicKey = mainnet.signingPublicKey,
+                signingPublicKeyV2Ed25519 = OhttpEnvelopeV2Ed25519Key.of(" ${ed.uppercase()} "),
+                signingPublicKeyPq = OhttpEnvelopeV2SlhDsaKey.of(pq),
+                minSigningGeneration = 1,
+                pqFloor = OhttpPqFloor.of(" PQ1\n"),
+                relayWeightsPublicKeyPq = OhttpRelayWeightsMlDsaKey.of("\t$relay "),
+            )
+        assertEquals(ed, padded.signingPublicKeyV2Ed25519?.encoded)
+        assertEquals(OhttpPqFloor.PQ1, padded.pqFloor)
+        assertEquals(relay, padded.relayWeightsPublicKeyPq?.encoded)
+        assertEquals(listOf(ed, pq, "", "", "pq1", relay), padded.postQuantumValues)
+        val same =
+            OhttpNetworkConfiguration(
+                gatewayHost = mainnet.gatewayHost,
+                relayUrl = mainnet.relayUrl,
+                keysDnsName = mainnet.keysDnsName,
+                signingPublicKey = mainnet.signingPublicKey,
+                signingPublicKeyV2Ed25519 = OhttpEnvelopeV2Ed25519Key.of(ed),
+                signingPublicKeyPq = OhttpEnvelopeV2SlhDsaKey.of(pq),
+                minSigningGeneration = 1,
+                pqFloor = OhttpPqFloor.PQ1,
+                relayWeightsPublicKeyPq = OhttpRelayWeightsMlDsaKey.of(relay),
+            )
+        assertEquals(same, padded)
+        assertEquals(same.hashCode(), padded.hashCode())
+        // Without the values (the constructor that needs no opt-in): equal to empty values, unequal to these.
+        assertEquals(
+            mainnet,
+            OhttpNetworkConfiguration(
+                gatewayHost = mainnet.gatewayHost,
+                relayUrl = mainnet.relayUrl,
+                keysDnsName = mainnet.keysDnsName,
+                signingPublicKey = mainnet.signingPublicKey,
+                signingPublicKeyV2Ed25519 = null,
+            ),
+        )
+        assertFalse(mainnet == padded)
+        val shown = padded.toString()
+        listOf(ed, pq, relay).forEach { assertFalse(shown.contains(it), shown) }
+        assertTrue(shown.contains("postQuantumValues=<5 set>"), shown)
+        assertFalse(mainnet.toString().contains("postQuantumValues"))
+        val withDirectory = OhttpConfiguration(mainnet = padded, testnet = null, envelopeV2StateDirectory = "/data/x")
+        assertTrue(withDirectory.toString().contains("envelopeV2StateDirectory=<set>"))
+        assertFalse(withDirectory == OhttpConfiguration(mainnet = padded, testnet = null))
+    }
+
+    @Test
+    fun thePostQuantumKeysAreTypedAndNeverShownAndTheFloorHasTwoValues() {
+        val hex = "ab".repeat(32)
+        // A key keeps its text (trimmed, lower case); its form is the native library's to check, at install.
+        val key = OhttpEnvelopeV2Ed25519Key.of(" ED25519:2:${hex.uppercase()}\n")
+        assertEquals("ed25519:2:$hex", key.encoded)
+        assertEquals(key, OhttpEnvelopeV2Ed25519Key.of("ed25519:2:$hex"))
+        assertFalse(key.toString().contains(hex))
+        // Keys of different kinds are never equal, whatever their text.
+        assertFalse(key.equals(OhttpEnvelopeV2SlhDsaKey.of("ed25519:2:$hex")))
+        assertFalse(OhttpRelayWeightsMlDsaKey.of("not-a-key-7f3a").toString().contains("not-a-key-7f3a"))
+        // The floor has two values; any other name is refused.
+        assertEquals(OhttpPqFloor.NONE, OhttpPqFloor.of(""))
+        assertEquals(OhttpPqFloor.NONE, OhttpPqFloor.of("none"))
+        assertEquals(OhttpPqFloor.PQ1, OhttpPqFloor.of("pq1"))
+        listOf("pq-1", "pq2", "1").forEach { assertFailsWith<IllegalArgumentException> { OhttpPqFloor.of(it) } }
     }
 }
