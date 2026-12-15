@@ -32,6 +32,7 @@ use zcash_client_sqlite::AccountUuid;
 use zcash_encoding::CompactSize;
 use zcash_keys::keys::transparent::TransparentKeyScope;
 use zcash_keys::{
+    address::TransparentReceiver,
     encoding::AddressCodec,
     keys::{ReceiverRequirement, UnifiedAddressRequest, UnifiedSpendingKey},
 };
@@ -331,7 +332,7 @@ where
     W: WalletRead<AccountId = AccountUuid>,
 {
     let metadata = wallet
-        .get_transparent_address_metadata(account, address)
+        .get_transparent_address_metadata(account, &TransparentReceiver::Legacy(*address))
         .map_err(|_| OnrampError::Database)?
         .ok_or(OnrampError::KeyMismatch)?;
     let (scope, index) = match (metadata.scope(), metadata.address_index()) {
@@ -369,7 +370,7 @@ where
     let previous: Previous = serde_json::from_str(previous).ok()?;
     let address = TransparentAddress::decode(params, &previous.address).ok()?;
     let metadata = wallet
-        .get_transparent_address_metadata(account, &address)
+        .get_transparent_address_metadata(account, &TransparentReceiver::Legacy(address))
         .ok()??;
     let unfunded = matches!(
         metadata.exposure(),
@@ -937,7 +938,7 @@ mod tests {
             assert_eq!(body.flow, "buy");
             assert_eq!(body.timestamp, "1700000000");
             let address = TransparentAddress::decode(&network, &body.address).unwrap();
-            assert!(receivers.contains_key(&address));
+            assert!(receivers.contains_key(&TransparentReceiver::Legacy(address)));
             let bytes = BASE64.decode(&body.signature).unwrap();
             let recovery_id = RecoveryId::try_from(i32::from(bytes[0] - 31)).unwrap();
             let signature = RecoverableSignature::from_compact(&bytes[1..], recovery_id).unwrap();

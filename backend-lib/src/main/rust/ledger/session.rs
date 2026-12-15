@@ -27,6 +27,7 @@ use zcash_client_backend::{
     wallet::TransparentAddressSource,
 };
 use zcash_client_sqlite::AccountUuid;
+use zcash_keys::address::TransparentReceiver;
 use zcash_keys::keys::transparent::{AccountPubKey, NonHardenedChildIndex, TransparentKeyScope};
 
 use super::error::{LedgerError, UNPARSED_PCZT};
@@ -294,7 +295,10 @@ where
         return Ok(None);
     };
     let metadata = wallet
-        .get_transparent_address_metadata(account, &TransparentAddress::PublicKeyHash(hash))
+        .get_transparent_address_metadata(
+            account,
+            &TransparentReceiver::Legacy(TransparentAddress::PublicKeyHash(hash)),
+        )
         .map_err(|_| LedgerError::internal("the wallet database could not be read"))?;
     Ok(match metadata.as_ref().map(|m| m.source()) {
         Some(TransparentAddressSource::Derived {

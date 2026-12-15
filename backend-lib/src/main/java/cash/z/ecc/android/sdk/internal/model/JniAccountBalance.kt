@@ -32,7 +32,13 @@ import cash.z.ecc.android.sdk.internal.jni.JNI_ACCOUNT_UUID_BYTES_SIZE
  * @param ironwoodLockedBalance The value in the account of Ironwood notes the wallet sees
  *        as committed to be spent by a transaction proposal or PCZT.
  * @param unshieldedBalance The total account balance in the transparent pool,
- *        including unconfirmed funds, that must be shielded before use.
+ *        including unconfirmed funds, that must be shielded before use. It leaves out the
+ *        funds at the account's post-quantum transparent receivers, which the two
+ *        `pqTransparent` values report.
+ * @param pqTransparentSpendable The value at the account's post-quantum transparent
+ *        receivers that the wallet counts as spendable.
+ * @param pqTransparentPending The value at the account's post-quantum transparent
+ *        receivers that is not spendable yet.
  * @throws IllegalArgumentException if the values are inconsistent.
  */
 @Keep
@@ -52,6 +58,8 @@ class JniAccountBalance(
     val ironwoodValuePending: Long,
     val ironwoodLockedBalance: Long,
     val unshieldedBalance: Long,
+    val pqTransparentSpendable: Long,
+    val pqTransparentPending: Long,
 ) {
     init {
         require(accountUuid.size == JNI_ACCOUNT_UUID_BYTES_SIZE) {

@@ -203,18 +203,31 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   compiling until the new cases are handled.
   Code that catches `GetAddressException` from `Synchronizer.getSingleUseTransparentAddress` no longer sees a reached
   gap limit: catch the new exception for it.
-- The Rust backend builds on the unreleased librustzcash NU8 pre-release generation (librustzcash `d067be10`:
-  `zcash_protocol` 0.12.0-pre.1, `zcash_keys` 0.18.0-pre.1, `zcash_primitives` 0.32.0-pre.1, `zcash_transparent`
-  0.13.0-pre.1, `zcash_address` 0.15.0-pre.1, `orchard` 0.17.0-pre.0, `sapling-crypto` 0.10.0-pre.0), with
-  `zodl-slipstream` 0.8.0 (zodl-inc/slipstream-internal `ecebd127`), `pczt_ledger`
+- The Rust backend builds on the unreleased librustzcash NU8 generation (librustzcash `46dd0a78`:
+  `zcash_protocol` 0.12.0, `zcash_keys` 0.18.0, `zcash_primitives` 0.32.0, `zcash_transparent` 0.13.0,
+  `zcash_address` 0.15.0, `zcash_client_backend` 0.25.0, `zcash_client_sqlite` 0.23.0, on the released `orchard`
+  0.17.0, `sapling-crypto` 0.10.0 and `zcash_script` 0.7.0), with
+  `zodl-slipstream` 0.8.0 (zodl-inc/slipstream-internal `e99a72a1`), `pczt_ledger`
   (zodl-inc/pczt-ledger `4a496482`, the head of pull request #34) and `zcash_voting` (zodl-inc/zcash_voting `bee69b7a`) taken by
   `[patch.crates-io]` git revisions. `voting-circuits` and `voting-crypto-deps` (zodl-inc/voting-circuits `37095fe6`)
   and `zakura-wallet-lib` (zodl-inc/zakura-wallet-libraries `6db36418`) come from git the same way. This state must
   not be released. The pinned crates now carry ZIP 333 post-quantum transparent key derivation, which
   `provisionPqReceivers` uses. The move also brings:
-  - Three wallet database migrations from upstream, `address_reservation_expiry`, `transparent_utxo_queue_backfill`
-    and `pq_external_addresses` (the addresses table admits post-quantum receivers), run on the first open. Like the
-    earlier one they are irreversible: older builds can no longer open a database a build with them has opened.
+  - Four wallet database migrations from upstream, `address_reservation_expiry`, `transparent_utxo_queue_backfill`,
+    `pq_external_addresses` (the addresses table admits post-quantum receivers) and `pq_transparent_coins` (the
+    transparent outputs table admits post-quantum coins), run on the first open. Like the earlier one they are
+    irreversible: older builds can no longer open a database a build with them has opened.
+  - The wallet stores the coins paid to the account's post-quantum transparent receivers, and upstream counts them in
+    the account's unshielded balance. `SdkSynchronizer` and `SlipstreamSynchronizer` now report them in
+    `AccountBalance.pqTransparent` and leave them out of `AccountBalance.unshielded`, so each coin counts once, as
+    transparent and spendable funds, and never as funds to shield: `proposeShielding` shields only the funds at P2PKH
+    and P2SH receivers. An unconfirmed post-quantum coin counts as `pqTransparent.spendable` as soon as the wallet sees
+    it; `pqTransparent.pending` holds only value an in-flight proposal locks, and `SlipstreamSynchronizer` moves the
+    spendable part to pending while the chain tip is stale, as it does for the shielded pools. The wallet cannot spend
+    post-quantum coins yet (https://github.com/zcash/librustzcash/issues/3540), so a send that needs them fails.
+  - Fetching UTXOs and the transactions of an address from lightwalletd covers only P2PKH and P2SH receivers: a
+    post-quantum receiver has no address lightwalletd can be queried with, so the wallet's requests for one are
+    dropped, as upstream's own sync does.
   - Single-use (swap) transparent addresses: a reservation never expires, because the deposit comes from outside the
     wallet, and a paid address frees its place in the gap only after its payment has 100 confirmations.
   - The same 100-confirmation rule applies to the ephemeral addresses of TEX sends, whose gap limit is 10. An 11th

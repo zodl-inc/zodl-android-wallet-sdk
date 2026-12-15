@@ -6,8 +6,10 @@ import cash.z.ecc.android.sdk.Synchronizer.Status
 import cash.z.ecc.android.sdk.model.AccountBalance
 import cash.z.ecc.android.sdk.model.AccountUuid
 import cash.z.ecc.android.sdk.model.PercentDecimal
+import cash.z.ecc.android.sdk.model.PqTransparentBalance
 import cash.z.ecc.android.sdk.model.WalletBalance
 import cash.z.ecc.android.sdk.model.Zatoshi
+import com.zodl.slipstream.model.SlipstreamAccountBalance
 import com.zodl.slipstream.model.SlipstreamPoolBalance
 import com.zodl.slipstream.model.SlipstreamSnapshot
 import com.zodl.slipstream.model.SlipstreamWalletSummary
@@ -116,6 +118,17 @@ private fun SlipstreamPoolBalance.maskIfStale(mask: Boolean): SlipstreamPoolBala
     }
 
 /**
+ * The post-quantum transparent value under the same mask as the shielded pools: it counts as spendable funds, so a
+ * stale tip moves its spendable part into pending, which unlike [AccountBalance.unshielded] it has a slot for.
+ */
+private fun SlipstreamAccountBalance.pqTransparent(mask: Boolean): PqTransparentBalance =
+    if (!mask) {
+        PqTransparentBalance(spendable = Zatoshi(pqTransparentSpendable), pending = Zatoshi(pqTransparentPending))
+    } else {
+        PqTransparentBalance(spendable = Zatoshi(0), pending = Zatoshi(pqTransparentPending + pqTransparentSpendable))
+    }
+
+/**
  * How many consecutive stale-tip ticks the mask tolerates before it fails open - 450 ticks at the
  * 2 s poll interval, i.e. 15 minutes.
  */
@@ -155,7 +168,8 @@ internal fun SlipstreamWalletSummary.toAccountBalances(
                 sapling = ab.sapling.maskIfStale(mask).toWalletBalance(),
                 orchard = ab.orchard.maskIfStale(mask).toWalletBalance(),
                 ironwood = ab.ironwood.maskIfStale(mask).toWalletBalance(),
-                unshielded = Zatoshi(ab.unshielded)
+                unshielded = Zatoshi(ab.unshielded),
+                pqTransparent = ab.pqTransparent(mask)
             )
     }
 }
