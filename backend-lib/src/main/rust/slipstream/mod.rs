@@ -43,6 +43,7 @@
 //! `host_read` (worklog `08-engine-sigbus-android.md`) — kept wired for
 //! `Synchronizer.debugQuery` only; production reads no longer use it.
 
+pub(crate) mod envelope;
 mod health;
 mod host_read;
 mod read_query;
@@ -522,7 +523,13 @@ fn start_session(
     // exposed here). The v0.7-only config surface is intentionally NOT set — this is the
     // v0.6.0 host recipe.
     // The OHTTP configuration the app installed (`ohttp_config.rs`), read once per start: the
-    // pass keeps it, so a gateway host is a gateway (or a plain server) for the whole pass.
+    // pass keeps it, so a gateway host is a gateway (or a plain server) for the whole pass. It
+    // carries each network's relay list and, with the version 2 envelope on, its post-quantum
+    // relay weights key, whose state the SDK loaded when it installed the configuration. The
+    // engine reads the version 2 envelope through the SDK's verifiers, handed over before the
+    // session's first client is created (normally done already when the configuration was
+    // installed; this is the safety net). The session does not start without them.
+    envelope::hand_off()?;
     let mut cfg = EngineConfig::new(
         h.network,
         h.wallet_db_path.clone(),
@@ -698,6 +705,8 @@ pub extern "C" fn Java_com_zodl_slipstream_SlipstreamNative_initOnLoad<'local>(
     let res = catch_unwind(&mut env, |env| {
         let level = java_string_to_rust(env, &log_level)?;
         init_runtime(&level);
+        // Already installed by `RustBackend.initOnLoad`, which runs first; idempotent.
+        slipstream_core::tls::install_default_crypto_provider();
         Ok(())
     });
     unwrap_exc_or(&mut env, res, ())
@@ -716,7 +725,7 @@ pub extern "C" fn Java_com_zodl_slipstream_SlipstreamNative_version<'local>(
         let stamp = format!(
             "slipstream-android {} (engine {})",
             option_env!("SLIPSTREAM_AAR_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")),
-            option_env!("SLIPSTREAM_ENGINE_TAG").unwrap_or("v0.6.0"),
+            option_env!("SLIPSTREAM_ENGINE_TAG").unwrap_or("v0.8.0+1f7e4aae"),
         );
         Ok(env.new_string(stamp)?.into_raw())
     });
@@ -1009,6 +1018,14 @@ pub extern "C" fn Java_com_zodl_slipstream_SlipstreamNative_restoreAnchor<'local
         };
         let tor_dir_opt = tor_dir.map(PathBuf::from);
 
+        // The engine's clients read the version 2 envelope through the SDK's verifiers, never
+        // without them: without the hand-over the anchor resolves OFFLINE, as without Tor. Also
+        // for an endpoint that is not an OHTTP gateway, on purpose: a refused hand-over is not
+        // expected and is process-wide, so nothing engine-side is trusted after it.
+        if let Err(error) = envelope::hand_off() {
+            tracing::warn!(%error, "restore anchor: OHTTP hand-over failed — resolving OFFLINE");
+            return restore_anchor_object(env, offline_anchor(intent));
+        }
         let runtime = Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -1036,22 +1053,30 @@ pub extern "C" fn Java_com_zodl_slipstream_SlipstreamNative_restoreAnchor<'local
             restore_anchor(&networks, &endpoint, network.into(), intent, tor_conn.as_ref()).await
         });
 
-        // Copy the treestate into a jbyteArray (or null); the Rust Vec is dropped here.
-        let treestate_obj: JObject = match anchor.treestate {
-            Some(ts) => env.byte_array_from_slice(&ts.encode_to_vec())?.into(),
-            None => JObject::null(),
-        };
-        let obj = env.new_object(
-            JNI_RESTORE_ANCHOR,
-            RESTORE_ANCHOR_CTOR,
-            &[
-                JValue::Long(anchor.height as i64),
-                JValue::Object(&treestate_obj),
-            ],
-        )?;
-        Ok(obj.into_raw())
+        restore_anchor_object(env, anchor)
     });
     unwrap_exc_or(&mut env, res, std::ptr::null_mut())
+}
+
+/// The `SlipstreamRestoreAnchor` of `anchor` for the JVM.
+fn restore_anchor_object(
+    env: &mut JNIEnv,
+    anchor: slipstream_core::anchor::Anchor,
+) -> anyhow::Result<jobject> {
+    // Copy the treestate into a jbyteArray (or null); the Rust Vec is dropped here.
+    let treestate_obj: JObject = match anchor.treestate {
+        Some(ts) => env.byte_array_from_slice(&ts.encode_to_vec())?.into(),
+        None => JObject::null(),
+    };
+    let obj = env.new_object(
+        JNI_RESTORE_ANCHOR,
+        RESTORE_ANCHOR_CTOR,
+        &[
+            JValue::Long(anchor.height as i64),
+            JValue::Object(&treestate_obj),
+        ],
+    )?;
+    Ok(obj.into_raw())
 }
 
 // ════════════════════════════════════════════════════════════════════════════════════════
