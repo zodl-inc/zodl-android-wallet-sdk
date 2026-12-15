@@ -8,12 +8,13 @@
 //! - [`displayed_unified_address`] builds the address `GET_SHIELD_ADDR` shows on the device, for
 //!   the user to compare with the device's screen and for the wallet to compare with the reply.
 //! - [`displayed_transparent_address`] derives the transparent address the device shows next to
-//!   it for transparent address index 0, for the user to compare with the device's screen.
+//!   it for transparent address index 0, for the user to compare with the device's screen. It
+//!   accepts only a UFVK shaped as the Zcash app exports it: an Orchard item and a P2PKH item.
 
 use orchard::keys::Scope;
 use pczt_ledger::pairing::{DEVICE_UNIFIED_REVISION, DeviceIdentity};
 use transparent::keys::{IncomingViewingKey as _, NonHardenedChildIndex, TransparentKeyScope};
-use zcash_address::unified::{self, Encoding};
+use zcash_address::unified::{self, Container as _, Encoding};
 use zcash_client_backend::keys::UnifiedFullViewingKey;
 use zcash_keys::encoding::AddressCodec as _;
 use zcash_protocol::consensus::Parameters;
@@ -107,27 +108,43 @@ pub(crate) fn displayed_unified_address<P: Parameters>(
 /// address with the device's screen ties the UFVK's P2PKH item to the device. For account 0 the
 /// pairing's identity check binds it too; for any other account nothing else does.
 ///
-/// Returns `None` when `ufvk` has no P2PKH item.
+/// The Zcash app always exports exactly an Orchard item and a P2PKH item, so any other shape did
+/// not come from the app as it is: an item added, swapped in or left out on the way. Such a UFVK
+/// is refused rather than shown with part of it, because the device's reply checks only the
+/// Orchard item.
 ///
 /// # Errors
 ///
-/// `InvalidInput` when `ufvk` does not decode for `network`, or its P2PKH item does not derive the
-/// address.
+/// `InvalidInput` when `ufvk` does not decode for `network`, its data items are not exactly one
+/// Orchard item and one P2PKH item (a Sapling, P2SH or unknown item, or a missing one, is
+/// refused), or its P2PKH item does not derive the address.
 pub(crate) fn displayed_transparent_address<P: Parameters>(
     network: &P,
     ufvk: &str,
-) -> Result<Option<String>, LedgerError> {
-    let ufvk = UnifiedFullViewingKey::decode(network, ufvk).map_err(|_| {
+) -> Result<String, LedgerError> {
+    let not_a_key = || {
         LedgerError::invalid_input("the value is not a unified full viewing key for this network")
-    })?;
-    let Some(account_key) = ufvk.p2pkh() else {
-        return Ok(None);
     };
+    let decoded = UnifiedFullViewingKey::decode(network, ufvk).map_err(|_| not_a_key())?;
+    let (_, _, container) = unified::Ufvk::decode(ufvk).map_err(|_| not_a_key())?;
+    let items = container.items();
+    let is_app_shape = items.len() == 2
+        && items
+            .iter()
+            .any(|item| matches!(item, unified::Fvk::Orchard(_)))
+        && items
+            .iter()
+            .any(|item| matches!(item, unified::Fvk::P2pkh(_)));
+    let account_key = decoded.p2pkh().filter(|_| is_app_shape).ok_or_else(|| {
+        LedgerError::invalid_input(
+            "the viewing key is not an Orchard item and a P2PKH item, as the Zcash app exports it",
+        )
+    })?;
     let address = account_key
         .derive_external_ivk()
         .and_then(|ivk| ivk.derive_address(NonHardenedChildIndex::ZERO))
         .map_err(|_| {
             LedgerError::invalid_input("the viewing key does not derive a transparent address")
         })?;
-    Ok(Some(address.encode(network)))
+    Ok(address.encode(network))
 }

@@ -299,9 +299,14 @@ transparent receiver too.
 
 `LedgerDevice.expectedTransparentAddress(ufvk, network)` derives the transparent address the device
 shows next to it for `transparentAddressIndex = 0`: the account's external P2PKH address at child index
-0, or null for a key without a transparent component. The device's reply does not carry it, so the SDK
-cannot compare it; show it for the user to compare. For an account other than account 0, that comparison
-is the only thing that ties the key's transparent component to the device.
+0. The device's reply does not carry it, so the SDK cannot compare it; show it for the user to compare.
+For an account other than account 0, that comparison is the only thing that ties the key's transparent
+component to the device.
+
+It accepts only a key shaped as the Zcash app exports it: exactly an Orchard item and a P2PKH item. A
+key with a Sapling, P2SH or unknown item, or without one of those two, throws
+`LedgerException.InvalidInput`: it did not come from the app as it is, since `displayUnifiedAddress`
+checks only the Orchard item. End the pairing and store nothing.
 
 `LedgerDevice.displayUnifiedAddress(ufvk, zip32AccountIndex, transparentAddressIndex)` shows the
 address on the device, and returns it once the user confirms. `transparentAddressIndex` selects only

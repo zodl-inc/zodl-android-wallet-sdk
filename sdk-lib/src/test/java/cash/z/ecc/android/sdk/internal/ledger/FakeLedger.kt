@@ -134,7 +134,7 @@ internal class FakeLedgerBackend(
     override fun expectedTransparentAddress(
         ufvk: UnifiedFullViewingKey,
         network: ZcashNetwork
-    ): String? =
+    ): String =
         if (ufvk.encoding.isEmpty()) {
             throw LedgerException.InvalidInput(reason = "empty key")
         } else {

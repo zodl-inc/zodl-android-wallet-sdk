@@ -10,8 +10,10 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - [MOB-3000] `LedgerDevice.expectedTransparentAddress(ufvk, network)`: the transparent address a Ledger shows next to
   the unified address when `displayUnifiedAddress` is called with `transparentAddressIndex = 0`, which is the
-  account's external P2PKH address at child index 0. It returns null for a key without a transparent component, and
-  throws `LedgerException.InvalidInput` for a key that does not decode for the network. Show it next to
+  account's external P2PKH address at child index 0. It throws `LedgerException.InvalidInput` for a key that does
+  not decode for the network, and for a key that is not exactly an Orchard item and a P2PKH item, the shape the Zcash
+  app always exports: a key with a Sapling, P2SH or unknown item, or without its P2PKH or Orchard item, did not come
+  from the app as it is, and must end the pairing rather than be shown in part. Show it next to
   `expectedUnifiedAddress` for the user to compare: the device's reply carries only the unified address, so for an
   account other than account 0, only that comparison ties the key's transparent component to the device.
 - `SlipstreamOhttpEnvelopeStateException` (experimental, `com.zodl.slipstream`): a Slipstream sync failure

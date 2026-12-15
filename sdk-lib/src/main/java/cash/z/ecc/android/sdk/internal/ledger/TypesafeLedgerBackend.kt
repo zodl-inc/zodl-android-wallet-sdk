@@ -57,14 +57,15 @@ internal interface TypesafeLedgerBackend {
 
     /**
      * The transparent address the device shows next to [expectedUnifiedAddress] for transparent
-     * address index 0, or null when [ufvk] has no transparent component.
+     * address index 0.
      *
-     * @throws LedgerException.InvalidInput if [ufvk] does not decode for [network].
+     * @throws LedgerException.InvalidInput if [ufvk] does not decode for [network], or is not
+     *   exactly an Orchard item and a P2PKH item.
      */
     fun expectedTransparentAddress(
         ufvk: UnifiedFullViewingKey,
         network: ZcashNetwork
-    ): String?
+    ): String
 
     fun unifiedAddressApdu(
         network: ZcashNetwork,

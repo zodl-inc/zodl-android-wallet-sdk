@@ -45,7 +45,7 @@ class LedgerRustBackend private constructor() : LedgerBackend {
     override fun expectedTransparentAddress(
         networkId: Int,
         ufvk: String
-    ): String? = expectedTransparentAddressNative(networkId, ufvk)
+    ): String = expectedTransparentAddressNative(networkId, ufvk)
 
     override fun unifiedAddressApdu(
         networkId: Int,
@@ -186,7 +186,7 @@ class LedgerRustBackend private constructor() : LedgerBackend {
         private external fun expectedTransparentAddressNative(
             networkId: Int,
             ufvk: String
-        ): String?
+        ): String
 
         @JvmStatic
         private external fun unifiedAddressApduNative(

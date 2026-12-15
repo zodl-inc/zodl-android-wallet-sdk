@@ -317,8 +317,8 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_LedgerRustBackend_exp
 
 /// The transparent address the device shows next to the unified address for transparent address
 /// index 0: the external P2PKH address at child index 0 of the account whose viewing key is
-/// `ufvk`, or null when `ufvk` has no P2PKH item. Throws `InvalidInput` when `ufvk` does not decode
-/// for the network.
+/// `ufvk`. Throws `InvalidInput` when `ufvk` does not decode for the network, or is not exactly an
+/// Orchard item and a P2PKH item, as the Zcash app exports it.
 #[unsafe(no_mangle)]
 pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_LedgerRustBackend_expectedTransparentAddressNative<
     'local,
@@ -335,10 +335,8 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_LedgerRustBackend_exp
             java_string_to_rust(env, &ufvk)
                 .map_err(|_| LedgerError::internal("a string could not be read"))?,
         );
-        match account_keys::displayed_transparent_address(&network, &ufvk)? {
-            Some(address) => string_to_java(env, &address),
-            None => Ok(ptr::null_mut()),
-        }
+        let address = account_keys::displayed_transparent_address(&network, &ufvk)?;
+        string_to_java(env, &address)
     });
     unwrap_or(&mut env, res, ptr::null_mut())
 }

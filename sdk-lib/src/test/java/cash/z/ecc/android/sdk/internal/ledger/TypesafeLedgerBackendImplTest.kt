@@ -24,7 +24,6 @@ import java.util.concurrent.CountDownLatch
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
-import kotlin.test.assertNull
 
 class TypesafeLedgerBackendImplTest {
     /**
@@ -34,7 +33,7 @@ class TypesafeLedgerBackendImplTest {
      */
     private class SessionBackend(
         private val totalCommandsFails: Boolean = false,
-        private val transparentAddress: (networkId: Int, ufvk: String) -> String? = { _, _ ->
+        private val transparentAddress: (networkId: Int, ufvk: String) -> String = { _, _ ->
             throw UnsupportedOperationException("not used by these tests")
         }
     ) : LedgerBackend {
@@ -102,7 +101,7 @@ class TypesafeLedgerBackendImplTest {
         override fun expectedTransparentAddress(
             networkId: Int,
             ufvk: String
-        ): String? = transparentAddress(networkId, ufvk)
+        ): String = transparentAddress(networkId, ufvk)
 
         override fun unifiedAddressApdu(
             networkId: Int,
@@ -235,15 +234,24 @@ class TypesafeLedgerBackendImplTest {
     }
 
     @Test
-    fun a_key_without_a_transparent_component_has_no_expected_transparent_address() {
-        val backend = SessionBackend(transparentAddress = { _, _ -> null })
+    fun a_key_not_shaped_as_the_app_exports_it_is_invalid_input() {
+        val backend =
+            SessionBackend(transparentAddress = { _, _ ->
+                throw JniLedgerException(
+                    kind = JniLedgerException.KIND_INVALID_INPUT,
+                    statusWord = JniLedgerException.NO_STATUS_WORD,
+                    isTransient = false,
+                    isRestartable = false,
+                    reason = "the viewing key is not an Orchard item and a P2PKH item, as the Zcash app exports it"
+                )
+            })
 
-        assertNull(
+        assertFailsWith<LedgerException.InvalidInput> {
             TypesafeLedgerBackendImpl(backend).expectedTransparentAddress(
                 UnifiedFullViewingKey("uviewtest1key"),
                 ZcashNetwork.Testnet
             )
-        )
+        }
     }
 
     @Test

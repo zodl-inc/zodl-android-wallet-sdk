@@ -83,7 +83,7 @@ internal class TypesafeLedgerBackendImpl(
     override fun expectedTransparentAddress(
         ufvk: UnifiedFullViewingKey,
         network: ZcashNetwork
-    ): String? = ledgerCall { backend.expectedTransparentAddress(network.id, ufvk.encoding) }
+    ): String = ledgerCall { backend.expectedTransparentAddress(network.id, ufvk.encoding) }
 
     override fun unifiedAddressApdu(
         network: ZcashNetwork,
