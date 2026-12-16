@@ -112,6 +112,14 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   output paying another account of the same device as that account). `LedgerDevice.appVersion()` and
   `LedgerAccountPairing.appVersion` report them. Both are true for every app the SDK pairs with, which is 3.12.0 or
   later.
+- [MOB-3000] `LedgerDevice.expectedTransparentAddress(ufvk, network)`: the transparent address a Ledger shows next to
+  the unified address when `displayUnifiedAddress` is called with `transparentAddressIndex = 0`, which is the
+  account's external P2PKH address at child index 0. It throws `LedgerException.InvalidInput` for a key that does
+  not decode for the network, and for a key that is not exactly an Orchard item and a P2PKH item, the shape the Zcash
+  app always exports: a key with a Sapling, P2SH or unknown item, or without its P2PKH or Orchard item, did not come
+  from the app as it is, and must end the pairing rather than be shown in part. Show it next to
+  `expectedUnifiedAddress` for the user to compare: the device's reply carries only the unified address, so for an
+  account other than account 0, only that comparison ties the key's transparent component to the device.
 - `SlipstreamOhttpEnvelopeStateException` (experimental, `com.zodl.slipstream`): a Slipstream sync failure
   dispatched to `onProcessorErrorHandler` while the network's version 2 OHTTP anti-rollback state fails
   (`UNREADABLE`, `OTHER_NETWORK` or `STORAGE_FAILED`, as `Ohttp.envelopeV2State` reads it at the failure) is this
