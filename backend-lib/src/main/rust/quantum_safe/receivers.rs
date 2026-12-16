@@ -263,7 +263,7 @@ impl<'a, P: Parameters> Deriver<'a, P> {
                     "{index} is not a post-quantum key index"
                 )))
             })?;
-            let origin = PqKeyOrigin::new(
+            let origin = PqKeyOrigin::zip333(
                 self.params.network_type(),
                 self.account_index,
                 Scope::External,

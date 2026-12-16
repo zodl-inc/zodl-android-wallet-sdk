@@ -42,7 +42,7 @@ use zcash_address::{
     unified::{self, Container, Encoding, Item as _},
 };
 use zcash_client_backend::{
-    address::{Address, UnifiedAddress},
+    address::{Address, TransparentReceiver, UnifiedAddress},
     data_api::{
         Account, AccountBalance, AccountBirthday, AccountPurpose, AccountSource, BirthdayError,
         CoinbaseFilter, InputSource, OutputStatusFilter, SeedRelevance, TransactionDataRequest,
@@ -134,10 +134,14 @@ mod migration_send_max;
 mod ohttp;
 mod ohttp_config;
 mod ohttp_hosts;
+mod ohttp_pq;
+mod ohttp_relay_sources;
+mod ohttp_state_files;
 mod payment_uri;
 mod pczt_txid;
 #[cfg(test)]
 mod pczt_validation_tests;
+mod pq_balance;
 mod pq_recipient;
 mod proposal_error;
 mod proving;
@@ -363,6 +367,16 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_initOnLoa
     #[cfg(target_os = "android")]
     let registry = registry.with(android_layer);
     registry.with(trace_event_layer).init();
+
+    // Before any TLS in the process (Tor, voting, lightwalletd, the sync engine): the rustls
+    // process-wide default provider. The sync engine compiles aws-lc-rs in beside the ring that
+    // Tor support keeps, so rustls no longer picks a default by itself and a TLS client built on
+    // the default would panic. The engine's provider is installed unless one is installed
+    // already (offering X25519MLKEM768 first, also on Arti's TLS to Tor relays); installing it
+    // again, or another library trying to install ring later, changes nothing and never panics.
+    // The engine logs which provider is the default, once.
+    #[cfg(feature = "slipstream")]
+    slipstream_core::tls::install_default_crypto_provider();
 
     // Log panics instead of writing them to stderr.
     log_panics::init();
@@ -1523,10 +1537,13 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_listTrans
         let account = account_id_from_jni(env, account_uuid)?;
 
         // Zashi does not support standalone keys, so we do not request standalone receivers.
+        // A post-quantum P2SH receiver has no encoding other than a unified address, so only the
+        // P2PKH and P2SH receivers are listed.
         match db_data.get_transparent_receivers(account, true, false) {
             Ok(receivers) => {
                 let transparent_receivers = receivers
                     .keys()
+                    .filter_map(TransparentReceiver::legacy)
                     .map(|taddr| {
                         let taddr = match taddr {
                             TransparentAddress::PublicKeyHash(data) => {
@@ -1748,7 +1765,7 @@ where
     let target = transparent_target_height(db)?;
 
     db.get_spendable_transparent_outputs(
-        taddr,
+        &TransparentReceiver::Legacy(*taddr),
         target,
         wallet::ConfirmationsPolicy::MIN,
         CoinbaseFilter::AllTransparentOutputs,
@@ -2231,6 +2248,7 @@ fn encode_account_balance<'a>(
     env: &mut JNIEnv<'a>,
     account_uuid: &AccountUuid,
     balance: &AccountBalance,
+    pq: &pq_balance::PqTransparentBalance,
 ) -> jni::errors::Result<JObject<'a>> {
     let sapling_verified_balance = ZatBalance::from(balance.sapling_balance().spendable_value());
     let sapling_change_pending =
@@ -2258,11 +2276,15 @@ fn encode_account_balance<'a>(
         ZatBalance::from(balance.ironwood_balance().value_pending_spendability());
     let ironwood_locked = ZatBalance::from(balance.ironwood_balance().locked_value());
 
-    let unshielded = ZatBalance::from(balance.unshielded_balance().total());
+    // The post-quantum coins are part of upstream's unshielded total; they are reported on their
+    // own and left out of it, so that each coin counts once and none is offered for shielding.
+    let unshielded = ZatBalance::from(pq_balance::unshielded_excluding_pq(balance, pq));
+    let pq_transparent_spendable = ZatBalance::from(pq.spendable());
+    let pq_transparent_pending = ZatBalance::from(pq.pending());
 
     env.new_object(
         JNI_ACCOUNT_BALANCE,
-        "([BJJJJJJJJJJJJJ)V",
+        "([BJJJJJJJJJJJJJJJ)V",
         &[
             (&env.byte_array_from_slice(account_uuid.expose_uuid().as_bytes())?).into(),
             JValue::Long(sapling_verified_balance.into()),
@@ -2278,6 +2300,8 @@ fn encode_account_balance<'a>(
             JValue::Long(ironwood_value_pending.into()),
             JValue::Long(ironwood_locked.into()),
             JValue::Long(unshielded.into()),
+            JValue::Long(pq_transparent_spendable.into()),
+            JValue::Long(pq_transparent_pending.into()),
         ],
     )
 }
@@ -2291,6 +2315,7 @@ fn encode_account_balance<'a>(
 fn encode_wallet_summary<'a>(
     env: &mut JNIEnv<'a>,
     summary: WalletSummary<AccountUuid>,
+    pq_balances: &pq_balance::PqTransparentBalances,
 ) -> anyhow::Result<JObject<'a>> {
     let account_balances = summary.account_balances().iter().collect::<Vec<_>>();
 
@@ -2298,7 +2323,12 @@ fn encode_wallet_summary<'a>(
         env,
         account_balances,
         JNI_ACCOUNT_BALANCE,
-        |env, (account_uuid, balance)| encode_account_balance(env, account_uuid, balance),
+        |env, (account_uuid, balance)| {
+            let pq = pq_balances
+                .get(account_uuid)
+                .unwrap_or(&pq_balance::PqTransparentBalance::ZERO);
+            encode_account_balance(env, account_uuid, balance, pq)
+        },
     )?;
 
     let (recovery_progress_numerator, recovery_progress_denominator) =
@@ -2352,11 +2382,16 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_getWallet
         let network = parse_network(network_id)?;
         let db_data = wallet_db(system_rng(), env, network, db_data)?;
 
+        let confirmations_policy = wallet::ConfirmationsPolicy::default();
         match db_data
-            .get_wallet_summary(wallet::ConfirmationsPolicy::default())
+            .get_wallet_summary(confirmations_policy)
             .map_err(|e| anyhow!("Error while fetching scan progress: {}", e))?
         {
-            Some(summary) => Ok(encode_wallet_summary(env, summary)?.into_raw()),
+            Some(summary) => {
+                let pq_balances =
+                    pq_balance::pq_transparent_balances(&db_data, &summary, confirmations_policy)?;
+                Ok(encode_wallet_summary(env, summary, &pq_balances)?.into_raw())
+            }
             None => Ok(ptr::null_mut()),
         }
     });
@@ -2617,11 +2652,19 @@ fn encode_transaction_data_request<'a>(
             let output_status_filter = txs.output_status_filter();
 
             let taddr = match address {
-                TransparentAddress::PublicKeyHash(data) => {
+                TransparentReceiver::Legacy(TransparentAddress::PublicKeyHash(data)) => {
                     ZcashAddress::from_transparent_p2pkh(net, data)
                 }
-                TransparentAddress::ScriptHash(data) => {
+                TransparentReceiver::Legacy(TransparentAddress::ScriptHash(data)) => {
                     ZcashAddress::from_transparent_p2sh(net, data)
+                }
+                TransparentReceiver::PqP2sh(_) => {
+                    // `transactionDataRequests` drops these before encoding; not quite the right
+                    // error, but a post-quantum receiver has no address to put in the object.
+                    return Err(jni::errors::Error::WrongJValueType(
+                        "post-quantum P2SH receiver",
+                        "P2PKH or P2SH receiver",
+                    ));
                 }
             };
 
@@ -2686,6 +2729,26 @@ fn encode_transaction_data_request<'a>(
     }
 }
 
+/// Whether the SDK can serve `request` through lightwalletd.
+///
+/// A post-quantum P2SH receiver has no address lightwalletd can be queried with, so its
+/// `TransactionsInvolvingAddress` requests are dropped, as upstream's `sync` and the Slipstream
+/// engine do. The wallet database asks only for P2PKH and P2SH receivers today.
+fn lightwalletd_can_serve(request: &TransactionDataRequest) -> bool {
+    match request {
+        TransactionDataRequest::TransactionsInvolvingAddress(txs) => {
+            let legacy = txs.address().is_legacy();
+            if !legacy {
+                tracing::warn!(
+                    "Skipping a TransactionsInvolvingAddress request for a post-quantum P2SH receiver"
+                );
+            }
+            legacy
+        }
+        _ => true,
+    }
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_transactionDataRequests<
     'local,
@@ -2702,7 +2765,10 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_transacti
 
         let ranges = db_data
             .transaction_data_requests()
-            .map_err(|e| anyhow!("Error while fetching transaction data requests: {}", e))?;
+            .map_err(|e| anyhow!("Error while fetching transaction data requests: {}", e))?
+            .into_iter()
+            .filter(lightwalletd_can_serve)
+            .collect::<Vec<_>>();
 
         let net = network.network_type();
 
@@ -2715,6 +2781,55 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_transacti
         .into_raw())
     });
     unwrap_exc_or(&mut env, res, ptr::null_mut())
+}
+
+#[cfg(test)]
+mod transaction_data_request_tests {
+    use transparent::address::TransparentAddress;
+    use zcash_address::unified::{PqP2shReceiver, PqScheme};
+    use zcash_client_backend::{
+        address::TransparentReceiver,
+        data_api::{OutputStatusFilter, TransactionDataRequest, TransactionStatusFilter},
+    };
+    use zcash_protocol::{TxId, consensus::BlockHeight};
+
+    use super::lightwalletd_can_serve;
+
+    fn involving(address: impl Into<TransparentReceiver>) -> TransactionDataRequest {
+        TransactionDataRequest::transactions_involving_address(
+            address,
+            BlockHeight::from_u32(10),
+            None,
+            None,
+            TransactionStatusFilter::All,
+            OutputStatusFilter::All,
+        )
+    }
+
+    /// `transactionDataRequests` hands Kotlin only requests lightwalletd can answer: the requests
+    /// for P2PKH and P2SH receivers and every transaction request stay, the request for a
+    /// post-quantum P2SH receiver is dropped.
+    #[test]
+    fn only_the_requests_for_a_post_quantum_receiver_are_dropped() {
+        let p2pkh = involving(TransparentAddress::PublicKeyHash([1; 20]));
+        let p2sh = involving(TransparentAddress::ScriptHash([2; 20]));
+        let pq = involving(PqP2shReceiver::from_parts(PqScheme::BONSAI, [3; 32]));
+        let status = TransactionDataRequest::GetStatus(TxId::from_bytes([4; 32]));
+        let enhancement = TransactionDataRequest::Enhancement(TxId::from_bytes([5; 32]));
+
+        let kept = [
+            p2pkh.clone(),
+            pq,
+            p2sh.clone(),
+            status.clone(),
+            enhancement.clone(),
+        ]
+        .into_iter()
+        .filter(lightwalletd_can_serve)
+        .collect::<Vec<_>>();
+
+        assert_eq!(kept, vec![p2pkh, p2sh, status, enhancement]);
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -3263,7 +3378,7 @@ where
                 Address::Transparent(addr) => {
                     if db_data
                         .get_transparent_receivers(account_uuid, true, false)?
-                        .contains_key(&addr)
+                        .contains_key(&TransparentReceiver::Legacy(addr))
                     {
                         Ok(Some(addr))
                     } else {
@@ -3278,6 +3393,8 @@ where
     // anchor, so a call with nothing to shield returns no proposal while the scan trails the tip.
     // Upstream `propose_shielding` still refuses when there are funds to shield and no anchor.
     let target_height = transparent_target_height(db_data)?;
+    // Only P2PKH and P2SH funds are shielded: post-quantum coins count as spendable transparent
+    // funds and are never offered for shielding (the wallet cannot spend them yet either).
     let account_receivers = db_data
         .get_transparent_balances(account_uuid, target_height, confirmations_policy)
         .map_err(|e| {
@@ -3286,7 +3403,10 @@ where
                 account_uuid,
                 e,
             )
-        })?;
+        })?
+        .into_iter()
+        .filter_map(|(receiver, balance)| receiver.legacy().map(|addr| (*addr, balance)))
+        .collect::<std::collections::HashMap<_, _>>();
 
     let from_addrs: Vec<TransparentAddress> = match transparent_receiver {
         Some(addr) => account_receivers
@@ -5518,7 +5638,7 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_model_TorWalletClient_che
                 // Convert the offset in blocks to an offset in seconds; this will always fit in a
                 // u32.
                 let offset_seconds = (offset_blocks * block_spacing_secs as f64).round() as u32;
-                db_data.schedule_next_check(&addr, offset_seconds)?;
+                db_data.schedule_next_check(&TransparentReceiver::Legacy(addr), offset_seconds)?;
             }
         }
 
@@ -5668,7 +5788,9 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_model_TorWalletClient_fet
         }?;
 
         let mut found = None;
-        if let Some(meta) = db_data.get_transparent_address_metadata(account_uuid, &address)? {
+        if let Some(meta) = db_data
+            .get_transparent_address_metadata(account_uuid, &TransparentReceiver::Legacy(address))?
+        {
             lwd_conn.with_taddress_utxos(
                 &network,
                 address,

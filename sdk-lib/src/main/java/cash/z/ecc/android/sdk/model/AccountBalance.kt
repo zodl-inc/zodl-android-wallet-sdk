@@ -8,11 +8,12 @@ data class AccountBalance(
     val ironwood: WalletBalance,
     val unshielded: Zatoshi,
     /**
-     * Funds held at the account's own PQ transparent address. Kept apart from [unshielded] so they never trigger a
-     * shielding prompt; zero before NU8.
+     * Funds held at the account's own PQ transparent receivers, read from the coins the wallet DB stores for them. Kept
+     * apart from [unshielded], which leaves them out, so each coin counts once and none triggers a shielding prompt;
+     * zero before NU8.
      *
-     * RUST-PQ(balance): fed by the wallet DB once core tracks PQ P2SH outputs and the lightwallet protocol carries them
-     * (lightwallet-protocol#39). Until then only the PQ mock fills it.
+     * An unconfirmed coin counts as [PqTransparentBalance.spendable] as soon as the wallet sees it, and only value an
+     * in-flight proposal locks is [PqTransparentBalance.pending].
      */
     val pqTransparent: PqTransparentBalance = PqTransparentBalance.ZERO
 ) {
@@ -40,7 +41,12 @@ data class AccountBalance(
                         valuePending = Zatoshi(jni.ironwoodValuePending),
                         locked = Zatoshi(jni.ironwoodLockedBalance)
                     ),
-                unshielded = Zatoshi(jni.unshieldedBalance)
+                unshielded = Zatoshi(jni.unshieldedBalance),
+                pqTransparent =
+                    PqTransparentBalance(
+                        spendable = Zatoshi(jni.pqTransparentSpendable),
+                        pending = Zatoshi(jni.pqTransparentPending)
+                    )
             )
     }
 }

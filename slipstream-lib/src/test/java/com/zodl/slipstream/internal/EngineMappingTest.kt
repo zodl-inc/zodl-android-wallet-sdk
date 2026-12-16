@@ -4,6 +4,8 @@ package com.zodl.slipstream.internal
 
 import cash.z.ecc.android.sdk.Synchronizer.Status
 import cash.z.ecc.android.sdk.model.AccountUuid
+import cash.z.ecc.android.sdk.model.PqTransparentBalance
+import cash.z.ecc.android.sdk.model.Zatoshi
 import com.zodl.slipstream.model.SlipstreamAccountBalance
 import com.zodl.slipstream.model.SlipstreamPoolBalance
 import com.zodl.slipstream.model.SlipstreamSnapshot
@@ -288,6 +290,42 @@ class EngineMappingTest {
     }
 
     @Test
+    fun pq_transparent_maps_apart_from_unshielded_when_tip_fresh() {
+        val uuid = ByteArray(16) { it.toByte() }
+        val summary =
+            summaryWith(
+                uuid,
+                sapling = SlipstreamPoolBalance(0, 0, 0, 0),
+                unshielded = 42,
+                pqTransparentSpendable = 70,
+                pqTransparentPending = 3
+            )
+
+        val balances = summary.toAccountBalances(isRecovering = false, tipFresh = true)
+        val balance = balances.getValue(AccountUuid.new(uuid))
+
+        assertEquals(42L, balance.unshielded.value)
+        assertEquals(PqTransparentBalance(spendable = Zatoshi(70), pending = Zatoshi(3)), balance.pqTransparent)
+    }
+
+    @Test
+    fun tip_stale_and_not_recovering_masks_pq_transparent_spendable_into_pending() {
+        val uuid = ByteArray(16) { it.toByte() }
+        val summary =
+            summaryWith(
+                uuid,
+                sapling = SlipstreamPoolBalance(0, 0, 0, 0),
+                pqTransparentSpendable = 70,
+                pqTransparentPending = 3
+            )
+
+        val balances = summary.toAccountBalances(isRecovering = false, tipFresh = false)
+        val balance = balances.getValue(AccountUuid.new(uuid))
+
+        assertEquals(PqTransparentBalance(spendable = Zatoshi(0), pending = Zatoshi(73)), balance.pqTransparent)
+    }
+
+    @Test
     fun multiple_accounts_all_map() {
         val uuidA = ByteArray(16) { 1 }
         val uuidB = ByteArray(16) { 2 }
@@ -356,17 +394,41 @@ class EngineMappingTest {
         sapling: SlipstreamPoolBalance,
         orchard: SlipstreamPoolBalance,
         unshielded: Long,
-        ironwood: SlipstreamPoolBalance = SlipstreamPoolBalance(0, 0, 0, 0)
-    ) = SlipstreamAccountBalance(uuid, sapling, orchard, ironwood = ironwood, unshielded = unshielded)
+        ironwood: SlipstreamPoolBalance = SlipstreamPoolBalance(0, 0, 0, 0),
+        pqTransparentSpendable: Long = 0,
+        pqTransparentPending: Long = 0
+    ) = SlipstreamAccountBalance(
+        uuid,
+        sapling,
+        orchard,
+        ironwood = ironwood,
+        unshielded = unshielded,
+        pqTransparentSpendable = pqTransparentSpendable,
+        pqTransparentPending = pqTransparentPending
+    )
 
+    @Suppress("LongParameterList")
     private fun summaryWith(
         uuid: ByteArray,
         sapling: SlipstreamPoolBalance,
         orchard: SlipstreamPoolBalance = SlipstreamPoolBalance(0, 0, 0, 0),
         unshielded: Long = 0,
-        ironwood: SlipstreamPoolBalance = SlipstreamPoolBalance(0, 0, 0, 0)
+        ironwood: SlipstreamPoolBalance = SlipstreamPoolBalance(0, 0, 0, 0),
+        pqTransparentSpendable: Long = 0,
+        pqTransparentPending: Long = 0
     ) = SlipstreamWalletSummary(
-        accountBalances = arrayOf(accountBalance(uuid, sapling, orchard, unshielded, ironwood)),
+        accountBalances =
+            arrayOf(
+                accountBalance(
+                    uuid,
+                    sapling,
+                    orchard,
+                    unshielded,
+                    ironwood,
+                    pqTransparentSpendable,
+                    pqTransparentPending
+                )
+            ),
         chainTipHeight = 0,
         fullyScannedHeight = 0,
         scanProgress = null,

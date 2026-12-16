@@ -51,6 +51,9 @@ use zcash_protocol::consensus::Network;
 use zcash_protocol::value::ZatBalance;
 
 use super::JniSlipstreamHandle;
+use crate::pq_balance::{
+    PqTransparentBalance, PqTransparentBalances, pq_transparent_balances, unshielded_excluding_pq,
+};
 
 const JNI_POOL_BALANCE: &str = "com/zodl/slipstream/model/SlipstreamPoolBalance";
 const JNI_ACCOUNT_BALANCE: &str = "com/zodl/slipstream/model/SlipstreamAccountBalance";
@@ -58,7 +61,7 @@ const JNI_SCAN_PROGRESS: &str = "com/zodl/slipstream/model/SlipstreamScanProgres
 const JNI_WALLET_SUMMARY: &str = "com/zodl/slipstream/model/SlipstreamWalletSummary";
 
 const POOL_BALANCE_CTOR: &str = "(JJJJ)V";
-const ACCOUNT_BALANCE_CTOR: &str = "([BLcom/zodl/slipstream/model/SlipstreamPoolBalance;Lcom/zodl/slipstream/model/SlipstreamPoolBalance;Lcom/zodl/slipstream/model/SlipstreamPoolBalance;J)V";
+const ACCOUNT_BALANCE_CTOR: &str = "([BLcom/zodl/slipstream/model/SlipstreamPoolBalance;Lcom/zodl/slipstream/model/SlipstreamPoolBalance;Lcom/zodl/slipstream/model/SlipstreamPoolBalance;JJJ)V";
 const SCAN_PROGRESS_CTOR: &str = "(JJ)V";
 const WALLET_SUMMARY_CTOR: &str = "([Lcom/zodl/slipstream/model/SlipstreamAccountBalance;JJLcom/zodl/slipstream/model/SlipstreamScanProgress;Lcom/zodl/slipstream/model/SlipstreamScanProgress;JJJ)V";
 
@@ -70,7 +73,15 @@ pub(crate) struct SummaryCacheEntry {
     captured_at: Instant,
     ranges_completed: u64,
     state: u8,
+    summary: WalkedSummary,
+}
+
+/// One walk of the wallet: the upstream summary, and the post-quantum part of its unshielded
+/// balances read with the same policy (see [`crate::pq_balance`]).
+#[derive(Clone)]
+pub(crate) struct WalkedSummary {
     summary: WalletSummary<AccountUuid>,
+    pq_balances: PqTransparentBalances,
 }
 
 /// [E-1] Idle refresh TTL — matches the iOS/macOS reference idle/error refetch cadence.
@@ -177,6 +188,10 @@ pub(crate) fn wallet_summary_object<'local>(
             entry.summary
         }
     };
+    let WalkedSummary {
+        summary,
+        pq_balances,
+    } = summary;
 
     // Phase resolution keyed on the engine's `is_recovering` (its fail-safe latch already
     // applied — terminal states force NOT-recovering).
@@ -211,7 +226,18 @@ pub(crate) fn wallet_summary_object<'local>(
             let sapling = pool_balance(env, 0, 0, 0, 0)?;
             let orchard = pool_balance(env, net.max(0), 0, 0, 0)?;
             let ironwood = pool_balance(env, 0, 0, 0, 0)?;
-            account_balance(env, uuid_bytes, &sapling, &orchard, &ironwood, 0)?
+            account_balance(
+                env,
+                uuid_bytes,
+                &sapling,
+                &orchard,
+                &ironwood,
+                0,
+                PqParts {
+                    spendable: 0,
+                    pending: 0,
+                },
+            )?
         } else {
             let sapling = pool_balance(
                 env,
@@ -237,8 +263,25 @@ pub(crate) fn wallet_summary_object<'local>(
                 zat(balance.ironwood_balance().value_pending_spendability()),
                 zat(balance.ironwood_balance().locked_value()),
             )?;
-            let unshielded = zat(balance.unshielded_balance().total());
-            account_balance(env, uuid_bytes, &sapling, &orchard, &ironwood, unshielded)?
+            // The post-quantum coins are part of upstream's unshielded total; they are reported
+            // on their own and left out of it, so that each coin counts once and none is offered
+            // for shielding.
+            let pq = pq_balances
+                .get(account_uuid)
+                .unwrap_or(&PqTransparentBalance::ZERO);
+            let unshielded = zat(unshielded_excluding_pq(balance, pq));
+            account_balance(
+                env,
+                uuid_bytes,
+                &sapling,
+                &orchard,
+                &ironwood,
+                unshielded,
+                PqParts {
+                    spendable: zat(pq.spendable()),
+                    pending: zat(pq.pending()),
+                },
+            )?
         };
         env.set_object_array_element(&acc_array, i as i32, &obj)?;
     }
@@ -315,12 +358,21 @@ fn walk_summary(
     trusted: u32,
     untrusted: u32,
     allow_zero_conf_shielding: bool,
-) -> anyhow::Result<Option<WalletSummary<AccountUuid>>> {
+) -> anyhow::Result<Option<WalkedSummary>> {
     let policy = build_policy(trusted, untrusted, allow_zero_conf_shielding)?;
     let db = WalletDb::for_path(db_path, network, SystemClock, rng)
         .map_err(|e| anyhow!("open wallet db: {e}"))?;
-    db.get_wallet_summary(policy)
-        .map_err(|e| anyhow!("get_wallet_summary: {e}"))
+    let Some(summary) = db
+        .get_wallet_summary(policy)
+        .map_err(|e| anyhow!("get_wallet_summary: {e}"))?
+    else {
+        return Ok(None);
+    };
+    let pq_balances = pq_transparent_balances(&db, &summary, policy)?;
+    Ok(Some(WalkedSummary {
+        summary,
+        pq_balances,
+    }))
 }
 
 /// A signed zatoshi i64 from any balance component (mirrors backend-lib:
@@ -351,6 +403,12 @@ fn pool_balance<'local>(
     )?)
 }
 
+/// The post-quantum transparent part of an account balance, as signed zatoshi.
+struct PqParts {
+    spendable: i64,
+    pending: i64,
+}
+
 fn account_balance<'local>(
     env: &mut JNIEnv<'local>,
     uuid: &[u8; 16],
@@ -358,6 +416,7 @@ fn account_balance<'local>(
     orchard: &JObject,
     ironwood: &JObject,
     unshielded: i64,
+    pq: PqParts,
 ) -> anyhow::Result<JObject<'local>> {
     let uuid_arr = env.byte_array_from_slice(uuid)?;
     Ok(env.new_object(
@@ -370,6 +429,8 @@ fn account_balance<'local>(
             JValue::Object(orchard),
             JValue::Object(ironwood),
             JValue::Long(unshielded),
+            JValue::Long(pq.spendable),
+            JValue::Long(pq.pending),
         ],
     )?)
 }

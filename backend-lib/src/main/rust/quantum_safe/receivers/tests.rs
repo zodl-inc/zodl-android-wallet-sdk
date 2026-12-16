@@ -55,7 +55,7 @@ fn missing_receivers(st: &TestWallet) -> bool {
 /// The receiver ZIP 333 derives from the test seed at key index `index` of the test account.
 fn derived_receiver(st: &TestWallet, index: u32) -> zcash_address::unified::PqP2shReceiver {
     let signer = SeedPqSigner::new(test_seed(st)).unwrap();
-    let origin = PqKeyOrigin::new(
+    let origin = PqKeyOrigin::zip333(
         NetworkType::Regtest,
         zip32::AccountId::ZERO,
         Scope::External,

@@ -3,6 +3,7 @@
 package co.electriccoin.lightwallet.client.health
 
 import co.electriccoin.lightwallet.client.KeyConfigVerificationFailedException
+import co.electriccoin.lightwallet.client.OhttpEnvelopeStateException
 import co.electriccoin.lightwallet.client.OhttpException
 import co.electriccoin.lightwallet.client.OhttpInternalException
 import co.electriccoin.lightwallet.client.OhttpRequestTooLargeException
@@ -65,6 +66,8 @@ object OhttpHealthTraffic {
             is OhttpRequestTooLargeException, is OhttpInternalException -> OhttpHealthOutcome.ResponseRejected
 
             is KeyConfigVerificationFailedException -> OhttpHealthOutcome.ConfigurationFailure
+
+            is OhttpEnvelopeStateException -> OhttpHealthOutcome.ConfigurationFailure
 
             is OhttpException -> ohttpExceptionOutcome(error, nowNanos)
 

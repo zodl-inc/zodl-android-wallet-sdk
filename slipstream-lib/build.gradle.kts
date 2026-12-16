@@ -76,10 +76,14 @@ tasks.dokkaHtml.configure {
 }
 
 dependencies {
+    // `api`: the public API of this module is written in sdk-lib's types (`SlipstreamSynchronizer`
+    // implements its `Synchronizer`; `BlockHeight`, `ZcashNetwork`, ...) and, through
+    // sdk-lib's own `api`, lightwallet-client-lib's (`OhttpEnvelopeV2State` of
+    // `SlipstreamOhttpEnvelopeStateException`), so a consumer of this module compiles against them.
+    api(projects.sdkLib)
     // The Slipstream engine talks to the Rust JNI surface directly, and sdk-lib exposes backend-lib
     // as an `implementation` dependency only, so Backend/RustBackend/TorClient do not arrive
-    // transitively and backend-lib has to be declared here as well.
-    implementation(projects.sdkLib)
+    // transitively and backend-lib has to be declared here as well (internal use only).
     implementation(projects.backendLib)
 
     implementation(libs.androidx.annotation)

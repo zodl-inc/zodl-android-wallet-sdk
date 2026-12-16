@@ -46,8 +46,15 @@ data class SlipstreamAccountBalance(
     val orchard: SlipstreamPoolBalance,
     /** Unspent Ironwood (Orchard note-version V3) outputs; zero when the account holds none. */
     val ironwood: SlipstreamPoolBalance,
-    /** All unspent transparent outputs regardless of confirmations (zero-conf shieldable). */
-    val unshielded: Long
+    /**
+     * All unspent transparent outputs at the account's P2PKH and P2SH receivers regardless of confirmations
+     * (zero-conf shieldable). Leaves out the post-quantum transparent value.
+     */
+    val unshielded: Long,
+    /** Value at the account's post-quantum transparent receivers that the wallet counts as spendable. */
+    val pqTransparentSpendable: Long,
+    /** Value at the account's post-quantum transparent receivers that is not spendable yet. */
+    val pqTransparentPending: Long
 )
 
 /**
