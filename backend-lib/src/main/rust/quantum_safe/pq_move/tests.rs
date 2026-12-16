@@ -27,7 +27,10 @@ use crate::{
     pq_balance::PqTransparentBalance,
     proving::NoSaplingProver,
     quantum_safe::{receivers::provision_pq_receivers, tests::network_with_nu8_at},
-    send_max::tests::{NOTE_VALUE, Received, TestProposal, TestWallet, nu8_network, wallet_with},
+    send_max::tests::{
+        NOTE_VALUE, OVER_THE_ACTION_LIMIT, Received, TestProposal, TestWallet, nu8_network,
+        wallet_with, wallet_with_orchard_notes_on,
+    },
     system_rng,
 };
 
@@ -37,7 +40,11 @@ fn account(st: &TestWallet) -> AccountUuid {
 
 /// A wallet on [`nu8_network`] holding `notes`, with the account's receivers provisioned.
 fn provisioned(notes: &[Received]) -> TestWallet {
-    let mut st = wallet_with(nu8_network(), notes);
+    provision(wallet_with(nu8_network(), notes))
+}
+
+/// `st` with the account's receivers provisioned on [`nu8_network`].
+fn provision(mut st: TestWallet) -> TestWallet {
     let account = account(&st);
     let seed = SecretVec::new(st.test_seed().unwrap().expose_secret().clone());
     provision_pq_receivers(st.wallet_mut().db_mut(), &nu8_network(), account, seed).unwrap();
@@ -356,6 +363,40 @@ fn a_move_that_does_not_fit_in_a_block_is_too_large() {
     assert!(matches!(error, PqMoveError::TooLarge(_)), "{error:?}");
     assert_eq!(error.reason(), Some("too_large"));
     assert_eq!(error.pool(), None);
+}
+
+/// From NU7 a move that would spend more notes than the ZIP 218 action limits allow is refused
+/// as too large when proposed and when quoted, although upstream's post-quantum transfer checks
+/// neither.
+#[test]
+fn a_move_over_a_zip_218_action_limit_is_too_large() {
+    let st = provision(wallet_with_orchard_notes_on(
+        nu8_network(),
+        OVER_THE_ACTION_LIMIT,
+    ));
+
+    let error = propose(&st, sources(None, all())).expect_err("the move is refused");
+    assert!(matches!(error, PqMoveError::TooLarge(_)), "{error:?}");
+    assert_eq!(error.reason(), Some("too_large"));
+
+    let error = quote(&st, sources(None, all())).expect_err("the quote is refused");
+    assert!(matches!(error, PqMoveError::TooLarge(_)), "{error:?}");
+}
+
+/// The classification of an upstream ZIP 218 refusal, as a move proposed by another path would
+/// report it.
+#[test]
+fn a_move_over_a_zip_218_action_limit_is_classified_as_too_large() {
+    let exceeded = zcash_protocol::zip218::ShieldedCounts::new(0, 0, 331, 0, 0)
+        .check_transaction_limits()
+        .expect_err("331 Orchard actions exceed the ZIP 218 limit");
+
+    let error = classify(TestError::Proposal(
+        ProposalError::ShieldedActionLimitExceeded(exceeded),
+    ));
+
+    assert!(matches!(error, PqMoveError::TooLarge(_)), "{error:?}");
+    assert_eq!(error.reason(), Some("too_large"));
 }
 
 #[test]

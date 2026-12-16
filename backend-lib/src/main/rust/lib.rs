@@ -495,9 +495,16 @@ fn seed_not_relevant<E: std::error::Error + 'static>(e: &E) -> bool {
 /// receivers of the seed's accounts and registers their keys, so on a network other than mainnet
 /// this then runs [`quantum_safe::receivers::provision_on_open`]: it provisions the accounts of the
 /// seed and registers the key of index zero a receiver from an earlier SDK build lacks. Its
-/// failure is logged and never stops the wallet opening. On mainnet the SDK provisions nothing on
-/// open, where no post-quantum receiver is used yet; only a migration that requires the seed
-/// makes upstream provision there.
+/// failure is logged and never stops the wallet opening.
+///
+/// On mainnet opening the wallet provisions nothing: the seed reaches the migrations only when
+/// one requires it, and only then does upstream provision on open. Upstream's `create_account`
+/// and `import_account_hd` still store the receiver and key of index zero of the account they
+/// add on every network, mainnet included. The history request upstream then issues for that
+/// receiver is not served on mainnet: the Kotlin `CompactBlockProcessor` skips post-quantum
+/// history there, and the Slipstream engine skips post-quantum history requests on every
+/// network. The post-quantum address and the move stay gated off on mainnet by the Quantum Safe
+/// conditions.
 fn init_data_db<P, CL, R>(
     db: &mut WalletDb<rusqlite::Connection, P, CL, R>,
     seed: Option<SecretVec<u8>>,

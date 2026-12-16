@@ -922,6 +922,32 @@ pub(crate) fn small_note_value() -> u64 {
     2 * marginal_fee()
 }
 
+/// More Orchard notes than one transaction can spend within the ZIP 218 Orchard action limit of
+/// 330 actions, but few enough that their transaction still fits in a block.
+pub(crate) const OVER_THE_ACTION_LIMIT: usize = 340;
+
+/// From NU7 a send-max that would spend more notes than the ZIP 218 action limits allow is
+/// refused when proposed, as the category an over-limit transfer gets, although upstream's
+/// `propose_send_max_transfer` does not check those limits. Before NU7 the limits do not apply
+/// and the same selection is proposed.
+#[test]
+fn a_send_max_over_a_zip_218_action_limit_is_too_large_from_nu7() {
+    let mut st = wallet_with_orchard_notes_on(nu8_network(), OVER_THE_ACTION_LIMIT);
+    let recipient = external_recipient(&st);
+
+    let error = propose_max_error(&mut st, SendMaxRequest::spendable_to(recipient, None));
+
+    assert_eq!(error, ProposalRejection::TransactionTooLarge);
+    assert_eq!(error.rejection_reason(), Some("transaction_too_large"));
+
+    let mut st = wallet_with_orchard_notes_on(ironwood_active_network(), OVER_THE_ACTION_LIMIT);
+    let recipient = external_recipient(&st);
+
+    let proposal = propose_max_to(&mut st, recipient);
+
+    assert_eq!(spent_notes(&proposal).len(), OVER_THE_ACTION_LIMIT);
+}
+
 /// How many of the [`TOO_MANY_NOTES`] [`too_large_payment`] needs: more than fit in a block,
 /// fewer than the wallet holds.
 const NOTES_FOR_TOO_LARGE_PAYMENT: u64 = 680;

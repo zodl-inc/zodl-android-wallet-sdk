@@ -508,8 +508,10 @@ interface Synchronizer {
      * issued yet. It is always the same address; there is no rotation at launch.
      *
      * The wallet must hold the account's post-quantum receivers: this call reads them from the wallet and cannot derive
-     * them. librustzcash stores them when an account is created from the seed, the SDK has it store them whenever it
-     * opens the wallet with the seed outside mainnet, and [provisionPqReceivers] stores them too.
+     * them. librustzcash stores them when an account is created from the seed, on every network including mainnet,
+     * the SDK has it store them whenever it opens the wallet with the seed outside mainnet, and [provisionPqReceivers]
+     * stores them too. On mainnet the address stays unavailable while the move is not available, even when the
+     * receivers are stored.
      *
      * The SDK's own synchronizer answers `null` while the move is not available for [account]; once it is, funds sent
      * to this address show in [AccountBalance.pqTransparent].
@@ -532,12 +534,14 @@ interface Synchronizer {
      * does not have yet.
      *
      * librustzcash itself stores the receivers, and registers the spending key of each, whenever an account is created
-     * from the seed, and the SDK has it do so whenever it opens the wallet with the seed, on every start whose setup
-     * carries one, except on mainnet. On those starts the SDK also registers the spending key of the receiver at index
-     * 0 that a wallet provisioned by an earlier SDK build holds without it; until it is registered, proposals never
-     * select the PQ coins paid to that receiver. This call runs the same provisioning and registration on demand, so
-     * call it once after updating the SDK, for example when the wallet is unlocked, if the wallet is not opened with
-     * the seed. When nothing is missing, the call derives nothing, so calling it on every unlock is cheap.
+     * from the seed, on every network including mainnet, and the SDK has it do so whenever it opens the wallet with the
+     * seed, on every start whose setup carries one, except on mainnet: opening a mainnet wallet provisions nothing. On
+     * those starts the SDK also registers the spending key of the receiver at index 0 that a wallet provisioned by an
+     * earlier SDK build holds without it; until it is registered, proposals never select the PQ coins paid to that
+     * receiver. On mainnet the SDK never looks up the history of a stored post-quantum receiver. This call runs the
+     * same provisioning and registration on demand, so call it once after updating the SDK, for example when the
+     * wallet is unlocked, if the wallet is not opened with the seed. When nothing is missing, the call derives nothing,
+     * so calling it on every unlock is cheap.
      *
      * The SDK's own synchronizer provisions only while the move is available for [account]
      * ([getQuantumSafeConditions] all hold, and the SDK can build the move); otherwise it throws
@@ -584,6 +588,8 @@ interface Synchronizer {
      * @throws TransactionEncoderException.PqMigrationNotActiveException if the migration is not available yet
      * @throws TransactionEncoderException.PqMigrationMixedInputsUnsupportedException if core cannot build the
      * selection as one transaction
+     * @throws TransactionEncoderException.ProposalTooLargeException if the move would spend too many notes to fit in a
+     * block, or from NU7 exceeds a ZIP 218 shielded action limit
      * @throws TransactionEncoderException.ProposalSyncRequiredException if the wallet must sync further first
      */
     suspend fun proposePqMigration(
@@ -610,6 +616,8 @@ interface Synchronizer {
      * @throws TransactionEncoderException.PqMigrationNotActiveException if the migration is not available yet
      * @throws TransactionEncoderException.PqMigrationMixedInputsUnsupportedException if core cannot build the
      * selection as one transaction
+     * @throws TransactionEncoderException.ProposalTooLargeException if the move would spend too many notes to fit in a
+     * block, or from NU7 exceeds a ZIP 218 shielded action limit
      * @throws TransactionEncoderException.ProposalSyncRequiredException if the wallet must sync further first
      */
     suspend fun getPqMoveFee(
@@ -747,7 +755,7 @@ interface Synchronizer {
      * @throws TransactionEncoderException.InsufficientFundsException if nothing is spendable, or
      * the spendable balance does not cover the fee
      * @throws TransactionEncoderException.ProposalTooLargeException if the transaction would spend
-     * too many notes to fit in a block
+     * too many notes to fit in a block, or from NU7 exceeds a ZIP 218 shielded action limit
      * @throws TransactionEncoderException.ProposalSyncRequiredException
      * if the wallet has not scanned enough of the chain to create the proposal; sync, then retry
      * @throws TransactionEncoderException.ProposalRecipientCannotReceiveMemoException if [memo] is

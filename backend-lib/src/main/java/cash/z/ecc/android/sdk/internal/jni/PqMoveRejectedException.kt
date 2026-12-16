@@ -40,7 +40,10 @@ class PqMoveRejectedException(
         /** The wallet has not scanned enough of the chain. */
         const val SYNC_REQUIRED = "sync_required"
 
-        /** The move's transaction would not fit in a block; the message says how large it is. */
+        /**
+         * The move's transaction would not fit in a block, or from NU7 exceeds a ZIP 218 shielded action limit; the
+         * message says by how much.
+         */
         const val TOO_LARGE = "too_large"
     }
 }

@@ -5,7 +5,8 @@
 //! Both are `zcash_client_backend`'s `propose_move_to_pq_receiver` and
 //! `quote_move_to_pq_receiver`, run only while the account's Quantum Safe conditions hold, and
 //! with their failures sorted into the categories the Kotlin SDK reports as typed exceptions
-//! ([`PqMoveError::reason`]).
+//! ([`PqMoveError::reason`]). Upstream does not check the move against the ZIP 218 shielded
+//! action limits when proposing or quoting it, so both do ([`within_action_limits`]).
 //!
 //! The fee comes out of the post-quantum payment, and the change of a partial shielded move goes
 //! to the account's Ironwood pool. The move spends no post-quantum coin, so the post-quantum
@@ -127,7 +128,8 @@ pub(crate) enum PqMoveError {
     MixedInputs(String),
     /// The wallet has not scanned enough of the chain.
     SyncRequired,
-    /// The move's transaction would not fit in a block, with the upstream description.
+    /// The move's transaction would not fit in a block, or from NU7 exceeds a ZIP 218 shielded
+    /// action limit, with the upstream description.
     TooLarge(String),
     /// The wallet has no such account.
     UnknownAccount,
@@ -215,7 +217,8 @@ impl From<PqReceiversError> for PqMoveError {
 ///
 /// Outputs: a single-step proposal whose only payment is to the receiver, carrying what the
 /// sources draw minus the fee, with any change of an exact shielded draw in one Ironwood note.
-/// Errors: any [`PqMoveError`] variant.
+/// Errors: any [`PqMoveError`] variant; [`PqMoveError::TooLarge`] also from NU7 for a proposal
+/// over a ZIP 218 shielded action limit ([`within_action_limits`]).
 ///
 /// Side effects: none; the wallet is only read.
 pub(crate) fn propose_pq_move<DbT, P>(
@@ -231,12 +234,21 @@ where
     P: Parameters,
 {
     require_conditions(db, params, account)?;
-    propose_move_to_pq_receiver(db, params, account, sources, ConfirmationsPolicy::default())
-        .map_err(classify)
+    let proposal =
+        propose_move_to_pq_receiver(db, params, account, sources, ConfirmationsPolicy::default())
+            .map_err(classify)?;
+    within_action_limits(&proposal, params)?;
+    Ok(proposal)
 }
 
 /// Returns the fee [`propose_pq_move`] would charge for the same arguments, also when that fee
 /// would leave no payment.
+///
+/// Upstream's quote returns the fee alone, without the proposal the ZIP 218 limits are checked
+/// on, so this proposes the same move as well and checks that proposal
+/// ([`within_action_limits`]). When the move would not cover its fee no proposal exists, and the
+/// quote is returned unchecked, as [`propose_pq_move`] refuses that move anyway
+/// ([`PqMoveError::BelowFee`]).
 ///
 /// Preconditions, inputs and side effects are those of [`propose_pq_move`]. Errors: any
 /// [`PqMoveError`] variant but [`PqMoveError::BelowFee`].
@@ -253,8 +265,27 @@ where
     P: Parameters,
 {
     require_conditions(db, params, account)?;
-    quote_move_to_pq_receiver(db, params, account, sources, ConfirmationsPolicy::default())
-        .map_err(classify)
+    let fee =
+        quote_move_to_pq_receiver(db, params, account, sources, ConfirmationsPolicy::default())
+            .map_err(classify)?;
+    if let Ok(proposal) =
+        propose_move_to_pq_receiver(db, params, account, sources, ConfirmationsPolicy::default())
+    {
+        within_action_limits(&proposal, params)?;
+    }
+    Ok(fee)
+}
+
+/// Refuses `proposal` as [`PqMoveError::TooLarge`] when, from NU7 at its target height, a step
+/// exceeds a ZIP 218 shielded action limit, which upstream's post-quantum transfer does not check
+/// (`Proposal::check_shielded_action_limits`).
+fn within_action_limits<NoteRef, P: Parameters>(
+    proposal: &Proposal<StandardFeeRule, NoteRef>,
+    params: &P,
+) -> Result<(), PqMoveError> {
+    proposal
+        .check_shielded_action_limits(params)
+        .map_err(classify_proposal_error)
 }
 
 /// Sorts a failure of `zcash_client_backend`'s post-quantum transfer into the [`PqMoveError`] it
@@ -292,7 +323,8 @@ fn classify_proposal_error(error: ProposalError) -> PqMoveError {
         error @ ProposalError::EphemeralAddressLinkability => {
             PqMoveError::MixedInputs(error.to_string())
         }
-        error @ ProposalError::TransactionTooLarge { .. } => {
+        error @ (ProposalError::TransactionTooLarge { .. }
+        | ProposalError::ShieldedActionLimitExceeded(_)) => {
             PqMoveError::TooLarge(error.to_string())
         }
         other => PqMoveError::Other(other.to_string()),

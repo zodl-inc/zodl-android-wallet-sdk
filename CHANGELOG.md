@@ -233,8 +233,9 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   account is created from the seed, and, except on mainnet, whenever the wallet database is opened with the seed
   (`SdkSynchronizer` and `SlipstreamSynchronizer` open it with the seed whenever their setup carries one), which also
   registers the key of index 0 a receiver from an earlier build lacks; a failure there is logged and never stops the
-  wallet opening. On mainnet the migrations get the seed only when one requires it, and post-quantum history is never
-  looked up. `provisionPqReceivers` runs the
+  wallet opening. Opening a mainnet wallet provisions nothing: the migrations get the seed only when one requires it.
+  An account created from the seed still gets its receiver and key at index 0 on mainnet too, but post-quantum history
+  is never looked up there, and the PQ address and the move stay unavailable. `provisionPqReceivers` runs the
   same provisioning on demand, and also registers the key of the receiver at index 0 that a wallet provisioned by an
   earlier build of this SDK holds without it, which librustzcash does not do; until then those coins are not
   selected, so call it once after the update, for example when the wallet is unlocked. It derives nothing when
@@ -298,7 +299,9 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - From NU7 librustzcash refuses a transaction over a ZIP 218 shielded action limit of a block. Proposing one fails
     with `TransactionEncoderException.ProposalTooLargeException`, as a transaction too large for a block does; creating
     the transactions or a PCZT from one keeps its generic exception, with the reason that
-    `proposalTooLargeReason()` finds attached.
+    `proposalTooLargeReason()` finds attached. librustzcash does not check the limits when proposing a send-max or a
+    move to the PQ address, so the SDK does: `proposeSendMax`, `proposePqMigration` and `getPqMoveFee` throw
+    `ProposalTooLargeException` for one over a limit too, rather than failing only when its transaction is created.
   - Unified addresses whose only receiver is post-quantum: after NU8 a send and a Send Max to one are paid in a
     version 7 transaction. Before NU8 both fail with
     `TransactionEncoderException.ProposalUnsupportedRecipientException`. A payment below

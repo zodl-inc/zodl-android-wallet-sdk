@@ -89,8 +89,11 @@ Open, and in the pin through the `nu8-optimistic` integration branch:
   UTXO refresh still asks only for P2PKH and P2SH receivers, and finds PQ coins through the history pass.
 - https://github.com/zcash/librustzcash/pull/3715: the ZIP 218 shielded action limits. From NU7 a proposal over a
   limit fails with `ProposalError::ShieldedActionLimitExceeded`, which the SDK reports as
-  `ProposalTooLargeException`. `propose_send_max_transfer` does not check the limits itself; creating the
-  transaction does.
+  `ProposalTooLargeException`. `propose_send_max_transfer`, `propose_move_to_pq_receiver` and
+  `quote_move_to_pq_receiver` do not check the limits themselves (only creating the transaction does), so the SDK runs
+  the public `Proposal::check_shielded_action_limits` on their proposals (`send_max::propose`,
+  `quantum_safe::pq_move::propose_pq_move` and `quote_pq_move`; the quote proposes the same move to have a proposal to
+  check).
 - https://github.com/zcash/librustzcash/pull/3717: payments select a transparent coin only once it has the policy's
   untrusted confirmations.
 
@@ -101,6 +104,9 @@ Still missing:
 
 - Spending PQ coins with send-max: `propose_send_max_transfer` takes shielded pools only, so `proposeSendMax` leaves
   them out.
+- The ZIP 218 shielded action limits at proposal time for send-max and the move to the PQ receiver: upstream checks
+  them only in `propose_transfer`, `propose_shielding`, `propose_shielding_to_pool` and the build entry points, so the
+  SDK checks those proposals itself (see https://github.com/zcash/librustzcash/pull/3715 above).
 - A helper that services a PQ history request end to end: the caller must still store the response in block order,
   funding transactions first, and then call `notify_address_checked`, so the SDK keeps its own `pq_history`.
 - PCZT v3 stabilisation: https://github.com/zcash/librustzcash/issues/3674 (open).
