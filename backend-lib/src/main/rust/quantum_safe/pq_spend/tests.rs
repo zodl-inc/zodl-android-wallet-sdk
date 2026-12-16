@@ -107,6 +107,52 @@ fn wallet_with_own_pq_coin() -> TestWallet {
     st
 }
 
+/// A wallet whose seed account holds only a post-quantum coin at index zero, with the receivers
+/// stored as a wallet provisioned before the SDK registered the key of index zero stored them:
+/// without that key.
+fn wallet_with_unregistered_pq_coin() -> TestWallet {
+    let mut st = wallet_with(nu8_network(), &[Received::Orchard(NOTE_VALUE)]);
+    let account = seed_account(&st);
+    let signer = SeedPqSigner::new(test_seed(&st)).unwrap();
+    let request = st
+        .wallet()
+        .pq_p2sh_receiver_request(account)
+        .unwrap()
+        .expect("a fresh account lacks its receivers");
+    let start = *request.indices().start();
+    let receivers = (start.to_u32()..=request.indices().end().to_u32())
+        .map(|i| {
+            let origin = PqKeyOrigin::zip333(
+                st.network().network_type(),
+                zip32::AccountId::ZERO,
+                Scope::External,
+                PqKeyIndex::from_u32(i).unwrap(),
+                Scheme::BONSAI,
+                KeyMode::default(),
+            );
+            pq_receiver(&signer.public_key(&origin).unwrap())
+        })
+        .collect::<Vec<_>>();
+    st.wallet_mut()
+        .store_pq_p2sh_receivers(account, start, &receivers)
+        .unwrap();
+    let address = pq_address(st.wallet_mut().db_mut(), &nu8_network(), account)
+        .unwrap()
+        .expect("the account has a stored receiver to issue");
+    let recipient = Address::from(address).to_zcash_address(st.network());
+    pay_everything_to(&mut st, recipient);
+    st
+}
+
+/// Runs [`register_missing_pq_spending_key`] for `account` with `seed`.
+fn register_missing(
+    st: &mut TestWallet,
+    account: AccountUuid,
+    seed: &SecretVec<u8>,
+) -> Result<bool, PqSpendError> {
+    register_missing_pq_spending_key(st.wallet_mut().db_mut(), &nu8_network(), account, seed)
+}
+
 /// The post-quantum balance of `account` that the wallet reports as spendable.
 fn pq_spendable(st: &TestWallet, account: AccountUuid) -> Zatoshis {
     let summary = st
@@ -444,4 +490,64 @@ fn a_hardware_account_never_selects_its_post_quantum_coin() {
         1,
         "so only the policy keeps the hardware account's proposal off the coin"
     );
+}
+
+#[test]
+fn a_change_receiver_failure_is_not_a_missing_key() {
+    let error = DataApiError::<
+        Infallible,
+        Infallible,
+        Infallible,
+        Infallible,
+        Infallible,
+        Infallible,
+    >::PqChangeReceiverUnavailable;
+
+    assert!(PqSpendError::of_create_error(&error).is_none());
+}
+
+#[test]
+fn a_key_missing_from_an_earlier_provisioning_is_registered_for_later_proposals() {
+    let mut st = wallet_with_unregistered_pq_coin();
+    let account = seed_account(&st);
+    assert!(
+        propose_payment(&mut st, account).is_err(),
+        "precondition: without its key the post-quantum coin is not selected"
+    );
+
+    let seed = test_seed(&st);
+    assert!(register_missing(&mut st, account, &seed).unwrap());
+
+    let proposal = propose_payment(&mut st, account).expect("the post-quantum coin now funds it");
+    assert_eq!(pq_inputs(&proposal), 1);
+    assert!(
+        !register_missing(&mut st, account, &seed).unwrap(),
+        "a registered key is not registered again"
+    );
+}
+
+#[test]
+fn nothing_is_registered_for_another_seed_or_an_account_without_receivers() {
+    let mut st = wallet_with_unregistered_pq_coin();
+    let account = seed_account(&st);
+
+    assert!(!register_missing(&mut st, account, &SecretVec::new(vec![7u8; 32])).unwrap());
+    assert!(
+        propose_payment(&mut st, account).is_err(),
+        "another seed registers no key"
+    );
+
+    let mut fresh = wallet_with(nu8_network(), &[]);
+    let fresh_account = seed_account(&fresh);
+    let fresh_seed = test_seed(&fresh);
+    assert!(!register_missing(&mut fresh, fresh_account, &fresh_seed).unwrap());
+}
+
+#[test]
+fn a_provisioned_account_has_nothing_to_register() {
+    let mut st = wallet_with_own_pq_coin();
+    let account = seed_account(&st);
+    let seed = test_seed(&st);
+
+    assert!(!register_missing(&mut st, account, &seed).unwrap());
 }

@@ -1,7 +1,9 @@
 package com.zodl.slipstream.internal.spend
 
+import cash.z.ecc.android.sdk.exception.TransactionEncoderException
 import cash.z.ecc.android.sdk.fixture.AccountFixture
 import cash.z.ecc.android.sdk.internal.Backend
+import cash.z.ecc.android.sdk.internal.jni.SeedSpendException
 import cash.z.ecc.android.sdk.internal.model.ProposalUnsafe
 import cash.z.ecc.android.sdk.internal.transaction.MigrationTransactionMarks
 import cash.z.ecc.android.sdk.model.Account
@@ -90,6 +92,21 @@ class SlipstreamBroadcasterTest {
                 assertNotNull(passedSeed),
                 "the transient seed copy must be wiped even when the backend throws"
             )
+        }
+
+    @Test
+    fun createProposedTransactionsMapsASeedMismatchToTheTypedException() =
+        runBlocking {
+            val fixture = Fixture()
+            val mismatch = SeedSpendException(SeedSpendException.SEED_MISMATCH, "another seed")
+            `when`(fixture.backendCreation()).thenThrow(mismatch)
+
+            val thrown =
+                assertFailsWith<TransactionEncoderException.SeedMismatchException> {
+                    fixture.broadcaster.createProposedTransactions(fixture.proposal, fixture.account, fixture.seed)
+                }
+
+            assertSame(mismatch, thrown.cause)
         }
 
     @Test

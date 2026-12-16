@@ -14,6 +14,11 @@ data class AccountBalance(
      *
      * An unconfirmed coin counts as [PqTransparentBalance.spendable] as soon as the wallet sees it, and only value an
      * in-flight proposal locks is [PqTransparentBalance.pending].
+     *
+     * So [PqTransparentBalance.spendable] can hold value a proposal cannot select yet: unconfirmed coins, coins with
+     * fewer confirmations than the proposal's confirmations policy asks for, and coins at a receiver whose spending
+     * key the wallet has not registered (see `Synchronizer.provisionPqReceivers`). A payment that needs that value
+     * fails with `TransactionEncoderException.InsufficientFundsException` until it can be selected.
      */
     val pqTransparent: PqTransparentBalance = PqTransparentBalance.ZERO
 ) {

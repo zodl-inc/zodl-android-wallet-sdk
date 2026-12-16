@@ -17,7 +17,7 @@ use secrecy::{ExposeSecret, SecretVec};
 use transparent::bundle::pq::{Scheme, bonsai::KeyMode};
 use zcash_client_backend::{
     data_api::{
-        Account, AccountSource, WalletRead,
+        Account, AccountSource, WalletRead, WalletWrite,
         error::Error as DataApiError,
         wallet::{
             SpendingKeys,
@@ -26,16 +26,18 @@ use zcash_client_backend::{
     },
     proposal::Proposal,
 };
-use zcash_client_sqlite::{AccountUuid, error::SqliteClientError};
+use zcash_client_sqlite::{AccountUuid, WalletDb, error::SqliteClientError, util::Clock};
 use zcash_keys::{
     address::TransparentReceiver,
     keys::{
         UnifiedSpendingKey,
-        transparent::pq::{PqDerivationError, PqKeyOrigin, PqSignError, SeedPqSigner},
+        transparent::pq::{PqDerivationError, PqKeyIndex, PqKeyOrigin, PqSignError, SeedPqSigner},
     },
 };
 use zcash_protocol::consensus::Parameters;
 use zip32::{Scope, fingerprint::SeedFingerprint};
+
+use super::receivers::{PqReceiversError, index_zero_key_registered, index_zero_public_key};
 
 #[cfg(test)]
 mod tests;
@@ -95,15 +97,17 @@ impl PqSpendError {
     }
 
     /// The failure that `error`, returned while the transactions of a proposal were built, is
-    /// when it concerns the post-quantum inputs, or `None` for any other failure.
+    /// when it concerns the keys of the post-quantum inputs, or `None` for any other failure.
+    ///
+    /// A proposal whose post-quantum change has no receiver to go to
+    /// (`PqChangeReceiverUnavailable`) is not a missing key, so it stays a generic failure.
     pub(crate) fn of_create_error<DE, TE, SE, FE, CE, N>(
         error: &DataApiError<DE, TE, SE, FE, CE, N>,
     ) -> Option<Self> {
         match error {
             DataApiError::PqSpendingDataUnavailable(_)
             | DataApiError::PqSignerNotConfigured
-            | DataApiError::PqSigningKeyUnavailable(_)
-            | DataApiError::PqChangeReceiverUnavailable => Some(Self::PqKeyUnavailable),
+            | DataApiError::PqSigningKeyUnavailable(_) => Some(Self::PqKeyUnavailable),
             DataApiError::PqSigner(error) => match error.downcast_ref::<PqSignError>() {
                 Some(PqSignError::KeyMismatch) => Some(Self::PqKeyUnavailable),
                 _ => Some(Self::PqSigningFailed),
@@ -150,6 +154,12 @@ impl From<SqliteClientError> for PqSpendError {
             SqliteClientError::AccountUnknown => Self::UnknownAccount,
             e => Self::Wallet(e),
         }
+    }
+}
+
+impl From<rusqlite::Error> for PqSpendError {
+    fn from(e: rusqlite::Error) -> Self {
+        Self::Wallet(SqliteClientError::DbError(e))
     }
 }
 
@@ -239,4 +249,76 @@ where
     }
 
     Ok(SpendingKeys::from_unified_spending_key(usk).with_pq_signer(signer))
+}
+
+/// Registers the spending key of the post-quantum receiver of `account` at external key index
+/// zero when the wallet holds that receiver without its key.
+///
+/// A wallet whose receivers were provisioned before the SDK registered that key holds its
+/// post-quantum coins with no registered key, and `zcash_client_backend` selects no coin without
+/// one, so they were never spendable. Registering the key here, from the seed of a send, makes
+/// them selectable by the proposals made after it. It cannot add them to the proposal being
+/// built, which was made before; that is why apps call `provisionPqReceivers` once after the
+/// update, which registers the key as well.
+///
+/// Preconditions: None.
+///
+/// Inputs:
+/// - `db`: the wallet.
+/// - `params`: the network the key is derived for.
+/// - `account`: the account of the proposal being built.
+/// - `seed`: the seed of the send. A copy of it is held in a [`SecretVec`] while the key is
+///   derived, and so erased when this returns; neither reaches a log or an error.
+///
+/// Outputs: `Ok(true)` when the key was registered, `Ok(false)` when there was nothing to do: an
+/// unknown account, one not derived from a seed, a seed that is not the account's (the build
+/// that follows reports it), no receiver at index zero, or its key registered already. Errors:
+/// `Derivation` or `Wallet`.
+///
+/// Side effects: one database transaction reads the account and whether the key is registered.
+/// Only when it is not, the key is derived with no transaction open, then registered with
+/// [`WalletWrite::register_pq_spending_key`] in a second one.
+pub(crate) fn register_missing_pq_spending_key<PDb, P, CL, R>(
+    db: &mut WalletDb<rusqlite::Connection, PDb, CL, R>,
+    params: &P,
+    account: AccountUuid,
+    seed: &SecretVec<u8>,
+) -> Result<bool, PqSpendError>
+where
+    PDb: Parameters,
+    P: Parameters,
+    CL: Clock,
+    R: rand::Rng,
+{
+    let account_index = db.transactionally_with_extension(|wdb, ext| {
+        let Some(account) = wdb.get_account(account)? else {
+            return Ok::<_, PqSpendError>(None);
+        };
+        let AccountSource::Derived { derivation, .. } = account.source() else {
+            return Ok(None);
+        };
+        if SeedFingerprint::from_seed(seed.expose_secret()).as_ref()
+            != Some(derivation.seed_fingerprint())
+        {
+            return Ok(None);
+        }
+        let registered = index_zero_key_registered(ext, account.id())?;
+        Ok((registered == Some(false)).then(|| derivation.account_index()))
+    })?;
+    let Some(account_index) = account_index else {
+        return Ok(false);
+    };
+    let public_key = index_zero_public_key(
+        SecretVec::new(seed.expose_secret().clone()),
+        params,
+        account_index,
+    )
+    .map_err(|e| match e {
+        PqReceiversError::Wallet(e) => PqSpendError::Wallet(e),
+        e => PqSpendError::Derivation(e.to_string()),
+    })?;
+    db.transactionally(|wdb| {
+        wdb.register_pq_spending_key(account, PqKeyIndex::ZERO, public_key, KeyMode::default())
+    })?;
+    Ok(true)
 }

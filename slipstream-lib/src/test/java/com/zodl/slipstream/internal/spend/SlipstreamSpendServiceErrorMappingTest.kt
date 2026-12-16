@@ -5,6 +5,7 @@ import cash.z.ecc.android.sdk.exception.TransactionEncoderException
 import cash.z.ecc.android.sdk.internal.Backend
 import cash.z.ecc.android.sdk.internal.jni.ProposalInsufficientFundsException
 import cash.z.ecc.android.sdk.internal.jni.ProposalRejectedException
+import cash.z.ecc.android.sdk.internal.jni.SeedSpendException
 import cash.z.ecc.android.sdk.internal.model.ProposalUnsafe
 import cash.z.ecc.android.sdk.model.Account
 import cash.z.ecc.android.sdk.model.AccountUuid
@@ -16,6 +17,7 @@ import cash.z.ecc.android.sdk.model.ZcashNetwork
 import co.electriccoin.lightwallet.client.CombinedWalletClient
 import com.zodl.slipstream.internal.SlipstreamEngine
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import org.mockito.Mockito.mock
@@ -237,6 +239,25 @@ class SlipstreamSpendServiceErrorMappingTest {
             assertSame(refusal, exception.cause)
         }
     }
+
+    @Test
+    fun createProposedTransactionsMapsASeedMismatchToTheTypedException() =
+        runBlocking {
+            val backend = mock(Backend::class.java)
+            val proposal = proposal(transactionCount = 1)
+            val seed = byteArrayOf(5, 6, 7, 8)
+            val mismatch = SeedSpendException(SeedSpendException.SEED_MISMATCH, "another seed")
+            `when`(backend.proposalRequiresSaplingProofs(proposal.toUnsafe())).thenReturn(false)
+            `when`(backend.createProposedTransactions(proposal.toUnsafe(), account.accountUuid.value, seed))
+                .thenThrow(mismatch)
+
+            val thrown =
+                assertFailsWith<TransactionEncoderException.SeedMismatchException> {
+                    service(backend).createProposedTransactions(proposal, account, FirstClassByteArray(seed)).toList()
+                }
+
+            assertSame(mismatch, thrown.cause)
+        }
 
     @Test
     fun createPcztFromProposalRejectsMultiStepProposalsBeforeTouchingTheBackend() =

@@ -105,6 +105,75 @@ fn store(st: &mut TestWallet, derived: &mut DerivedReceivers) -> Result<(), PqRe
     )
 }
 
+/// Whether the key of index zero of the test account is registered, as
+/// [`provision_pq_receivers`] reads it.
+fn key_registered(st: &mut TestWallet) -> Option<bool> {
+    let account = seed_account(st);
+    st.wallet_mut()
+        .db_mut()
+        .transactionally_with_extension(|_, ext| index_zero_key_registered(ext, account))
+        .unwrap()
+}
+
+/// Stores the receivers the test account requests without registering any key, as a wallet
+/// provisioned before the SDK registered the key of index zero holds them.
+fn store_without_key(st: &mut TestWallet) {
+    let account = seed_account(st);
+    let (_, request) = pending(st);
+    let derived = derived_for(st, request.indices());
+    let receivers = derived.values().map(pq_receiver).collect::<Vec<_>>();
+    st.wallet_mut()
+        .store_pq_p2sh_receivers(account, *request.indices().start(), &receivers)
+        .unwrap();
+}
+
+#[test]
+fn the_key_of_index_zero_is_read_as_registered_only_once_provisioned() {
+    let mut st = scanned_wallet();
+    assert_eq!(key_registered(&mut st), None, "no receiver is stored yet");
+
+    provision(&mut st).unwrap();
+
+    assert_eq!(key_registered(&mut st), Some(true));
+}
+
+#[test]
+fn provisioning_registers_the_key_of_receivers_stored_without_it() {
+    let mut st = scanned_wallet();
+    store_without_key(&mut st);
+    assert!(!missing_receivers(&st));
+    assert_eq!(key_registered(&mut st), Some(false));
+
+    provision(&mut st).unwrap();
+
+    assert_eq!(key_registered(&mut st), Some(true));
+}
+
+#[test]
+fn a_provisioned_account_is_provisioned_again_without_deriving() {
+    let mut st = scanned_wallet();
+    provision(&mut st).unwrap();
+    let account = seed_account(&st);
+    let seed = test_seed(&st);
+
+    let (_, request, key_registered) = st
+        .wallet_mut()
+        .db_mut()
+        .transactionally_with_extension(|wdb, ext| {
+            let (index, request) = pending_request(wdb, &nu8_network(), account, &seed)?;
+            Ok::<_, PqReceiversError>((index, request, index_zero_key_registered(ext, account)?))
+        })
+        .unwrap();
+
+    assert_eq!(request, None);
+    assert_eq!(
+        key_registered,
+        Some(true),
+        "so provisioning returns before it derives a key"
+    );
+    provision(&mut st).unwrap();
+}
+
 #[test]
 fn a_provisioned_account_gets_a_post_quantum_only_address_from_its_seed() {
     let mut st = scanned_wallet();

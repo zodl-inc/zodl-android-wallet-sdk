@@ -4,7 +4,9 @@ package com.zodl.slipstream.internal.spend
 
 import cash.z.ecc.android.sdk.Broadcaster
 import cash.z.ecc.android.sdk.internal.Backend
+import cash.z.ecc.android.sdk.internal.ext.asSeedSpendException
 import cash.z.ecc.android.sdk.internal.ext.clearContents
+import cash.z.ecc.android.sdk.internal.jni.SeedSpendException
 import cash.z.ecc.android.sdk.internal.transaction.submitTransaction
 import cash.z.ecc.android.sdk.model.Account
 import cash.z.ecc.android.sdk.model.CreatedTransaction
@@ -85,6 +87,8 @@ internal class SlipstreamBroadcaster(
                     discardOvk = ovkPolicy == OvkPolicy.Discard,
                     sizeBound = sizeBound.toBackendEncoding()
                 )
+            } catch (e: SeedSpendException) {
+                throw e.asSeedSpendException() ?: e
             } finally {
                 seedBytes.clearContents()
             }

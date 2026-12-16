@@ -89,7 +89,8 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `createProposedTransactions(proposal, account, seed)` when the seed is not the account's (also for a Ledger or
   Keystone account, which records the hardware wallet's seed), the account records no derivation from a seed (a
   view-only account), a post-quantum coin of the proposal has no key the seed derives, or the post-quantum signer
-  fails. None of them carries the seed.
+  fails. None of them carries the seed. `SlipstreamSynchronizer` and its `Broadcaster` throw the same typed
+  exceptions.
 - `TransactionEncoderException.PqMigration*Exception` for the typed failures of a PQ migration proposal.
 - `WalletAddress.PqTransparent` wraps an encoded post-quantum transparent address (not validated yet).
 - `RustLayerException.SingleUseAddressGapLimitReachedException`: `Synchronizer.getSingleUseTransparentAddress` throws
@@ -229,8 +230,11 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`TransparentSpendPolicy::any_account_pq_receiver`), so `supportsPqSpending` is `true` for both. A proposal for a
   hardware-wallet or view-only account never selects them. `proposeSendMax` still spends shielded funds only.
   `provisionPqReceivers` now also registers the spending key of the account's post-quantum receiver at index 0, the
-  only one the SDK provisions; until it has run again after this update, a wallet provisioned before it does not
-  select its post-quantum coins.
+  only one the SDK provisions. A wallet provisioned before this update holds that receiver without the key, so its
+  post-quantum coins are not selected: call `provisionPqReceivers` once after the update, for example when the wallet
+  is unlocked. It derives nothing when the receivers are stored and the key is registered, so calling it on every
+  unlock is cheap. `createProposedTransactions(proposal, account, seed)` registers the missing key too, but only
+  proposals made after it can select those coins. `proposeSendMax` and shielding never include post-quantum funds.
 - `TransactionPool` has a new `PQ_TRANSPARENT` value, so an exhaustive `when` over it needs a branch.
 - `RustLayerException` has new subclasses, `SingleUseAddressGapLimitReachedException`,
   `QuantumSafeConditionsException` and `ProvisionPqReceiversException`, so an exhaustive `when` over it stops

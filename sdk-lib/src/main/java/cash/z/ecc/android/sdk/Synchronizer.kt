@@ -230,10 +230,13 @@ interface Synchronizer {
     /**
      * Whether proposals for payments of a software (seed-derived) account may spend its PQ transparent funds, when
      * the shielded funds do not cover them. While it is `false`, spendable values and proposals leave PQ transparent
-     * funds out. Hardware (Keystone, Ledger) and view-only accounts never spend them, whatever this says.
+     * funds out. It describes the synchronizer, for the account kind that can spend PQ funds: a software account.
+     * Hardware (Keystone, Ledger) and view-only accounts never spend them, whatever this says, so check the account
+     * kind as well before offering a PQ spend.
      *
-     * `SdkSynchronizer` returns `true`: its proposals select PQ coins after the shielded funds, and
-     * [createProposedTransactions] signs them with the seed.
+     * `SdkSynchronizer` returns `true`: its payment proposals select PQ coins after the shielded funds, and
+     * [createProposedTransactions] signs them with the seed. [proposeSendMax] and [proposeShielding] never include PQ
+     * funds, whatever this says.
      */
     val supportsPqSpending: Boolean
         get() = false
@@ -527,6 +530,13 @@ interface Synchronizer {
      * only, is not kept and is never logged. Calling this again is harmless: it stores only the receivers the wallet
      * does not have yet. The receivers are derived under ZIP 333 and stored atomically: a failed call stores nothing.
      *
+     * It also registers the spending key of the receiver at index 0, without which proposals do not select the PQ
+     * coins paid to it. A wallet provisioned before this SDK registered that key holds the receiver without it, so
+     * call this once after updating the SDK, for example when the wallet is unlocked. When the receivers are stored
+     * and the key is registered, the call derives nothing, so calling it on every unlock is cheap.
+     * [createProposedTransactions] registers a missing key as well, but the proposal it builds was made without those
+     * coins; only later proposals can select them.
+     *
      * The SDK's own synchronizer provisions only while the move is available for [account]
      * ([getQuantumSafeConditions] all hold, and the SDK can build the move); until librustzcash tracks post-quantum
      * coins it always throws [TransactionEncoderException.PqMigrationNotActiveException], and so does the default
@@ -715,7 +725,9 @@ interface Synchronizer {
      * Only funds that are spendable now are swept: notes that do not yet have enough
      * confirmations under the default confirmations policy are left where they are and stay
      * in the account. Transparent funds are not swept; shield them first with
-     * [proposeShielding].
+     * [proposeShielding]. Post-quantum transparent funds ([AccountBalance.pqTransparent]) are
+     * never swept either, even when [supportsPqSpending] is `true`, and shielding does not
+     * include them.
      *
      * The default implementation throws [UnsupportedOperationException]; SDK-backed
      * synchronizers override it.
