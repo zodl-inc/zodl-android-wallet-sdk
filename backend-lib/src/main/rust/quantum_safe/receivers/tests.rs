@@ -368,20 +368,13 @@ fn conditions_that_stop_holding_before_the_store_store_nothing() {
     assert_eq!(pending(&st).1, request, "nothing is stored");
 }
 
-/// UPSTREAM(lrz): post-quantum wallet coins (zcash/librustzcash#3614). The move to the account's
-/// own post-quantum address builds, but the wallet records its output only as a payment to an
-/// outside address: once mined, the moved value is gone from the account's balance. This is why
-/// the Kotlin SDK keeps the move unavailable. When this test fails because the wallet records the
-/// moved value as its own, upstream tracks post-quantum coins and the move can be reconsidered.
-///
-/// The test checks both the balance and that the wallet's history of the move counts no output
-/// the wallet owns, because `AccountBalance::total` need not include a post-quantum balance once
-/// upstream adds one. (`WalletRead::get_received_outputs` is no such check: it lists every output
-/// of the transaction, the payment included.)
-/// Revisit both checks on every bump of the librustzcash pin: a new balance field or another way
-/// of recording the output can make this test pass although the wallet tracks the moved value.
+/// A payment to the account's own post-quantum address builds with the account's spending key
+/// alone (a post-quantum output needs no post-quantum key), and once mined the wallet keeps the
+/// paid value as its own post-quantum coin (zcash/librustzcash#3649, #3668): the account balance
+/// still holds it, in the post-quantum part the SDK reports as `AccountBalance.pqTransparent`, and
+/// the wallet's history of the transaction counts it as received.
 #[test]
-fn a_move_to_the_own_post_quantum_address_leaves_the_balance_until_upstream_tracks_pq_coins() {
+fn a_payment_to_the_own_post_quantum_address_stays_in_the_balance() {
     let mut st = wallet_with(nu8_network(), &[Received::Orchard(NOTE_VALUE)]);
     provision(&mut st).unwrap();
     let address = address(&mut st).unwrap().unwrap();
@@ -410,7 +403,7 @@ fn a_move_to_the_own_post_quantum_address_leaves_the_balance_until_upstream_trac
         &proposal,
         None,
     )
-    .expect("a seed account builds the move without any post-quantum key");
+    .expect("a seed account builds the payment without any post-quantum key");
     let txid = *txids.first();
 
     let tx = st.wallet().get_transaction(txid).unwrap().unwrap();
@@ -419,7 +412,7 @@ fn a_move_to_the_own_post_quantum_address_leaves_the_balance_until_upstream_trac
     assert_eq!(
         outputs[0].commitment().as_bytes(),
         address.pq_p2sh().unwrap().commitment(),
-        "the move pays the account's own post-quantum receiver"
+        "the payment pays the account's own post-quantum receiver"
     );
 
     let (height, _) = st.generate_next_block_including(txid);
@@ -432,19 +425,23 @@ fn a_move_to_the_own_post_quantum_address_leaves_the_balance_until_upstream_trac
         .account_balances()
         .get(&seed_account(&st))
         .expect("the account has a balance");
+    let paid = outputs[0].value();
     assert_eq!(
-        balance.total(),
-        zcash_protocol::value::Zatoshis::ZERO,
-        "the moved value is not in the account's balance"
+        crate::pq_balance::PqTransparentBalance::of(balance)
+            .unwrap()
+            .spendable(),
+        paid,
+        "the paid value is the account's post-quantum balance"
     );
+    assert_eq!(balance.total(), paid, "and all of the account's balance");
     let history = st.wallet().get_tx_history().unwrap();
     let summary = history
         .iter()
         .find(|summary| summary.txid() == txid)
-        .expect("the move is in the wallet's history");
+        .expect("the payment is in the wallet's history");
     assert_eq!(
-        (summary.received_note_count(), summary.total_received()),
-        (0, zcash_protocol::value::Zatoshis::ZERO),
-        "the wallet owns no output of the move"
+        summary.total_received(),
+        paid,
+        "the wallet owns the post-quantum output"
     );
 }

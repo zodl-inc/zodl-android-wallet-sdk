@@ -42,7 +42,7 @@ use zcash_address::{
     unified::{self, Container, Encoding, Item as _},
 };
 use zcash_client_backend::{
-    address::{Address, TransparentReceiver, UnifiedAddress},
+    address::{Address, Receiver, TransparentReceiver, UnifiedAddress},
     data_api::{
         Account, AccountBalance, AccountBirthday, AccountPurpose, AccountSource, BirthdayError,
         CoinbaseFilter, InputSource, OutputStatusFilter, SeedRelevance, TransactionDataRequest,
@@ -2276,9 +2276,9 @@ fn encode_account_balance<'a>(
         ZatBalance::from(balance.ironwood_balance().value_pending_spendability());
     let ironwood_locked = ZatBalance::from(balance.ironwood_balance().locked_value());
 
-    // The post-quantum coins are part of upstream's unshielded total; they are reported on their
-    // own and left out of it, so that each coin counts once and none is offered for shielding.
-    let unshielded = ZatBalance::from(pq_balance::unshielded_excluding_pq(balance, pq));
+    // Upstream reports the post-quantum coins on their own, outside the unshielded balance, so
+    // each coin counts once and none is offered for shielding.
+    let unshielded = ZatBalance::from(balance.unshielded_balance().total());
     let pq_transparent_spendable = ZatBalance::from(pq.spendable());
     let pq_transparent_pending = ZatBalance::from(pq.pending());
 
@@ -2315,20 +2315,20 @@ fn encode_account_balance<'a>(
 fn encode_wallet_summary<'a>(
     env: &mut JNIEnv<'a>,
     summary: WalletSummary<AccountUuid>,
-    pq_balances: &pq_balance::PqTransparentBalances,
 ) -> anyhow::Result<JObject<'a>> {
-    let account_balances = summary.account_balances().iter().collect::<Vec<_>>();
+    let account_balances = summary
+        .account_balances()
+        .iter()
+        .map(|(account_uuid, balance)| {
+            pq_balance::PqTransparentBalance::of(balance).map(|pq| (account_uuid, balance, pq))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
 
     let account_balances = utils::rust_vec_to_java(
         env,
         account_balances,
         JNI_ACCOUNT_BALANCE,
-        |env, (account_uuid, balance)| {
-            let pq = pq_balances
-                .get(account_uuid)
-                .unwrap_or(&pq_balance::PqTransparentBalance::ZERO);
-            encode_account_balance(env, account_uuid, balance, pq)
-        },
+        |env, (account_uuid, balance, pq)| encode_account_balance(env, account_uuid, balance, &pq),
     )?;
 
     let (recovery_progress_numerator, recovery_progress_denominator) =
@@ -2387,11 +2387,7 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_getWallet
             .get_wallet_summary(confirmations_policy)
             .map_err(|e| anyhow!("Error while fetching scan progress: {}", e))?
         {
-            Some(summary) => {
-                let pq_balances =
-                    pq_balance::pq_transparent_balances(&db_data, &summary, confirmations_policy)?;
-                Ok(encode_wallet_summary(env, summary, &pq_balances)?.into_raw())
-            }
+            Some(summary) => Ok(encode_wallet_summary(env, summary)?.into_raw()),
             None => Ok(ptr::null_mut()),
         }
     });
@@ -2651,22 +2647,7 @@ fn encode_transaction_data_request<'a>(
             let tx_status_filter = txs.tx_status_filter();
             let output_status_filter = txs.output_status_filter();
 
-            let taddr = match address {
-                TransparentReceiver::Legacy(TransparentAddress::PublicKeyHash(data)) => {
-                    ZcashAddress::from_transparent_p2pkh(net, data)
-                }
-                TransparentReceiver::Legacy(TransparentAddress::ScriptHash(data)) => {
-                    ZcashAddress::from_transparent_p2sh(net, data)
-                }
-                TransparentReceiver::PqP2sh(_) => {
-                    // `transactionDataRequests` drops these before encoding; not quite the right
-                    // error, but a post-quantum receiver has no address to put in the object.
-                    return Err(jni::errors::Error::WrongJValueType(
-                        "post-quantum P2SH receiver",
-                        "P2PKH or P2SH receiver",
-                    ));
-                }
-            };
+            let taddr = history_lookup_address(net, &address);
 
             let request_at = request_at.map_or(-1, |t| {
                 t.duration_since(UNIX_EPOCH)
@@ -2729,23 +2710,19 @@ fn encode_transaction_data_request<'a>(
     }
 }
 
-/// Whether the SDK can serve `request` through lightwalletd.
-///
-/// A post-quantum P2SH receiver has no address lightwalletd can be queried with, so its
-/// `TransactionsInvolvingAddress` requests are dropped, as upstream's `sync` and the Slipstream
-/// engine do. The wallet database asks only for P2PKH and P2SH receivers today.
-fn lightwalletd_can_serve(request: &TransactionDataRequest) -> bool {
-    match request {
-        TransactionDataRequest::TransactionsInvolvingAddress(txs) => {
-            let legacy = txs.address().is_legacy();
-            if !legacy {
-                tracing::warn!(
-                    "Skipping a TransactionsInvolvingAddress request for a post-quantum P2SH receiver"
-                );
-            }
-            legacy
+/// The address lightwalletd's `GetTaddressTransactions` is asked about for the history of
+/// `receiver` (zcash/librustzcash#3669): the transparent address of a P2PKH or P2SH receiver, and
+/// for a post-quantum P2SH receiver the Revision 2 unified address that holds only that receiver,
+/// as upstream's `TransactionsInvolvingAddress::lookup_address` encodes it.
+fn history_lookup_address(net: NetworkType, receiver: &TransparentReceiver) -> ZcashAddress {
+    match receiver {
+        TransparentReceiver::Legacy(TransparentAddress::PublicKeyHash(data)) => {
+            ZcashAddress::from_transparent_p2pkh(net, *data)
         }
-        _ => true,
+        TransparentReceiver::Legacy(TransparentAddress::ScriptHash(data)) => {
+            ZcashAddress::from_transparent_p2sh(net, *data)
+        }
+        TransparentReceiver::PqP2sh(receiver) => Receiver::PqP2sh(*receiver).to_zcash_address(net),
     }
 }
 
@@ -2765,10 +2742,7 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_transacti
 
         let ranges = db_data
             .transaction_data_requests()
-            .map_err(|e| anyhow!("Error while fetching transaction data requests: {}", e))?
-            .into_iter()
-            .filter(lightwalletd_can_serve)
-            .collect::<Vec<_>>();
+            .map_err(|e| anyhow!("Error while fetching transaction data requests: {}", e))?;
 
         let net = network.network_type();
 
@@ -2786,49 +2760,52 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_transacti
 #[cfg(test)]
 mod transaction_data_request_tests {
     use transparent::address::TransparentAddress;
-    use zcash_address::unified::{PqP2shReceiver, PqScheme};
-    use zcash_client_backend::{
-        address::TransparentReceiver,
-        data_api::{OutputStatusFilter, TransactionDataRequest, TransactionStatusFilter},
+    use zcash_address::{
+        ToAddress, ZcashAddress,
+        unified::{self, Container, Encoding, PqP2shReceiver, PqScheme},
     };
-    use zcash_protocol::{TxId, consensus::BlockHeight};
+    use zcash_client_backend::address::TransparentReceiver;
+    use zcash_protocol::consensus::NetworkType;
 
-    use super::lightwalletd_can_serve;
+    use super::history_lookup_address;
 
-    fn involving(address: impl Into<TransparentReceiver>) -> TransactionDataRequest {
-        TransactionDataRequest::transactions_involving_address(
-            address,
-            BlockHeight::from_u32(10),
-            None,
-            None,
-            TransactionStatusFilter::All,
-            OutputStatusFilter::All,
-        )
+    /// The history of a P2PKH or P2SH receiver is looked up by its transparent address.
+    #[test]
+    fn a_legacy_receiver_is_looked_up_by_its_transparent_address() {
+        let net = NetworkType::Test;
+        let p2pkh = TransparentReceiver::Legacy(TransparentAddress::PublicKeyHash([1; 20]));
+        let p2sh = TransparentReceiver::Legacy(TransparentAddress::ScriptHash([2; 20]));
+
+        assert_eq!(
+            history_lookup_address(net, &p2pkh),
+            ZcashAddress::from_transparent_p2pkh(net, [1; 20])
+        );
+        assert_eq!(
+            history_lookup_address(net, &p2sh),
+            ZcashAddress::from_transparent_p2sh(net, [2; 20])
+        );
     }
 
-    /// `transactionDataRequests` hands Kotlin only requests lightwalletd can answer: the requests
-    /// for P2PKH and P2SH receivers and every transaction request stay, the request for a
-    /// post-quantum P2SH receiver is dropped.
+    /// The history of a post-quantum receiver is looked up by the Revision 2 unified address that
+    /// holds that receiver and nothing else (zcash/librustzcash#3669).
     #[test]
-    fn only_the_requests_for_a_post_quantum_receiver_are_dropped() {
-        let p2pkh = involving(TransparentAddress::PublicKeyHash([1; 20]));
-        let p2sh = involving(TransparentAddress::ScriptHash([2; 20]));
-        let pq = involving(PqP2shReceiver::from_parts(PqScheme::BONSAI, [3; 32]));
-        let status = TransactionDataRequest::GetStatus(TxId::from_bytes([4; 32]));
-        let enhancement = TransactionDataRequest::Enhancement(TxId::from_bytes([5; 32]));
+    fn a_post_quantum_receiver_is_looked_up_by_its_own_unified_address() {
+        let receiver = PqP2shReceiver::from_parts(PqScheme::BONSAI, [3; 32]);
 
-        let kept = [
-            p2pkh.clone(),
-            pq,
-            p2sh.clone(),
-            status.clone(),
-            enhancement.clone(),
-        ]
-        .into_iter()
-        .filter(lightwalletd_can_serve)
-        .collect::<Vec<_>>();
+        let encoded =
+            history_lookup_address(NetworkType::Test, &TransparentReceiver::PqP2sh(receiver))
+                .encode();
 
-        assert_eq!(kept, vec![p2pkh, p2sh, status, enhancement]);
+        let (net, revision, address) =
+            unified::Address::decode(&encoded).expect("a unified address");
+        assert_eq!(net, NetworkType::Test);
+        assert_eq!(revision, unified::Revision::R2);
+        assert_eq!(
+            address.items(),
+            vec![unified::Receiver::PqP2sh(receiver)],
+            "only the post-quantum receiver"
+        );
+        assert!(address.metadata_items().is_empty(), "and no metadata");
     }
 }
 

@@ -222,17 +222,22 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `pq_external_addresses` (the addresses table admits post-quantum receivers) and `pq_transparent_coins` (the
     transparent outputs table admits post-quantum coins), run on the first open. Like the earlier one they are
     irreversible: older builds can no longer open a database a build with them has opened.
-  - The wallet stores the coins paid to the account's post-quantum transparent receivers, and upstream counts them in
-    the account's unshielded balance. `SdkSynchronizer` and `SlipstreamSynchronizer` now report them in
-    `AccountBalance.pqTransparent` and leave them out of `AccountBalance.unshielded`, so each coin counts once, as
-    transparent and spendable funds, and never as funds to shield: `proposeShielding` shields only the funds at P2PKH
-    and P2SH receivers. An unconfirmed post-quantum coin counts as `pqTransparent.spendable` as soon as the wallet sees
-    it; `pqTransparent.pending` holds only value an in-flight proposal locks, and `SlipstreamSynchronizer` moves the
-    spendable part to pending while the chain tip is stale, as it does for the shielded pools. The wallet cannot spend
-    post-quantum coins yet (https://github.com/zcash/librustzcash/issues/3540), so a send that needs them fails.
-  - Fetching UTXOs and the transactions of an address from lightwalletd covers only P2PKH and P2SH receivers: a
-    post-quantum receiver has no address lightwalletd can be queried with, so the wallet's requests for one are
-    dropped, as upstream's own sync does.
+  - The wallet stores the coins paid to the account's post-quantum transparent receivers.
+    `SdkSynchronizer` and `SlipstreamSynchronizer` report them in `AccountBalance.pqTransparent` and leave them out of
+    `AccountBalance.unshielded`, so each coin counts once, as transparent and spendable funds, and never as funds to
+    shield: `proposeShielding` shields only the funds at P2PKH and P2SH receivers. A post-quantum coin that is not
+    locked counts as `pqTransparent.spendable` as soon as the wallet sees it, confirmed or not;
+    `pqTransparent.pending` holds only value an in-flight proposal locks, and `SlipstreamSynchronizer` moves the
+    spendable part to pending while the chain tip is stale, as it does for the shielded pools. A post-quantum coin
+    below the marginal fee is in neither. Proposals for sends (`proposeTransfer`, `proposeSendMax`,
+    `proposeFulfillingPaymentUri`) do not spend post-quantum coins, so a send that needs them fails with insufficient
+    funds.
+  - UTXO fetches from lightwalletd cover only P2PKH and P2SH receivers. The history of a post-quantum receiver is
+    looked up with lightwalletd's `GetTaddressTransactions`, which is sent the Revision 2 unified address that holds
+    only that receiver (https://github.com/zcash/librustzcash/pull/3669), so the wallet finds the coins paid to it.
+    The server learns each receiver it is asked about, and it must support post-quantum lookups: a server that
+    refuses one fails that enhancement step as any failed lookup does. `SlipstreamSynchronizer` does not look up
+    post-quantum history yet.
   - Single-use (swap) transparent addresses: a reservation never expires, because the deposit comes from outside the
     wallet, and a paid address frees its place in the gap only after its payment has 100 confirmations.
   - The same 100-confirmation rule applies to the ephemeral addresses of TEX sends, whose gap limit is 10. An 11th

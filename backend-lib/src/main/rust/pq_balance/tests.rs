@@ -1,5 +1,5 @@
-//! Tests for [`super::pq_transparent_balances`] and [`super::unshielded_excluding_pq`], and for
-//! the proposals that leave the post-quantum coins these balances count untouched.
+//! Tests for [`super::PqTransparentBalance`], and for the proposals that leave the post-quantum
+//! coins it counts untouched.
 //!
 //! The wallets are `zcash_client_backend`'s synthetic test wallets on a network where NU8 is
 //! active, with one account derived from the test seed. Coins are stored the way the wallet
@@ -12,15 +12,18 @@ use transparent::bundle::{
 };
 use zcash_address::unified::PqP2shReceiver;
 use zcash_client_backend::{
-    data_api::{Account as _, WalletWrite as _, wallet::ConfirmationsPolicy},
+    data_api::{
+        Account as _, WalletRead as _, WalletSummary, WalletWrite as _, wallet::ConfirmationsPolicy,
+    },
     proto::proposal::proposed_input,
     wallet::WalletTransparentOutput,
 };
+use zcash_client_sqlite::AccountUuid;
 use zcash_keys::keys::{
     UnifiedAddressRequest,
     transparent::{TransparentKeyScope, pq::PqKeyIndex},
 };
-use zcash_protocol::{consensus::BlockHeight, value::Zatoshis};
+use zcash_protocol::consensus::BlockHeight;
 
 use super::*;
 use crate::send_max::tests::{
@@ -95,13 +98,17 @@ fn receive_pq(st: &mut TestWallet, value: u64) {
         .unwrap();
 }
 
-/// The wallet summary under the policy `getWalletSummary` reads it with, and the post-quantum
-/// balances read alongside it.
-fn balances(st: &TestWallet) -> (WalletSummary<AccountUuid>, PqTransparentBalances) {
-    let policy = ConfirmationsPolicy::default();
-    let summary = st.wallet().get_wallet_summary(policy).unwrap().unwrap();
-    let pq = pq_transparent_balances(st.wallet().db(), &summary, policy).unwrap();
-    (summary, pq)
+/// The wallet summary under the policy `getWalletSummary` reads it with.
+fn summary(st: &TestWallet) -> WalletSummary<AccountUuid> {
+    st.wallet()
+        .get_wallet_summary(ConfirmationsPolicy::default())
+        .unwrap()
+        .unwrap()
+}
+
+/// The post-quantum part of the test account's balance, as `getWalletSummary` reports it.
+fn pq_of(st: &TestWallet) -> PqTransparentBalance {
+    PqTransparentBalance::of(&summary(st).account_balances()[&seed_account(st)]).unwrap()
 }
 
 #[test]
@@ -111,19 +118,22 @@ fn a_pq_coin_counts_once_and_outside_the_funds_to_shield() {
     receive_pq(&mut st, PQ_VALUE);
     let account = seed_account(&st);
 
-    let (summary, pq) = balances(&st);
+    let summary = summary(&st);
 
     let balance = &summary.account_balances()[&account];
     assert_eq!(
         balance.unshielded_balance().total(),
-        Zatoshis::const_from_u64(LEGACY_VALUE + PQ_VALUE),
-        "upstream counts the post-quantum coin in the unshielded balance"
+        Zatoshis::const_from_u64(LEGACY_VALUE),
+        "upstream leaves the post-quantum coin out of the unshielded balance"
     );
-    let pq = pq[&account];
-    assert_eq!(pq.total(), Zatoshis::const_from_u64(PQ_VALUE));
     assert_eq!(
-        unshielded_excluding_pq(balance, &pq),
-        Zatoshis::const_from_u64(LEGACY_VALUE)
+        PqTransparentBalance::of(balance).unwrap().spendable(),
+        Zatoshis::const_from_u64(PQ_VALUE)
+    );
+    assert_eq!(
+        balance.total(),
+        Zatoshis::const_from_u64(LEGACY_VALUE + PQ_VALUE),
+        "the account total counts each coin once"
     );
 }
 
@@ -131,16 +141,53 @@ fn a_pq_coin_counts_once_and_outside_the_funds_to_shield() {
 fn an_unconfirmed_pq_coin_counts_as_spendable() {
     let mut st = scanned_wallet_on(nu8_network());
     receive_pq(&mut st, PQ_VALUE);
-    let account = seed_account(&st);
-
-    let (_, pq) = balances(&st);
 
     assert_eq!(
-        pq[&account],
+        pq_of(&st),
         PqTransparentBalance {
             spendable: Zatoshis::const_from_u64(PQ_VALUE),
             pending: Zatoshis::ZERO,
-            total: Zatoshis::const_from_u64(PQ_VALUE),
+        }
+    );
+}
+
+/// Upstream reports a post-quantum coin as pending until the wallet can spend it: the SDK's own
+/// rule counts it as spendable.
+#[test]
+fn upstream_pending_pq_value_counts_as_spendable() {
+    let mut st = scanned_wallet_on(nu8_network());
+    receive_pq(&mut st, PQ_VALUE);
+    let account = seed_account(&st);
+
+    let summary = summary(&st);
+    let upstream = summary.account_balances()[&account].pq_balance();
+
+    assert_eq!(
+        (upstream.spendable_value(), upstream.total()),
+        (Zatoshis::ZERO, Zatoshis::const_from_u64(PQ_VALUE)),
+        "upstream does not count the coin as spendable"
+    );
+    assert_eq!(pq_of(&st).spendable(), upstream.total());
+}
+
+#[test]
+fn locked_pq_value_is_pending_and_uneconomic_value_is_in_neither() {
+    let mut balance = Balance::ZERO;
+    balance
+        .add_pending_spendable_value(Zatoshis::const_from_u64(PQ_VALUE))
+        .unwrap();
+    balance
+        .add_locked_value(Zatoshis::const_from_u64(LEGACY_VALUE))
+        .unwrap();
+    balance
+        .add_uneconomic_value(Zatoshis::const_from_u64(1_000))
+        .unwrap();
+
+    assert_eq!(
+        PqTransparentBalance::from_balance(&balance).unwrap(),
+        PqTransparentBalance {
+            spendable: Zatoshis::const_from_u64(PQ_VALUE),
+            pending: Zatoshis::const_from_u64(LEGACY_VALUE),
         }
     );
 }
@@ -151,31 +198,16 @@ fn an_account_without_pq_coins_keeps_its_unshielded_total() {
     receive_legacy(&mut st, LEGACY_VALUE);
     let account = seed_account(&st);
 
-    let (summary, pq) = balances(&st);
+    let summary = summary(&st);
 
-    let pq = pq[&account];
-    assert_eq!(pq, PqTransparentBalance::ZERO);
+    let balance = &summary.account_balances()[&account];
     assert_eq!(
-        unshielded_excluding_pq(&summary.account_balances()[&account], &pq),
-        Zatoshis::const_from_u64(LEGACY_VALUE)
+        PqTransparentBalance::of(balance).unwrap(),
+        PqTransparentBalance::ZERO
     );
-}
-
-#[test]
-fn a_pq_balance_above_the_unshielded_total_leaves_nothing_to_shield() {
-    let mut st = scanned_wallet_on(nu8_network());
-    receive_legacy(&mut st, LEGACY_VALUE);
-    let account = seed_account(&st);
-    let (summary, _) = balances(&st);
-    let larger = PqTransparentBalance {
-        spendable: Zatoshis::const_from_u64(LEGACY_VALUE + 1),
-        pending: Zatoshis::ZERO,
-        total: Zatoshis::const_from_u64(LEGACY_VALUE + 1),
-    };
-
     assert_eq!(
-        unshielded_excluding_pq(&summary.account_balances()[&account], &larger),
-        Zatoshis::ZERO
+        balance.unshielded_balance().total(),
+        Zatoshis::const_from_u64(LEGACY_VALUE)
     );
 }
 
@@ -229,8 +261,9 @@ fn shielding_spends_only_the_legacy_coins() {
 }
 
 /// A transfer that the Orchard note alone cannot pay, and the note and the post-quantum coin
-/// together could, fails: the wallet counts the coin as spendable but cannot select it yet
-/// (zcash/librustzcash#3673).
+/// together could, fails: the wallet counts the coin as spendable, but the SDK's transfer
+/// proposals do not select post-quantum coins, because spending one needs a post-quantum signer
+/// that only the seed can provide (zcash/librustzcash#3673).
 #[test]
 fn a_transfer_that_needs_a_pq_coin_fails() {
     let mut st = wallet_with(nu8_network(), &[Received::Orchard(NOTE_VALUE)]);
@@ -248,7 +281,7 @@ fn a_transfer_that_needs_a_pq_coin_fails() {
         None,
         &crate::size_bound::TransactionSizeBound::CONSENSUS,
     )
-    .expect_err("the wallet cannot spend its post-quantum coin yet");
+    .expect_err("the transfer proposal does not select the post-quantum coin");
 
     assert!(
         format!("{error:#}").contains("Insufficient balance"),
