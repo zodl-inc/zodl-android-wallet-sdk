@@ -2334,6 +2334,10 @@ class CompactBlockProcessor internal constructor(
      *
      * Each window is evaluated by [checkPqHistoryWindow]. A window that is not recorded stops the loop: a failure, a
      * deferred request or a request that is no longer pending.
+     *
+     * On mainnet, where the Quantum Safe conditions never hold, the request is left as it is: nothing crosses JNI and
+     * the server is never asked, so it learns no post-quantum address. librustzcash stores post-quantum receivers on
+     * any network, so their requests reach this on mainnet too.
      */
     private suspend fun processPqAddressHistory(
         reqId: String,
@@ -2342,6 +2346,10 @@ class CompactBlockProcessor internal constructor(
         downloader: CompactBlockDownloader,
         sdkFlags: SdkFlags
     ): SyncingResult {
+        if (backend.network.isMainnet()) {
+            Twig.debug { "BlockEnhancer [$reqId] post-quantum history is not looked up on mainnet" }
+            return SyncingResult.EnhanceSuccess
+        }
         var request: TransactionDataRequest.TransactionsInvolvingAddress? = transactionRequest
         var windows = 0
         var outcome: SyncingResult? = null
@@ -2397,7 +2405,8 @@ class CompactBlockProcessor internal constructor(
      * [TypesafeBackend.notifyPqHistoryChecked], which is what advances the receiver's history.
      *
      * A range that ends below the network's NU8 activation height cannot hold a post-quantum output, so it is
-     * reported checked, with an empty response, without asking the server.
+     * reported checked, with an empty response, without asking the server; the backend then records the receiver's
+     * following ranges below NU8 in the same call.
      *
      * A failure records nothing, so the next cycle asks again; none of them fails the sync. A server failure, as from a
      * server without post-quantum support, is only logged, at warning level once every

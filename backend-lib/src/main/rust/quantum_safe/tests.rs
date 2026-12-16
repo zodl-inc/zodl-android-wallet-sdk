@@ -34,7 +34,7 @@ fn chain_tip(st: &TestWallet) -> BlockHeight {
 /// Parameters that are NU8 from `nu8`, and otherwise those of [`nu8_network`]. A network's upgrades
 /// activate in order, so when `nu8` is below the NU7 height of [`nu8_network`], Blossom through NU7
 /// activate at `nu8` as well; the conditions read only the NU8 height.
-pub(super) fn network_with_nu8_at(nu8: Option<BlockHeight>) -> LocalNetwork {
+pub(crate) fn network_with_nu8_at(nu8: Option<BlockHeight>) -> LocalNetwork {
     let base = nu8_network();
     let height = |upgrade| {
         base.activation_height(upgrade)

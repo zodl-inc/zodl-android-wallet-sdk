@@ -184,6 +184,21 @@ fn provisioning_registers_the_key_of_receivers_stored_without_it() {
     assert_eq!(key_registered(&mut st), Some(true));
 }
 
+/// Opening the wallet with the seed registers the key of index zero that a wallet from an earlier
+/// SDK build holds its receiver without, so it heals without the app calling
+/// `provisionPqReceivers`.
+#[test]
+fn opening_the_wallet_with_the_seed_registers_a_missing_key_of_index_zero() {
+    let mut st = scanned_wallet();
+    drop_index_zero_key(&mut st);
+    assert_eq!(key_registered(&mut st), Some(false));
+
+    let seed = test_seed(&st);
+    provision_on_open(st.wallet_mut().db_mut(), seed).unwrap();
+
+    assert_eq!(key_registered(&mut st), Some(true));
+}
+
 #[test]
 fn a_provisioned_account_gets_a_post_quantum_only_address_from_its_seed() {
     let mut st = scanned_wallet();

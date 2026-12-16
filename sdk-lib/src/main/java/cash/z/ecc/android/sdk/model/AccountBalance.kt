@@ -12,12 +12,16 @@ data class AccountBalance(
      * apart from [unshielded], which leaves them out, so each coin counts once and none triggers a shielding prompt;
      * zero before NU8.
      *
-     * The figures are librustzcash's (`AccountBalance::pq_balance`): a coin that no in-flight proposal locks is
-     * [PqTransparentBalance.spendable] once the wallet holds the spending key of its receiver. The balance is read with
-     * the default confirmations policy, which counts transparent coins from zero confirmations, so an unconfirmed coin
-     * counts as spendable too, while a proposal selects it only once it has the confirmations the proposal's policy
-     * asks for. A locked coin, and a coin at a receiver whose key is not registered (see
-     * `Synchronizer.provisionPqReceivers`), is [PqTransparentBalance.pending].
+     * The figures are librustzcash's (`AccountBalance::pq_balance`), read as a payment selects coins: a coin is
+     * [PqTransparentBalance.spendable] once it has the untrusted confirmations of the default confirmations policy, no
+     * in-flight proposal locks it and the wallet holds the spending key of its receiver. Every other coin, one with
+     * fewer confirmations, a locked one or one at a receiver whose key is not registered (see
+     * `Synchronizer.provisionPqReceivers`), is [PqTransparentBalance.pending]. The two add up to the post-quantum
+     * total.
+     *
+     * An account imported from a viewing key that records the wallet's seed (as a hardware wallet account of the same
+     * seed does) can show [PqTransparentBalance.spendable] value too, but its proposals never select post-quantum
+     * coins: only an account derived from the seed spends them.
      */
     val pqTransparent: PqTransparentBalance = PqTransparentBalance.ZERO
 ) {

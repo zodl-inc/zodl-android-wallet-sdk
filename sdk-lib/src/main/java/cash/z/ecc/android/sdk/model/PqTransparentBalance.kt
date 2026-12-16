@@ -3,7 +3,9 @@ package cash.z.ecc.android.sdk.model
 /** The funds an account holds at its own PQ transparent address. */
 data class PqTransparentBalance(
     val spendable: Zatoshi,
-    /** The value a proposal cannot select yet: locked, or at a receiver whose key is not registered. */
+    /**
+     * The value a payment cannot select yet: too few confirmations, locked, or at a receiver without a registered key.
+     */
     val pending: Zatoshi
 ) {
     val total: Zatoshi get() = Zatoshi(spendable.value + pending.value)

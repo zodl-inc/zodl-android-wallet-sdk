@@ -2,7 +2,6 @@
 // limit than the default 128 to lay out an async block.
 #![recursion_limit = "256"]
 use std::convert::{Infallible, TryFrom, TryInto};
-use std::error::Error;
 use std::io;
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::panic;
@@ -27,7 +26,7 @@ use prost::Message;
 use rand::CryptoRng;
 use secrecy::{ExposeSecret, SecretVec};
 use tor_rtcompat::ToplevelBlockOn;
-use tracing::{debug, error};
+use tracing::{debug, error, warn};
 use tracing_subscriber::prelude::*;
 use tracing_subscriber::reload;
 use uuid::Uuid;
@@ -50,7 +49,7 @@ use zcash_client_backend::{
         Account, AccountBalance, AccountBirthday, AccountPurpose, AccountSource, BirthdayError,
         CoinbaseFilter, InputSource, OutputStatusFilter, SeedRelevance, TransactionDataRequest,
         TransactionStatus, TransactionStatusFilter, TransparentKeyOrigin, WalletCommitmentTrees,
-        WalletRead, WalletSummary, WalletWrite, Zip32Derivation,
+        WalletRead, WalletWrite, Zip32Derivation,
         anchor_retention::AnchorRetentionInterval,
         chain::{CommitmentTreeRoot, ScanSummary, scan_cached_blocks},
         error::{Error as DataApiError, PcztError},
@@ -432,6 +431,8 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_initBlock
 /// - 0 if successful.
 /// - 1 if the seed must be provided in order to execute the requested migrations.
 /// - 2 if the provided seed is not relevant to any of the derived accounts in the wallet.
+///
+/// See [`init_data_db`].
 #[unsafe(no_mangle)]
 pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_initDataDb<'local>(
     mut env: JNIEnv<'local>,
@@ -447,28 +448,91 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_initDataD
 
         let seed = utils::java_nullable_bytes_to_rust(env, &seed)?.map(SecretVec::new);
 
-        match init_wallet_db(&mut db_data, seed) {
-            Ok(()) => Ok(0),
-            Err(e)
-                if matches!(
-                    e.source().and_then(|e| e.downcast_ref()),
-                    Some(&WalletMigrationError::SeedRequired)
-                ) =>
-            {
-                Ok(1)
-            }
-            Err(e)
-                if matches!(
-                    e.source().and_then(|e| e.downcast_ref()),
-                    Some(&WalletMigrationError::SeedNotRelevant)
-                ) =>
-            {
-                Ok(2)
-            }
-            Err(e) => Err(anyhow!("Error while initializing data DB: {}", e)),
-        }
+        init_data_db(&mut db_data, seed).map(|status| status as jint)
     });
     unwrap_exc_or(&mut env, res, -1)
+}
+
+/// How [`init_data_db`] left the wallet database.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum InitDataDbStatus {
+    /// The database is initialized and migrated.
+    Ready = 0,
+    /// A migration needs the seed, and none was given.
+    SeedRequired = 1,
+    /// The seed given derives none of the wallet's derived accounts.
+    SeedNotRelevant = 2,
+}
+
+/// Whether `e` is a migration that failed because it requires the seed.
+fn seed_required<E: std::error::Error + 'static>(e: &E) -> bool {
+    matches!(
+        e.source().and_then(|e| e.downcast_ref()),
+        Some(&WalletMigrationError::SeedRequired)
+    )
+}
+
+/// Whether `e` is a migration that failed because the seed derives none of the wallet's
+/// accounts.
+fn seed_not_relevant<E: std::error::Error + 'static>(e: &E) -> bool {
+    matches!(
+        e.source().and_then(|e| e.downcast_ref()),
+        Some(&WalletMigrationError::SeedNotRelevant)
+    )
+}
+
+/// Initializes or migrates the wallet database, as `initDataDb` does.
+///
+/// Preconditions: None.
+///
+/// Inputs: `db` is the wallet; `seed` the wallet's seed, when the caller has it.
+///
+/// Outputs: the [`InitDataDbStatus`], or the migration's error.
+///
+/// Side effects: the migrations run without the seed first; the seed is given to them only when
+/// one of them requires it (`WalletMigrationError::SeedRequired`), upstream's documented pattern.
+/// With the seed and a migrated database, upstream's `init_wallet_db` also stores the post-quantum
+/// receivers of the seed's accounts and registers their keys, so on a network other than mainnet
+/// this then runs [`quantum_safe::receivers::provision_on_open`]: it provisions the accounts of the
+/// seed and registers the key of index zero a receiver from an earlier SDK build lacks. Its
+/// failure is logged and never stops the wallet opening. On mainnet the SDK provisions nothing on
+/// open, where no post-quantum receiver is used yet; only a migration that requires the seed
+/// makes upstream provision there.
+fn init_data_db<P, CL, R>(
+    db: &mut WalletDb<rusqlite::Connection, P, CL, R>,
+    seed: Option<SecretVec<u8>>,
+) -> anyhow::Result<InitDataDbStatus>
+where
+    P: Parameters + 'static,
+    CL: zcash_client_sqlite::util::Clock + Clone + 'static,
+    R: rand::Rng + Clone + 'static,
+{
+    let status = match (init_wallet_db(db, None), &seed) {
+        (Ok(()), None) => InitDataDbStatus::Ready,
+        (Ok(()), Some(seed)) => match db.seed_relevance_to_derived_accounts(seed)? {
+            SeedRelevance::Relevant { .. } | SeedRelevance::NoAccounts => InitDataDbStatus::Ready,
+            SeedRelevance::NotRelevant | SeedRelevance::NoDerivedAccounts => {
+                InitDataDbStatus::SeedNotRelevant
+            }
+        },
+        (Err(e), None) if seed_required(&e) => InitDataDbStatus::SeedRequired,
+        (Err(e), Some(seed)) if seed_required(&e) => {
+            match init_wallet_db(db, Some(SecretVec::new(seed.expose_secret().clone()))) {
+                Ok(()) => InitDataDbStatus::Ready,
+                Err(e) if seed_required(&e) => InitDataDbStatus::SeedRequired,
+                Err(e) if seed_not_relevant(&e) => InitDataDbStatus::SeedNotRelevant,
+                Err(e) => return Err(anyhow!("Error while initializing data DB: {}", e)),
+            }
+        }
+        (Err(e), _) => return Err(anyhow!("Error while initializing data DB: {}", e)),
+    };
+    if let (InitDataDbStatus::Ready, Some(seed)) = (status, seed)
+        && db.params().network_type() != NetworkType::Main
+        && let Err(e) = quantum_safe::receivers::provision_on_open(db, seed)
+    {
+        warn!("Could not provision the post-quantum receivers when opening the wallet: {e}");
+    }
+    Ok(status)
 }
 
 const JNI_ACCOUNT: &str = "cash/z/ecc/android/sdk/internal/model/JniAccount";
@@ -2426,15 +2490,18 @@ fn encode_account_balance<'a>(
 /// pending.
 fn encode_wallet_summary<'a>(
     env: &mut JNIEnv<'a>,
-    summary: WalletSummary<AccountUuid>,
+    read: pq_balance::SummaryWithPq<AccountUuid>,
 ) -> anyhow::Result<JObject<'a>> {
+    let summary = read.summary();
     let account_balances = summary
         .account_balances()
         .iter()
         .map(|(account_uuid, balance)| {
-            pq_balance::PqTransparentBalance::of(balance).map(|pq| (account_uuid, balance, pq))
+            read.pq(account_uuid)
+                .map(|pq| (account_uuid, balance, pq))
+                .ok_or_else(|| anyhow!("No post-quantum balance for an account of the summary"))
         })
-        .collect::<Result<Vec<_>, _>>()?;
+        .collect::<anyhow::Result<Vec<_>>>()?;
 
     let account_balances = utils::rust_vec_to_java(
         env,
@@ -2495,11 +2562,10 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_getWallet
         let db_data = wallet_db(system_rng(), env, network, db_data)?;
 
         let confirmations_policy = wallet::ConfirmationsPolicy::default();
-        match db_data
-            .get_wallet_summary(confirmations_policy)
+        match pq_balance::read_summary(&db_data, confirmations_policy)
             .map_err(|e| anyhow!("Error while fetching scan progress: {}", e))?
         {
-            Some(summary) => Ok(encode_wallet_summary(env, summary)?.into_raw()),
+            Some(read) => Ok(encode_wallet_summary(env, read)?.into_raw()),
             None => Ok(ptr::null_mut()),
         }
     });
@@ -2960,6 +3026,30 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_notifyPqH
                 e
             )
         })?;
+        // A window below NU8 activation is recorded without asking the server; record the
+        // receiver's following ones below it here too, in one transaction, instead of one JNI
+        // call each.
+        if notified
+            && network
+                .activation_height(NetworkUpgrade::Nu8)
+                .is_some_and(|nu8| end <= nu8)
+        {
+            db_data
+                .transactionally(|wdb| {
+                    pq_history::notify_pq_history_before_nu8(
+                        wdb,
+                        &network,
+                        &lookup_address,
+                        pq_history::PRE_NU8_WINDOWS_PER_CALL,
+                    )
+                })
+                .map_err(|e: SqliteClientError| {
+                    anyhow!(
+                        "Error while recording the post-quantum history before NU8: {}",
+                        e
+                    )
+                })?;
+        }
         Ok(if notified { JNI_TRUE } else { JNI_FALSE })
     });
     unwrap_exc_or(&mut env, res, JNI_FALSE)
@@ -7805,5 +7895,122 @@ mod tests {
         assert_eq!(AccountKeyOverlap::AlreadyImported.jni_code(), 0);
         assert_eq!(AccountKeyOverlap::WouldUpgrade.jni_code(), 1);
         assert_eq!(AccountKeyOverlap::Conflicting.jni_code(), 2);
+    }
+}
+
+#[cfg(test)]
+mod init_data_db_tests {
+    use zcash_client_backend::data_api::{AccountBirthday, AccountPurpose, Zip32Derivation};
+    use zcash_primitives::block::BlockHash;
+    use zip32::fingerprint::SeedFingerprint;
+
+    use super::*;
+
+    const SEED: [u8; 32] = [7; 32];
+
+    type TestDb<P> = WalletDb<rusqlite::Connection, P, SystemClock, SystemRng>;
+
+    /// A fresh in-memory wallet on `network`.
+    fn wallet_on<P: Parameters + Clone + 'static>(network: P) -> TestDb<P> {
+        let conn = rusqlite::Connection::open_in_memory().expect("opens an in-memory database");
+        rusqlite::vtab::array::load_module(&conn).expect("loads the SQLite array module");
+        let mut db = WalletDb::from_connection(conn, network, SystemClock, system_rng());
+        assert_eq!(
+            init_data_db(&mut db, None).unwrap(),
+            InitDataDbStatus::Ready
+        );
+        db
+    }
+
+    /// Adds account 1 of [`SEED`] from the seed, which makes the seed relevant to the wallet, and
+    /// account 0 from its viewing key, with the seed derivation recorded, so that the seed does
+    /// not reach the wallet with it and its post-quantum receivers are not stored. Returns
+    /// account 0.
+    fn add_account_without_receivers<P: Parameters + Clone + 'static>(
+        db: &mut TestDb<P>,
+    ) -> AccountUuid {
+        let network = db.params().clone();
+        let birthday = AccountBirthday::from_sapling_activation(&network, BlockHash([0; 32]));
+        db.import_account_hd(
+            "derived",
+            &SecretVec::new(SEED.to_vec()),
+            zip32::AccountId::try_from(1).unwrap(),
+            &birthday,
+            None,
+        )
+        .unwrap();
+        let ufvk = UnifiedSpendingKey::from_seed(&network, &SEED, zip32::AccountId::ZERO)
+            .unwrap()
+            .to_unified_full_viewing_key();
+        let fingerprint = SeedFingerprint::from_seed(&SEED).unwrap();
+        let account = db
+            .import_account_ufvk(
+                "test",
+                &ufvk,
+                &birthday,
+                AccountPurpose::Spending {
+                    derivation: Some(Zip32Derivation::new(fingerprint, zip32::AccountId::ZERO)),
+                },
+                None,
+            )
+            .unwrap()
+            .id();
+        assert!(
+            db.pq_p2sh_receiver_request(account).unwrap().is_some(),
+            "precondition: the account lacks its post-quantum receivers"
+        );
+        account
+    }
+
+    fn seed() -> Option<SecretVec<u8>> {
+        Some(SecretVec::new(SEED.to_vec()))
+    }
+
+    /// On mainnet opening the wallet with the seed provisions nothing, so no post-quantum
+    /// receiver exists for the history pass to look up.
+    #[test]
+    fn opening_a_mainnet_wallet_with_the_seed_provisions_nothing() {
+        let mut db = wallet_on(MainNetwork);
+        let account = add_account_without_receivers(&mut db);
+
+        assert_eq!(
+            init_data_db(&mut db, seed()).unwrap(),
+            InitDataDbStatus::Ready
+        );
+
+        assert!(db.pq_p2sh_receiver_request(account).unwrap().is_some());
+    }
+
+    /// Elsewhere opening the wallet with the seed provisions the accounts of the seed.
+    #[test]
+    fn opening_a_testnet_wallet_with_the_seed_provisions_its_accounts() {
+        let mut db = wallet_on(TestNetwork);
+        let account = add_account_without_receivers(&mut db);
+
+        assert_eq!(
+            init_data_db(&mut db, seed()).unwrap(),
+            InitDataDbStatus::Ready
+        );
+
+        assert_eq!(db.pq_p2sh_receiver_request(account).unwrap(), None);
+        assert_eq!(
+            db.transactionally_with_extension(|_, ext| {
+                quantum_safe::receivers::index_zero_key_registered(ext, account)
+            })
+            .unwrap(),
+            Some(true)
+        );
+    }
+
+    /// A seed that derives none of the wallet's accounts is still reported as before.
+    #[test]
+    fn an_unrelated_seed_is_reported_as_not_relevant() {
+        let mut db = wallet_on(MainNetwork);
+        add_account_without_receivers(&mut db);
+
+        assert_eq!(
+            init_data_db(&mut db, Some(SecretVec::new(vec![9; 32]))).unwrap(),
+            InitDataDbStatus::SeedNotRelevant
+        );
     }
 }

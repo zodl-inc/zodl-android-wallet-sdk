@@ -229,9 +229,12 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   may now spend the account's post-quantum transparent coins after its shielded funds
   (`TransparentSpendPolicy::any_account_pq_receiver`), so `supportsPqSpending` is `true` for both. A proposal for a
   hardware-wallet or view-only account never selects them. `proposeSendMax` still spends shielded funds only.
-  librustzcash now provisions the post-quantum receivers itself, and registers the spending key of each: whenever
-  the wallet database is opened with the seed (`SdkSynchronizer` and `SlipstreamSynchronizer` open it with the seed
-  whenever their setup carries one), and when an account is created from the seed. `provisionPqReceivers` runs the
+  librustzcash now provisions the post-quantum receivers itself, and registers the spending key of each: when an
+  account is created from the seed, and, except on mainnet, whenever the wallet database is opened with the seed
+  (`SdkSynchronizer` and `SlipstreamSynchronizer` open it with the seed whenever their setup carries one), which also
+  registers the key of index 0 a receiver from an earlier build lacks; a failure there is logged and never stops the
+  wallet opening. On mainnet the migrations get the seed only when one requires it, and post-quantum history is never
+  looked up. `provisionPqReceivers` runs the
   same provisioning on demand, and also registers the key of the receiver at index 0 that a wallet provisioned by an
   earlier build of this SDK holds without it, which librustzcash does not do; until then those coins are not
   selected, so call it once after the update, for example when the wallet is unlocked. It derives nothing when
@@ -269,11 +272,10 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - The wallet stores the coins paid to the account's post-quantum transparent receivers.
     `SdkSynchronizer` and `SlipstreamSynchronizer` report them in `AccountBalance.pqTransparent` and leave them out of
     `AccountBalance.unshielded`, so each coin counts once, as transparent and spendable funds, and never as funds to
-    shield: `proposeShielding` shields only the funds at P2PKH and P2SH receivers. The figures are librustzcash's: a
-    post-quantum coin that no proposal locks counts as `pqTransparent.spendable` once the wallet holds the spending
-    key of its receiver, confirmed or not (the balance is read with the default policy, which counts transparent coins
-    from zero confirmations; a proposal selects the coin only once it is confirmed); a locked coin, or one at a
-    receiver without a registered key, counts as `pqTransparent.pending`. `SlipstreamSynchronizer`
+    shield: `proposeShielding` shields only the funds at P2PKH and P2SH receivers. The figures are librustzcash's, read
+    as a payment selects coins: a post-quantum coin counts as `pqTransparent.spendable` once it has the default
+    policy's 10 untrusted confirmations, no proposal locks it and the wallet holds the spending key of its receiver;
+    every other post-quantum coin counts as `pqTransparent.pending`. `SlipstreamSynchronizer`
     moves the spendable part to pending while the chain tip is stale, as it does for the shielded pools. A post-quantum coin
     below the marginal fee is in neither. Proposals for sends (`proposeTransfer`, `proposeSendMax`,
     `proposeFulfillingPaymentUri`) do not spend post-quantum coins, so a send that needs them fails with insufficient

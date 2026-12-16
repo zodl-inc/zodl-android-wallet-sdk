@@ -197,3 +197,67 @@ fn a_request_for_another_address_records_nothing() {
     assert!(!notified);
     assert_eq!(the_pq_request(&st), request, "the range is still unchecked");
 }
+
+/// A wallet whose receiver's history from the birthday spans several windows.
+fn wallet_with_several_windows() -> TestWallet {
+    let mut st = wallet_with_pq_receiver();
+    let tip = st.wallet().chain_height().unwrap().unwrap();
+    mine_empty_blocks(&mut st, 200);
+    scan_from(&mut st, tip + 1);
+    st
+}
+
+/// Every window below NU8 activation is recorded in one call, with nothing asked of a server.
+#[test]
+fn the_windows_below_nu8_are_recorded_in_one_call() {
+    let mut st = wallet_with_several_windows();
+    let first = the_pq_request(&st);
+    let tip = st.wallet().chain_height().unwrap().unwrap();
+    assert!(
+        first.block_range_end() < Some(tip + 1),
+        "precondition: the history spans several windows"
+    );
+    let network = crate::quantum_safe::tests::network_with_nu8_at(Some(tip + 1));
+    let address = first.lookup_address(&network).encode();
+
+    let recorded = notify_pq_history_before_nu8(
+        st.wallet_mut().db_mut(),
+        &network,
+        &address,
+        PRE_NU8_WINDOWS_PER_CALL,
+    )
+    .unwrap();
+
+    assert!(recorded > 1, "recorded {recorded} window(s)");
+    assert!(
+        pq_requests(&st).is_empty(),
+        "nothing below NU8 activation is left to check"
+    );
+}
+
+/// A call records at most the windows it is given, and a window that ends above NU8 activation
+/// is left for the server.
+#[test]
+fn the_windows_below_nu8_are_bounded_and_stop_at_activation() {
+    let mut st = wallet_with_several_windows();
+    let first = the_pq_request(&st);
+    let network = crate::quantum_safe::tests::network_with_nu8_at(first.block_range_end());
+    let address = first.lookup_address(&network).encode();
+
+    assert_eq!(
+        notify_pq_history_before_nu8(st.wallet_mut().db_mut(), &network, &address, 5).unwrap(),
+        1,
+        "only the first window ends at or below activation"
+    );
+    let next = the_pq_request(&st);
+    assert_eq!(Some(next.block_range_start()), first.block_range_end());
+
+    let earlier = crate::quantum_safe::tests::network_with_nu8_at(Some(
+        st.wallet().chain_height().unwrap().unwrap() + 1,
+    ));
+    assert_eq!(
+        notify_pq_history_before_nu8(st.wallet_mut().db_mut(), &earlier, &address, 1).unwrap(),
+        1,
+        "at most the windows given"
+    );
+}

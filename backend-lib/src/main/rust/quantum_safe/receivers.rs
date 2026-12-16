@@ -5,8 +5,8 @@
 //! `zcash_client_sqlite` does that itself whenever it is given the seed: `init_wallet_db` stores
 //! the receivers each account of the seed lacks and registers their public keys
 //! (zcash/librustzcash#3703), and `create_account` and `import_account_hd` do the same for the
-//! account they add (#3707). [`provision_pq_receivers`] is a thin call into the first, plus the
-//! one repair upstream does not do; [`pq_address`] returns the account's post-quantum-only
+//! account they add (#3707). [`provision_pq_receivers`] and [`provision_on_open`] are thin calls
+//! into the first, plus the one repair upstream does not do; [`pq_address`] returns the account's post-quantum-only
 //! Unified Address, issuing the first one from the stored receivers.
 //!
 //! Both require the [`QuantumSafeConditions`](super::QuantumSafeConditions) of the account to
@@ -234,6 +234,55 @@ where
     register_missing_index_zero_key(db, account, account_index, seed)
 }
 
+/// Provisions the accounts of `seed` when the wallet is opened with it: `init_wallet_db` with the
+/// seed stores the receivers each of them lacks and registers their keys, and then the key of
+/// index zero is registered for each of them whose receiver an earlier SDK build stored without
+/// it (see [`provision_pq_receivers`]).
+///
+/// Preconditions: the wallet's migrations have run.
+///
+/// Inputs: `db` is the wallet; `seed` the seed the wallet was opened with. It is erased when this
+/// returns and never reaches a log or an error.
+///
+/// Outputs: `Ok(())`, or the first failure: `Provisioning`, `Derivation` or `Wallet`. Unlike
+/// [`provision_pq_receivers`] this checks no Quantum Safe condition: the caller decides on which
+/// networks it runs.
+///
+/// Side effects: stores receivers and registers keys in the wallet database.
+pub(crate) fn provision_on_open<P, CL, R>(
+    db: &mut WalletDb<rusqlite::Connection, P, CL, R>,
+    seed: SecretVec<u8>,
+) -> Result<(), PqReceiversError>
+where
+    P: Parameters + 'static,
+    CL: Clock + Clone + 'static,
+    R: rand::Rng + Clone + 'static,
+{
+    init_wallet_db(db, Some(SecretVec::new(seed.expose_secret().clone())))
+        .map_err(|e| PqReceiversError::Provisioning(e.to_string()))?;
+    let Some(fingerprint) = SeedFingerprint::from_seed(seed.expose_secret()) else {
+        return Ok(());
+    };
+    let mut accounts = Vec::new();
+    for account in db.get_account_ids()? {
+        if let Some(AccountSource::Derived { derivation, .. }) =
+            db.get_account(account)?.map(|a| a.source().clone())
+            && derivation.seed_fingerprint() == &fingerprint
+        {
+            accounts.push((account, derivation.account_index()));
+        }
+    }
+    for (account, account_index) in accounts {
+        register_missing_index_zero_key(
+            db,
+            account,
+            account_index,
+            SecretVec::new(seed.expose_secret().clone()),
+        )?;
+    }
+    Ok(())
+}
+
 /// The ZIP 32 account index of `account`, after checking that `seed` is the seed it was derived
 /// from.
 fn seed_account_index<DbT>(
@@ -296,7 +345,7 @@ where
 /// say whether a key is registered, so this reads the `pq_public_key` column that
 /// [`WalletWrite::register_pq_spending_key`] sets and post-quantum coin selection requires,
 /// through the read-only `ext` handle of the caller's database transaction.
-pub(super) fn index_zero_key_registered(
+pub(crate) fn index_zero_key_registered(
     ext: &ExtensionTransaction<'_>,
     account: AccountUuid,
 ) -> Result<Option<bool>, rusqlite::Error> {

@@ -7,10 +7,19 @@
 //! block that spend it, and to notify only once the whole response is stored (see
 //! [`TransactionDataRequest::TransactionsInvolvingAddress`]). [`storage_order`] gives that order
 //! and [`notify_pq_history_checked`] records a completed request.
+//!
+//! No post-quantum output exists below NU8 activation, so a window that ends there is recorded
+//! without asking the server, and [`notify_pq_history_before_nu8`] records the receiver's
+//! following windows below it in the same database transaction, so a wallet with an old birthday
+//! does not cross JNI once per window.
 
 use zcash_client_backend::data_api::{TransactionDataRequest, WalletRead, WalletWrite};
 use zcash_primitives::transaction::{Transaction, TxId};
-use zcash_protocol::consensus::{BlockHeight, Parameters};
+use zcash_protocol::consensus::{BlockHeight, NetworkUpgrade, Parameters};
+
+/// The most windows [`notify_pq_history_before_nu8`] records in one call, which bounds how long
+/// it holds the database transaction; the next call goes on from there.
+pub(crate) const PRE_NU8_WINDOWS_PER_CALL: usize = 2_000;
 
 #[cfg(test)]
 mod tests;
@@ -137,4 +146,58 @@ where
         }
         None => Ok(false),
     }
+}
+
+/// Records the pending history windows of the post-quantum receiver looked up as
+/// `lookup_address` that end at or below the NU8 activation height of `params`, as checked with
+/// an empty response, at most `max_windows` of them, one after the other.
+///
+/// Preconditions: none. No post-quantum output can be mined below NU8 activation, so nothing is
+/// missed.
+///
+/// Outputs: how many windows were recorded: none on a network without an NU8 activation height,
+/// or when the receiver's next pending window ends above it. Fails with the wallet's error if
+/// reading the pending requests or recording the progress fails.
+///
+/// Side effects: advances the receiver's checked history. Run it inside one database transaction
+/// (`WalletDb::transactionally`) to commit all of the windows at once.
+pub(crate) fn notify_pq_history_before_nu8<DbT, P>(
+    db: &mut DbT,
+    params: &P,
+    lookup_address: &str,
+    max_windows: usize,
+) -> Result<usize, <DbT as WalletRead>::Error>
+where
+    DbT: WalletWrite,
+    P: Parameters,
+{
+    let Some(nu8) = params.activation_height(NetworkUpgrade::Nu8) else {
+        return Ok(0);
+    };
+    let mut recorded = 0;
+    while recorded < max_windows {
+        let next = db
+            .transaction_data_requests()?
+            .into_iter()
+            .find_map(|request| match request {
+                TransactionDataRequest::TransactionsInvolvingAddress(request)
+                    if request.address().pq_p2sh().is_some()
+                        && request.block_range_end().is_some_and(|end| end <= nu8)
+                        && request.lookup_address(params).encode() == lookup_address =>
+                {
+                    Some(request)
+                }
+                _ => None,
+            });
+        let Some((request, checked_through)) = next.and_then(|request| {
+            let end = request.block_range_end()?;
+            let checked_through = u32::from(end).checked_sub(1).map(BlockHeight::from)?;
+            Some((request, checked_through))
+        }) else {
+            break;
+        };
+        db.notify_address_checked(request, checked_through)?;
+        recorded += 1;
+    }
+    Ok(recorded)
 }

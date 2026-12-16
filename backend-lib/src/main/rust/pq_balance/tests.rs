@@ -12,7 +12,7 @@ use transparent::bundle::{
 };
 use zcash_client_backend::{
     data_api::{
-        Account as _, WalletRead as _, WalletSummary, WalletWrite as _, wallet::ConfirmationsPolicy,
+        Account as _, Balance, WalletSummary, WalletWrite as _, wallet::ConfirmationsPolicy,
     },
     proto::proposal::proposed_input,
     wallet::WalletTransparentOutput,
@@ -23,8 +23,8 @@ use zcash_protocol::consensus::BlockHeight;
 
 use super::*;
 use crate::send_max::tests::{
-    NOTE_VALUE, Received, TestWallet, external_recipient, nu8_network, scanned_wallet_on,
-    wallet_with,
+    CONFIRMATIONS, NOTE_VALUE, Received, TestWallet, external_recipient, mine_empty_blocks,
+    nu8_network, scan_from, scanned_wallet_on, wallet_with,
 };
 
 const LEGACY_VALUE: u64 = 50_000;
@@ -126,8 +126,28 @@ fn summary_under(st: &TestWallet, policy: ConfirmationsPolicy) -> WalletSummary<
 /// The post-quantum part of the test account's balance under `policy`, as `getWalletSummary`
 /// reports it.
 fn pq_under(st: &TestWallet, policy: ConfirmationsPolicy) -> PqTransparentBalance {
-    PqTransparentBalance::of(&summary_under(st, policy).account_balances()[&seed_account(st)])
+    read_summary(st.wallet(), policy)
         .unwrap()
+        .expect("a scanned wallet has a summary")
+        .pq(&seed_account(st))
+        .expect("the summary holds the test account")
+}
+
+/// Proposes paying [`NOTE_VALUE`] plus half of [`PQ_VALUE`] to an address outside the wallet,
+/// which the Orchard note alone cannot fund, as the JNI `proposeTransfer` proposes it.
+fn propose_beyond_the_note(st: &mut TestWallet) -> anyhow::Result<crate::Proposal> {
+    let account = seed_account(st);
+    let network = *st.network();
+    let to = external_recipient(st);
+    crate::propose_transfer_inner(
+        st.wallet_mut(),
+        &network,
+        account,
+        to,
+        Zatoshis::const_from_u64(NOTE_VALUE + PQ_VALUE / 2),
+        None,
+        &crate::size_bound::TransactionSizeBound::CONSENSUS,
+    )
 }
 
 #[test]
@@ -157,61 +177,66 @@ fn a_pq_coin_counts_once_and_outside_the_funds_to_shield() {
     );
 }
 
-/// Under the policy `getWalletSummary` reads the balance with, which allows zero-confirmation
-/// shielding, upstream counts every transparent coin from zero confirmations, so an unconfirmed
-/// post-quantum coin whose key is registered is spendable.
+/// Under the policy `getWalletSummary` reads the balance with, upstream counts transparent coins
+/// from zero confirmations, but a payment selects one only once it has the policy's untrusted
+/// confirmations. The SDK reports the post-quantum coin as a payment sees it: pending, and no
+/// proposal selects it, until it has them; then spendable, and a proposal selects it.
 #[test]
-fn an_unconfirmed_pq_coin_is_spendable_under_the_summary_policy() {
-    let mut st = scanned_wallet_on(nu8_network());
+fn a_pq_coin_is_spendable_exactly_when_a_payment_can_select_it() {
+    let mut st = wallet_with(nu8_network(), &[Received::Orchard(NOTE_VALUE)]);
     receive_pq(&mut st, PQ_VALUE);
-
+    let policy = ConfirmationsPolicy::default();
+    let upstream = *summary(&st).account_balances()[&seed_account(&st)].pq_balance();
     assert_eq!(
-        pq_under(&st, ConfirmationsPolicy::default()),
-        PqTransparentBalance {
-            spendable: Zatoshis::const_from_u64(PQ_VALUE),
-            pending: Zatoshis::ZERO,
-        }
+        upstream.spendable_value(),
+        Zatoshis::const_from_u64(PQ_VALUE),
+        "precondition: upstream counts the unconfirmed coin as spendable under the summary policy"
     );
-}
-
-/// Under a policy that asks for confirmations of transparent coins, a coin with fewer is pending.
-#[test]
-fn an_unconfirmed_pq_coin_is_pending_under_a_policy_that_asks_for_confirmations() {
-    let mut st = scanned_wallet_on(nu8_network());
-    receive_pq(&mut st, PQ_VALUE);
-    let policy =
-        ConfirmationsPolicy::new_symmetrical(std::num::NonZeroU32::new(10).unwrap(), false);
 
     assert_eq!(
         pq_under(&st, policy),
         PqTransparentBalance {
             spendable: Zatoshis::ZERO,
             pending: Zatoshis::const_from_u64(PQ_VALUE),
-        }
+        },
+        "one confirmation"
     );
+    let error = propose_beyond_the_note(&mut st)
+        .expect_err("a payment does not select the coin with one confirmation");
+    assert!(
+        format!("{error:#}").contains("Insufficient balance"),
+        "unexpected error: {error:#}"
+    );
+
+    let next = st.latest_cached_block().unwrap().height() + 1;
+    mine_empty_blocks(&mut st, CONFIRMATIONS - 1);
+    scan_from(&mut st, next);
+
+    assert_eq!(
+        pq_under(&st, policy),
+        PqTransparentBalance {
+            spendable: Zatoshis::const_from_u64(PQ_VALUE),
+            pending: Zatoshis::ZERO,
+        },
+        "ten confirmations"
+    );
+    propose_beyond_the_note(&mut st).expect("a payment selects the coin with ten confirmations");
 }
 
-/// The SDK reports upstream's figures as they are: upstream's spendable value, and the rest of
-/// upstream's total as pending. A confirmed coin whose key is registered is spendable.
+/// The total reported is the post-quantum total of the summary: spendable and pending add up to
+/// it whatever the confirmations.
 #[test]
-fn the_balance_is_upstreams_and_a_confirmed_pq_coin_with_its_key_is_spendable() {
+fn spendable_and_pending_add_up_to_the_post_quantum_total() {
     let mut st = scanned_wallet_on(nu8_network());
     receive_pq(&mut st, PQ_VALUE);
-    let upstream = *summary_under(&st, ConfirmationsPolicy::MIN).account_balances()
-        [&seed_account(&st)]
-        .pq_balance();
+
+    let pq = pq_under(&st, ConfirmationsPolicy::default());
 
     assert_eq!(
-        upstream.spendable_value(),
-        Zatoshis::const_from_u64(PQ_VALUE),
-        "upstream counts the confirmed coin as spendable"
-    );
-    assert_eq!(
-        pq_under(&st, ConfirmationsPolicy::MIN),
-        PqTransparentBalance {
-            spendable: upstream.spendable_value(),
-            pending: (upstream.total() - upstream.spendable_value()).unwrap(),
-        }
+        (pq.spendable() + pq.pending()).unwrap(),
+        summary(&st).account_balances()[&seed_account(&st)]
+            .pq_balance()
+            .total()
     );
 }
 
@@ -223,8 +248,12 @@ fn a_pq_coin_without_its_key_is_pending() {
     receive_pq(&mut st, PQ_VALUE);
     drop_pq_key(&mut st);
 
+    let next = st.latest_cached_block().unwrap().height() + 1;
+    mine_empty_blocks(&mut st, CONFIRMATIONS - 1);
+    scan_from(&mut st, next);
+
     assert_eq!(
-        pq_under(&st, ConfirmationsPolicy::MIN),
+        pq_under(&st, ConfirmationsPolicy::default()),
         PqTransparentBalance {
             spendable: Zatoshis::ZERO,
             pending: Zatoshis::const_from_u64(PQ_VALUE),

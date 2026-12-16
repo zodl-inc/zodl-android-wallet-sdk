@@ -18,7 +18,7 @@ pub(crate) mod pq_spend;
 pub(crate) mod receivers;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// Where an account's keys come from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

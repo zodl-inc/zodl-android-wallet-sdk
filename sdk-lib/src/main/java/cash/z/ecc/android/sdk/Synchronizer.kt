@@ -508,8 +508,8 @@ interface Synchronizer {
      * issued yet. It is always the same address; there is no rotation at launch.
      *
      * The wallet must hold the account's post-quantum receivers: this call reads them from the wallet and cannot derive
-     * them. librustzcash stores them whenever the wallet is opened with the seed, which the SDK does whenever its setup
-     * carries one, and [provisionPqReceivers] stores them too.
+     * them. librustzcash stores them when an account is created from the seed, the SDK has it store them whenever it
+     * opens the wallet with the seed outside mainnet, and [provisionPqReceivers] stores them too.
      *
      * The SDK's own synchronizer answers `null` while the move is not available for [account]; once it is, funds sent
      * to this address show in [AccountBalance.pqTransparent].
@@ -531,13 +531,13 @@ interface Synchronizer {
      * only, is not kept and is never logged. Calling this again is harmless: it stores only the receivers the wallet
      * does not have yet.
      *
-     * librustzcash itself stores the receivers, and registers the spending key of each, whenever the wallet database
-     * is opened with the seed, which the SDK does on every start whose setup carries the seed, and whenever an account
-     * is created from the seed. This call runs that same provisioning on demand. It also does the one thing
-     * librustzcash does not: a wallet provisioned before this SDK registered the spending key of the receiver at index
-     * 0 holds that receiver without its key, and proposals never select the PQ coins paid to it until the key is
-     * registered; this call registers it. So call it once after updating the SDK, for example when the wallet is
-     * unlocked. When nothing is missing, the call derives nothing, so calling it on every unlock is cheap.
+     * librustzcash itself stores the receivers, and registers the spending key of each, whenever an account is created
+     * from the seed, and the SDK has it do so whenever it opens the wallet with the seed, on every start whose setup
+     * carries one, except on mainnet. On those starts the SDK also registers the spending key of the receiver at index
+     * 0 that a wallet provisioned by an earlier SDK build holds without it; until it is registered, proposals never
+     * select the PQ coins paid to that receiver. This call runs the same provisioning and registration on demand, so
+     * call it once after updating the SDK, for example when the wallet is unlocked, if the wallet is not opened with
+     * the seed. When nothing is missing, the call derives nothing, so calling it on every unlock is cheap.
      *
      * The SDK's own synchronizer provisions only while the move is available for [account]
      * ([getQuantumSafeConditions] all hold, and the SDK can build the move); otherwise it throws
