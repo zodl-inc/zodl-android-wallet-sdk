@@ -235,6 +235,10 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is unlocked. It derives nothing when the receivers are stored and the key is registered, so calling it on every
   unlock is cheap. `createProposedTransactions(proposal, account, seed)` registers the missing key too, but only
   proposals made after it can select those coins. `proposeSendMax` and shielding never include post-quantum funds.
+- `SdkSynchronizer` and `SlipstreamSynchronizer` now fill `TransactionOverview.pqTransparentReceived` from
+  librustzcash's `v_transactions.pq_received`: the value of the post-quantum transparent coins the transaction paid to
+  the account's own post-quantum receivers, so a move to post-quantum is no longer reported as an ordinary shielded
+  send. It is `null` for a transaction that paid none. Before, only `PqMockSynchronizer` filled it.
 - `TransactionPool` has a new `PQ_TRANSPARENT` value, so an exhaustive `when` over it needs a branch.
 - `RustLayerException` has new subclasses, `SingleUseAddressGapLimitReachedException`,
   `QuantumSafeConditionsException` and `ProvisionPqReceiversException`, so an exhaustive `when` over it stops

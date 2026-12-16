@@ -57,11 +57,9 @@ data class TransactionOverview(
      */
     val zip318Kind: Zip318Kind,
     /**
-     * The value this transaction paid to the account's own PQ transparent address, or `null` when it paid none (the
-     * Activity row "Moving to PQ Transparent").
-     *
-     * RUST-PQ(activity): needs scan support for PQ outputs, or the SDK recording the txid of its own PQ migration at
-     * submit. Until then only the PQ mock fills it.
+     * The value this transaction paid to the account's own PQ transparent receivers, or `null` when it paid none (the
+     * Activity row "Moving to PQ Transparent"). Read from `v_transactions.pq_received`, the gross value of the PQ
+     * coins the transaction created for the account.
      */
     val pqTransparentReceived: Zatoshi? = null
 ) {
@@ -104,7 +102,8 @@ data class TransactionOverview(
                 spentNoteCount = dbTransactionOverview.spentNoteCount,
                 poolCrossingValue = dbTransactionOverview.poolCrossingValue,
                 isTrusted = dbTransactionOverview.isTrusted,
-                zip318Kind = dbTransactionOverview.zip318Kind
+                zip318Kind = dbTransactionOverview.zip318Kind,
+                pqTransparentReceived = dbTransactionOverview.pqReceived
             )
     }
 
