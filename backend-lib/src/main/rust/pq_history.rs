@@ -19,7 +19,7 @@ use zcash_protocol::consensus::{BlockHeight, NetworkUpgrade, Parameters};
 
 /// The most windows [`notify_pq_history_before_nu8`] records in one call, which bounds how long
 /// it holds the database transaction; the next call goes on from there.
-pub(crate) const PRE_NU8_WINDOWS_PER_CALL: usize = 2_000;
+pub(crate) const PRE_NU8_WINDOWS_PER_CALL: usize = 200;
 
 #[cfg(test)]
 mod tests;

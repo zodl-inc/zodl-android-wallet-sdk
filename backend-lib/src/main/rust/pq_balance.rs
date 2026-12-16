@@ -75,7 +75,8 @@ pub(crate) fn payment_policy(
 /// post-quantum value pending. Errors: `Wallet` when a summary cannot be read, `Policy` and
 /// `Inconsistent`.
 ///
-/// Side effects: None.
+/// Side effects: None. When no account holds post-quantum value in the first read, as on
+/// mainnet, the second read is skipped and every split is zero.
 pub(crate) fn read_summary<DbT>(
     db: &DbT,
     policy: ConfirmationsPolicy,
@@ -92,9 +93,16 @@ where
     else {
         return Ok(None);
     };
-    let payment_summary = db
-        .get_wallet_summary(payment)
-        .map_err(|e| PqBalanceError::Wallet(e.to_string()))?;
+    let holds_pq = summary
+        .account_balances()
+        .values()
+        .any(|balance| balance.pq_balance().total() > Zatoshis::ZERO);
+    let payment_summary = if holds_pq {
+        db.get_wallet_summary(payment)
+            .map_err(|e| PqBalanceError::Wallet(e.to_string()))?
+    } else {
+        None
+    };
     let pq = summary
         .account_balances()
         .iter()
@@ -133,6 +141,10 @@ impl PqTransparentBalance {
     /// The post-quantum part of `balance`, with the value upstream counts as spendable in
     /// `selectable`, the same account's balance read under [`payment_policy`], capped at the
     /// post-quantum total of `balance`. Without `selectable`, nothing is spendable.
+    ///
+    /// The two reads are not one snapshot: a block or a lock that lands between them can, until
+    /// the next read, label a coin pending that is spendable or the other way round, but the
+    /// total is always that of `balance`.
     fn of_reads(
         balance: &AccountBalance,
         selectable: Option<&AccountBalance>,

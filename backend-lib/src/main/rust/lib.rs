@@ -507,7 +507,24 @@ where
     CL: zcash_client_sqlite::util::Clock + Clone + 'static,
     R: rand::Rng + Clone + 'static,
 {
-    let status = match (init_wallet_db(db, None), &seed) {
+    init_data_db_with(db, seed, |db, seed| init_wallet_db(db, seed))
+}
+
+/// [`init_data_db`] with the migration step `migrate` in place of `init_wallet_db`, so tests can
+/// stand in for a migration that requires the seed.
+fn init_data_db_with<P, CL, R, E, M>(
+    db: &mut WalletDb<rusqlite::Connection, P, CL, R>,
+    seed: Option<SecretVec<u8>>,
+    mut migrate: M,
+) -> anyhow::Result<InitDataDbStatus>
+where
+    P: Parameters + 'static,
+    CL: zcash_client_sqlite::util::Clock + Clone + 'static,
+    R: rand::Rng + Clone + 'static,
+    E: std::error::Error + 'static,
+    M: FnMut(&mut WalletDb<rusqlite::Connection, P, CL, R>, Option<SecretVec<u8>>) -> Result<(), E>,
+{
+    let status = match (migrate(db, None), &seed) {
         (Ok(()), None) => InitDataDbStatus::Ready,
         (Ok(()), Some(seed)) => match db.seed_relevance_to_derived_accounts(seed)? {
             SeedRelevance::Relevant { .. } | SeedRelevance::NoAccounts => InitDataDbStatus::Ready,
@@ -517,7 +534,7 @@ where
         },
         (Err(e), None) if seed_required(&e) => InitDataDbStatus::SeedRequired,
         (Err(e), Some(seed)) if seed_required(&e) => {
-            match init_wallet_db(db, Some(SecretVec::new(seed.expose_secret().clone()))) {
+            match migrate(db, Some(SecretVec::new(seed.expose_secret().clone()))) {
                 Ok(()) => InitDataDbStatus::Ready,
                 Err(e) if seed_required(&e) => InitDataDbStatus::SeedRequired,
                 Err(e) if seed_not_relevant(&e) => InitDataDbStatus::SeedNotRelevant,
@@ -8000,6 +8017,77 @@ mod init_data_db_tests {
             .unwrap(),
             Some(true)
         );
+    }
+
+    /// A migration failure that carries `error` as its source, as `init_wallet_db` reports one.
+    #[derive(Debug)]
+    struct MigrationFailure(WalletMigrationError);
+
+    impl std::fmt::Display for MigrationFailure {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "migration failed: {}", self.0)
+        }
+    }
+
+    impl std::error::Error for MigrationFailure {
+        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+            Some(&self.0)
+        }
+    }
+
+    /// Runs [`init_data_db_with`] on a mainnet wallet with a migration that requires the seed and,
+    /// given it, fails with `with_seed` or succeeds. Returns the status and whether each call of
+    /// the migration was given a seed.
+    fn open_with_a_seed_requiring_migration(
+        seed: Option<SecretVec<u8>>,
+        with_seed: Option<WalletMigrationError>,
+    ) -> (InitDataDbStatus, Vec<bool>) {
+        let mut db = wallet_on(MainNetwork);
+        let mut calls = Vec::new();
+        let mut with_seed = with_seed;
+        let status = init_data_db_with(&mut db, seed, |_, seed: Option<SecretVec<u8>>| {
+            calls.push(seed.is_some());
+            if seed.is_none() {
+                return Err(MigrationFailure(WalletMigrationError::SeedRequired));
+            }
+            with_seed
+                .take()
+                .map_or(Ok(()), |e| Err(MigrationFailure(e)))
+        })
+        .unwrap();
+        (status, calls)
+    }
+
+    /// Without the seed, a migration that requires it is reported as code 1.
+    #[test]
+    fn a_migration_that_requires_the_seed_is_reported_without_one() {
+        let (status, calls) = open_with_a_seed_requiring_migration(None, None);
+
+        assert_eq!(status, InitDataDbStatus::SeedRequired);
+        assert_eq!(status as jint, 1);
+        assert_eq!(calls, vec![false]);
+    }
+
+    /// With the seed, the migrations run without it first and are retried with it only once one
+    /// requires it.
+    #[test]
+    fn a_migration_that_requires_the_seed_is_retried_with_it() {
+        let (status, calls) = open_with_a_seed_requiring_migration(seed(), None);
+
+        assert_eq!(status, InitDataDbStatus::Ready);
+        assert_eq!(calls, vec![false, true]);
+    }
+
+    /// A retry with a seed that derives none of the wallet's accounts reports code 2.
+    #[test]
+    fn a_retry_with_an_unrelated_seed_is_reported_as_not_relevant() {
+        let (status, calls) = open_with_a_seed_requiring_migration(
+            seed(),
+            Some(WalletMigrationError::SeedNotRelevant),
+        );
+
+        assert_eq!(status, InitDataDbStatus::SeedNotRelevant);
+        assert_eq!(calls, vec![false, true]);
     }
 
     /// A seed that derives none of the wallet's accounts is still reported as before.

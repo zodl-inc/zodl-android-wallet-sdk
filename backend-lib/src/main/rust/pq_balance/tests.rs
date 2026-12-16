@@ -305,6 +305,21 @@ fn an_account_without_pq_coins_keeps_its_unshielded_total() {
     );
 }
 
+/// Without post-quantum coins the summary is read once, and every split is zero.
+#[test]
+fn without_pq_coins_the_split_is_all_zero() {
+    let mut st = wallet_with(nu8_network(), &[Received::Orchard(NOTE_VALUE)]);
+    receive_legacy(&mut st, LEGACY_VALUE);
+
+    let read = read_summary(st.wallet(), ConfirmationsPolicy::default())
+        .unwrap()
+        .expect("a scanned wallet has a summary");
+
+    for account in read.summary().account_balances().keys() {
+        assert_eq!(read.pq(account), Some(PqTransparentBalance::ZERO));
+    }
+}
+
 /// Proposes shielding all of the account's transparent funds of at least 10 000 zatoshis per
 /// receiver, as `proposeShielding` does when no receiver is given.
 fn propose_shielding(st: &mut TestWallet) -> Option<crate::Proposal> {
