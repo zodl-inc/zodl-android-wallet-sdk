@@ -2062,6 +2062,7 @@ class OrchardMigrationSdkImplTest {
         ): JniKeystoneBatchDecodeResult = error("Unused")
 
         override suspend fun applyKeystoneBatchSignatures(
+            network: ZcashNetwork,
             splitUnsignedPczt: ByteArray?,
             transferUnsignedPczts: Array<ByteArray>,
             batchSignResponse: ByteArray

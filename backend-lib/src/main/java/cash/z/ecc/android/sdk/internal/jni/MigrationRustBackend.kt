@@ -705,16 +705,19 @@ class MigrationRustBackend private constructor() {
      * Applies a completed batch-signing response back to the retained unsigned PCZTs — in the
      * exact split-then-transfers order they were passed to [buildKeystoneSignBatchQrParts] —
      * producing signed-but-unproven PCZT bytes for each, ready for
-     * [storeSignedNoteSplitPczt]/[storeSignedSchedulePczts].
+     * [storeSignedNoteSplitPczt]/[storeSignedSchedulePczts]. [networkId] is the wallet's network:
+     * a PCZT for another network, or with an output address for another network, is refused.
      */
     @Throws(RuntimeException::class)
     suspend fun applyKeystoneBatchSignatures(
+        networkId: Int,
         splitUnsignedPczt: ByteArray?,
         transferUnsignedPczts: Array<ByteArray>,
         batchSignResponse: ByteArray
     ): JniKeystoneBatchSignedPczts =
         withContext(SdkDispatchers.CPU_BOUND) {
             applyKeystoneBatchSignaturesNative(
+                networkId,
                 splitUnsignedPczt,
                 transferUnsignedPczts,
                 batchSignResponse
@@ -1089,6 +1092,7 @@ class MigrationRustBackend private constructor() {
         @JvmStatic
         @Throws(RuntimeException::class)
         private external fun applyKeystoneBatchSignaturesNative(
+            networkId: Int,
             splitUnsignedPczt: ByteArray?,
             transferUnsignedPczts: Array<ByteArray>,
             batchSignResponse: ByteArray

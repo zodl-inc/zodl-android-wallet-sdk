@@ -106,14 +106,15 @@ Still missing:
 
 ## The SDK's pin
 
-`backend-lib/Cargo.toml` pins librustzcash `main` at 46dd0a78, the NU8 crate generation (`zcash_protocol`
+`backend-lib/Cargo.toml` pins librustzcash `main` at 766afb2b, the NU8 crate generation (`zcash_protocol`
 0.12.0, `zcash_keys` 0.18.0, `orchard` 0.17, `sapling-crypto` 0.10, see
 https://github.com/zcash/librustzcash/pull/3525), through `[patch.crates-io]` git revisions. The manifest is the
 source of truth for the pin; this page can go stale. `zodl-slipstream`, `pczt_ledger`, `zcash_voting`,
 `voting-circuits` and `zakura-wallet-lib` are pinned to revisions built against the same generation, so the build
 graph holds one copy of each `zcash_*` crate. The voting revisions are the merged commits of their pull requests
-(zcash_voting `bc0ab48c`, voting-circuits `80a4a5dd`, zakura-wallet-libraries `a6ed84b8`); `pczt_ledger` is at
-`e5b54b12`, the merge of https://github.com/zodl-inc/pczt-ledger/pull/34 into pczt-ledger `feature/nu8`. Nothing on this generation may be released while the patch block exists.
+moved to 766afb2b on `feature/nu8-librustzcash-766afb2b` branches (zcash_voting `fb98270c`, voting-circuits
+`90181d80`, zakura-wallet-libraries `8babcb6c`); `pczt_ledger` is at `b3830a47`, the merge of
+https://github.com/zodl-inc/pczt-ledger/pull/34 moved to 766afb2b, and `zodl-slipstream` at `ca3bacfa`. Nothing on this generation may be released while the patch block exists.
 
 So the merged PQ code above is in the build. What keeps the markers open is the "Still missing" list: PQ spending
 and the move, fee-included transfer and the light client protocol. The SDK enables the `pq-transparent` feature

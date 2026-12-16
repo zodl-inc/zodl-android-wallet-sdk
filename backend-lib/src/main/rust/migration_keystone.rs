@@ -24,6 +24,7 @@ use pczt::roles::signer::{Signer, SpendAuthSignature};
 use ur_registry::traits::RegistryItem;
 use ur_registry::zcash::zcash_batch_sig_result::ZcashBatchSigResult;
 use ur_registry::zcash::zcash_sign_batch::ZcashSignBatch;
+use zcash_protocol::consensus::NetworkType;
 
 /// Annotates every not-yet-signed Orchard/Ironwood spend action in an IO-finalized migration
 /// PCZT with the account's ZIP 32 derivation path, so an external signer (Keystone) can derive
@@ -312,12 +313,16 @@ fn finish_decode(cbor: Vec<u8>, expected_request_id: &[u8]) -> anyhow::Result<De
 /// `store_signed_schedule_pczts` already expect from the software-signing composition (they
 /// combine this with the staged *proven* original internally) — no other change needed there.
 ///
+/// `network` is the wallet's network: the pczt `Signer` refuses a PCZT for another network, and an
+/// output whose `user_address` is not an address of it.
+///
 /// Returns an error if the response's signature-set count doesn't match the number of PCZTs sent.
 /// The signed-but-unproven PCZTs a batch signature application yields: the note-split PCZT when
 /// the run needed one, and one PCZT per transfer.
 type SignedBatchPczts = (Option<Vec<u8>>, Vec<Vec<u8>>);
 
 pub fn apply_batch_signatures(
+    network: NetworkType,
     split_unsigned: Option<&[u8]>,
     transfer_unsigned: &[Vec<u8>],
     batch_sign_response: &[u8],
@@ -336,7 +341,7 @@ pub fn apply_batch_signatures(
     let mut idx = 0;
     let split_signed = match split_unsigned {
         Some(bytes) => {
-            let signed = apply_signatures_to_one(bytes, &signatures[idx])?;
+            let signed = apply_signatures_to_one(network, bytes, &signatures[idx])?;
             idx += 1;
             Some(signed)
         }
@@ -345,7 +350,7 @@ pub fn apply_batch_signatures(
 
     let mut transfers_signed = Vec::with_capacity(transfer_unsigned.len());
     for bytes in transfer_unsigned {
-        transfers_signed.push(apply_signatures_to_one(bytes, &signatures[idx])?);
+        transfers_signed.push(apply_signatures_to_one(network, bytes, &signatures[idx])?);
         idx += 1;
     }
 
@@ -353,12 +358,14 @@ pub fn apply_batch_signatures(
 }
 
 fn apply_signatures_to_one(
+    network: NetworkType,
     unsigned_bytes: &[u8],
     sigs: &[SpendAuthSignature],
 ) -> anyhow::Result<Vec<u8>> {
     let pczt =
         pczt::parse(unsigned_bytes).map_err(|e| anyhow::anyhow!("parse unsigned pczt: {e:?}"))?;
-    let mut signer = Signer::new(pczt).map_err(|e| anyhow::anyhow!("signer init: {e:?}"))?;
+    let mut signer =
+        Signer::new(pczt, network).map_err(|e| anyhow::anyhow!("signer init: {e:?}"))?;
     for sig in sigs {
         signer
             .apply_orchard_spend_auth_signature(sig)

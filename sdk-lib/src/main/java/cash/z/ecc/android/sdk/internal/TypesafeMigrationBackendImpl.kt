@@ -326,11 +326,17 @@ internal class TypesafeMigrationBackendImpl(
     ): JniKeystoneBatchDecodeResult = rustBackend().decodeKeystoneSignBatchPart(part, expectedRequestId)
 
     override suspend fun applyKeystoneBatchSignatures(
+        network: ZcashNetwork,
         splitUnsignedPczt: ByteArray?,
         transferUnsignedPczts: Array<ByteArray>,
         batchSignResponse: ByteArray
     ): JniKeystoneBatchSignedPczts =
-        rustBackend().applyKeystoneBatchSignatures(splitUnsignedPczt, transferUnsignedPczts, batchSignResponse)
+        rustBackend().applyKeystoneBatchSignatures(
+            network.id,
+            splitUnsignedPczt,
+            transferUnsignedPczts,
+            batchSignResponse
+        )
 
     private suspend fun rustBackend() = rustBackendLazy.getInstance(Unit)
 }
