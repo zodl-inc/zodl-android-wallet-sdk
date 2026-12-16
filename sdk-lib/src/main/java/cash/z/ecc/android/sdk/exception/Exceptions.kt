@@ -772,8 +772,9 @@ sealed class TransactionEncoderException(
 
     /**
      * Signals that a proposal could not be created because its transaction would spend too many
-     * notes to fit in a block, or to stay within the
-     * [cash.z.ecc.android.sdk.model.TransactionSizeBound] the caller passed. A send-max cannot back
+     * notes to fit in a block, would exceed a ZIP 218 shielded action limit of a block (from NU7),
+     * or would not stay within the [cash.z.ecc.android.sdk.model.TransactionSizeBound] the caller
+     * passed. A send-max cannot back
      * off to a smaller amount, so the wallet's notes must first be consolidated (or the amount sent
      * in several transactions).
      *

@@ -20,7 +20,10 @@ class ProposalRejectedException(
     val reason: String
 ) : RuntimeException("proposal rejected: $reason") {
     companion object {
-        /** The transaction would spend too many notes to fit in a block. */
+        /**
+         * The transaction would not fit in a block: it would spend too many notes, or, from NU7, exceed a ZIP 218
+         * shielded action limit of a block.
+         */
         const val TRANSACTION_TOO_LARGE = "transaction_too_large"
 
         /** A memo was given for a recipient that cannot receive one. */

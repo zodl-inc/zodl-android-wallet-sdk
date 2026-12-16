@@ -3630,7 +3630,8 @@ const ANCHOR_NOT_FOUND_EXCEPTION_CLASS: &str =
 /// fails with a fixed message saying so, and the `unsupported_address`
 /// `ProposalRejectedException` attached as a suppressed exception.
 ///
-/// A [`ProposalError::TransactionTooLarge`] failure is thrown as exactly the generic
+/// A [`ProposalError::TransactionTooLarge`] or [`ProposalError::ShieldedActionLimitExceeded`]
+/// (ZIP 218) failure is thrown as exactly the generic
 /// `RuntimeException`, with exactly the message, that every other failure gets, so no caller
 /// sees a different exception; the `transaction_too_large` `ProposalRejectedException` is
 /// attached to it only as a suppressed exception (see [`throw_with_suppressed_rejection`]).
@@ -3680,7 +3681,10 @@ where
         return error;
     }
     let error = anyhow!("{}: {}", context, e);
-    if let DataApiError::Proposal(ProposalError::TransactionTooLarge { .. }) = &e {
+    if let DataApiError::Proposal(
+        ProposalError::TransactionTooLarge { .. } | ProposalError::ShieldedActionLimitExceeded(_),
+    ) = &e
+    {
         throw_with_suppressed_rejection(
             env,
             &error.to_string(),

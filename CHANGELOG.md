@@ -293,6 +293,10 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - The same 100-confirmation rule applies to the ephemeral addresses of TEX sends, whose gap limit is 10. An 11th
     TEX payment within about 100 blocks of the first now fails where it used to succeed once the earlier ones were
     mined.
+  - From NU7 librustzcash refuses a transaction over a ZIP 218 shielded action limit of a block. Proposing one fails
+    with `TransactionEncoderException.ProposalTooLargeException`, as a transaction too large for a block does; creating
+    the transactions or a PCZT from one keeps its generic exception, with the reason that
+    `proposalTooLargeReason()` finds attached.
   - Unified addresses whose only receiver is post-quantum: after NU8 a send and a Send Max to one are paid in a
     version 7 transaction. Before NU8 both fail with
     `TransactionEncoderException.ProposalUnsupportedRecipientException`. A payment below
