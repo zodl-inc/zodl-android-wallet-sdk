@@ -1334,6 +1334,111 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_getPqTran
     unwrap_exc_or(&mut env, res, ptr::null_mut())
 }
 
+/// The JVM class thrown when the post-quantum move is refused for a reason the Kotlin SDK reports
+/// as a typed exception (see [`quantum_safe::pq_move::PqMoveError::reason`]). Its
+/// `(String, String, String)` constructor, taking the reason, the pool name (or null) and the
+/// message, is part of the JNI contract with the Kotlin class.
+const PQ_MOVE_REJECTED_EXCEPTION_CLASS: &str =
+    "cash/z/ecc/android/sdk/internal/jni/PqMoveRejectedException";
+
+/// Throws the typed `PqMoveRejectedException` for an `error` that has a reason; leaves every
+/// other error to the generic `RuntimeException`.
+fn throw_if_pq_move_rejected(env: &mut JNIEnv, error: &quantum_safe::pq_move::PqMoveError) {
+    let Some(reason) = error.reason() else {
+        return;
+    };
+    utils::exception::throw_object(env, PQ_MOVE_REJECTED_EXCEPTION_CLASS, |env| {
+        let reason = env.new_string(reason)?;
+        let pool = match error.pool() {
+            Some(pool) => JObject::from(env.new_string(pool.name())?),
+            None => JObject::null(),
+        };
+        let message = env.new_string(error.to_string())?;
+        env.new_object(
+            PQ_MOVE_REJECTED_EXCEPTION_CLASS,
+            "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V",
+            &[
+                JValue::Object(&reason),
+                JValue::Object(&pool),
+                JValue::Object(&message),
+            ],
+        )
+    });
+}
+
+/// Reads the per-pool draws of the post-quantum move the Kotlin SDK sends (see
+/// [`quantum_safe::pq_move::sources_from_draws`]).
+fn pq_move_sources_from_jni(
+    env: &mut JNIEnv,
+    draws: &JLongArray,
+) -> anyhow::Result<zcash_client_backend::data_api::wallet::pq_transfer::PqTransferSources> {
+    if draws.is_null() {
+        return Err(anyhow!("The post-quantum move draws are null"));
+    }
+    let len = usize::try_from(env.get_array_length(draws)?)?;
+    let mut values = vec![0i64; len];
+    env.get_long_array_region(draws, 0, &mut values)?;
+    Ok(quantum_safe::pq_move::sources_from_draws(&values)?)
+}
+
+/// See [`quantum_safe::pq_move::propose_pq_move`]. Returns the encoded proposal, to create with
+/// `createProposedTransactions`.
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_proposePqMove<'local>(
+    mut env: JNIEnv<'local>,
+    _: JClass<'local>,
+    db_data: JString<'local>,
+    account_uuid: JByteArray<'local>,
+    draws: JLongArray<'local>,
+    network_id: jint,
+) -> jbyteArray {
+    let res = catch_unwind(&mut env, |env| {
+        let _span = tracing::info_span!("RustBackend.proposePqMove").entered();
+        let network = parse_network(network_id)?;
+        let db_data = wallet_db(system_rng(), env, network, db_data)?;
+        let account_uuid = account_id_from_jni(env, account_uuid)?;
+        let sources = pq_move_sources_from_jni(env, &draws)?;
+
+        let proposal =
+            quantum_safe::pq_move::propose_pq_move(&db_data, &network, account_uuid, sources)
+                .inspect_err(|e| throw_if_pq_move_rejected(env, e))?;
+
+        Ok(utils::rust_bytes_to_java(
+            env,
+            Proposal::from_standard_proposal(&proposal)
+                .encode_to_vec()
+                .as_ref(),
+        )?
+        .into_raw())
+    });
+    unwrap_exc_or(&mut env, res, ptr::null_mut())
+}
+
+/// See [`quantum_safe::pq_move::quote_pq_move`]. Returns the fee in zatoshis.
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_getPqMoveFee<'local>(
+    mut env: JNIEnv<'local>,
+    _: JClass<'local>,
+    db_data: JString<'local>,
+    account_uuid: JByteArray<'local>,
+    draws: JLongArray<'local>,
+    network_id: jint,
+) -> jlong {
+    let res = catch_unwind(&mut env, |env| {
+        let _span = tracing::info_span!("RustBackend.getPqMoveFee").entered();
+        let network = parse_network(network_id)?;
+        let db_data = wallet_db(system_rng(), env, network, db_data)?;
+        let account_uuid = account_id_from_jni(env, account_uuid)?;
+        let sources = pq_move_sources_from_jni(env, &draws)?;
+
+        let fee = quantum_safe::pq_move::quote_pq_move(&db_data, &network, account_uuid, sources)
+            .inspect_err(|e| throw_if_pq_move_rejected(env, e))?;
+
+        Ok(jlong::try_from(u64::from(fee))?)
+    });
+    unwrap_exc_or(&mut env, res, -1)
+}
+
 /// The JVM class thrown when the account has reached its gap limit of single-use addresses. Its
 /// `(String)` constructor is part of the JNI contract with the Kotlin class.
 const GAP_LIMIT_REACHED_EXCEPTION_CLASS: &str =

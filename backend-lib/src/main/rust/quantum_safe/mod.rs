@@ -5,19 +5,14 @@
 //! wallet's seed, the network upgrade that introduces post-quantum transparent addresses (NU8)
 //! is active, and the network is not mainnet. This module computes them from the wallet database
 //! and the network parameters. [`receivers`] stores the account's post-quantum receivers and
-//! issues its post-quantum address; nothing here builds the move.
-//!
-//! UPSTREAM(lrz): post-quantum wallet coins (zcash/librustzcash#3614). A move to the account's
-//! own post-quantum address can be built at this librustzcash revision, but the wallet records
-//! the post-quantum output only as a payment to an outside address: the moved funds would leave
-//! the account's balance and could not be spent. So the Kotlin SDK keeps the move unavailable
-//! whatever these conditions say (`QuantumSafeGate` in `sdk-lib`).
+//! issues its post-quantum address, and [`pq_move`] proposes and prices the move itself.
 
 use std::fmt;
 
 use zcash_client_backend::data_api::{Account, AccountSource, WalletRead};
 use zcash_protocol::consensus::{NetworkType, NetworkUpgrade, Parameters};
 
+pub(crate) mod pq_move;
 pub(crate) mod receivers;
 
 #[cfg(test)]

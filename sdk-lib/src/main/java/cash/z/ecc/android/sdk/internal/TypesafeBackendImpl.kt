@@ -26,10 +26,12 @@ import cash.z.ecc.android.sdk.model.FirstClassByteArray
 import cash.z.ecc.android.sdk.model.MemoContent
 import cash.z.ecc.android.sdk.model.OvkPolicy
 import cash.z.ecc.android.sdk.model.Pczt
+import cash.z.ecc.android.sdk.model.PqDraw
 import cash.z.ecc.android.sdk.model.Proposal
 import cash.z.ecc.android.sdk.model.QuantumSafeConditions
 import cash.z.ecc.android.sdk.model.RecipientAddress
 import cash.z.ecc.android.sdk.model.SingleUseTransparentAddress
+import cash.z.ecc.android.sdk.model.TransactionPool
 import cash.z.ecc.android.sdk.model.TransactionSizeBound
 import cash.z.ecc.android.sdk.model.UnifiedAddressRequest
 import cash.z.ecc.android.sdk.model.UnifiedFullViewingKey
@@ -264,6 +266,16 @@ internal class TypesafeBackendImpl(
 
     override suspend fun getPqTransparentAddress(accountUuid: AccountUuid): String? =
         backend.getPqTransparentAddress(accountUuid.value)
+
+    override suspend fun proposePqMove(
+        accountUuid: AccountUuid,
+        sources: Map<TransactionPool, PqDraw>
+    ): Proposal = Proposal.fromUnsafe(backend.proposePqMove(accountUuid.value, sources.toJniPqMoveDraws()))
+
+    override suspend fun getPqMoveFee(
+        accountUuid: AccountUuid,
+        sources: Map<TransactionPool, PqDraw>
+    ): Zatoshi = Zatoshi(backend.getPqMoveFee(accountUuid.value, sources.toJniPqMoveDraws()))
 
     override suspend fun getNextAvailableAddress(
         account: Account,

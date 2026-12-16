@@ -22,9 +22,15 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   transaction. `sources` maps each pool to `PqDraw.All` or `PqDraw.Amount`; submit the returned `Proposal` with
   `createProposedTransactions` (no hardware-wallet path). Both have defaults, so other `Synchronizer`
   implementations keep compiling; the default of `proposePqMigration` throws
-  `TransactionEncoderException.PqMigrationNotActiveException`. Core cannot build PQ transactions yet:
-  `SdkSynchronizer` returns no address and throws `PqMigrationNotActiveException`; `PqMockSynchronizer` stands in for
-  development and uses the wrapped synchronizer's PQ address when there is one. On mainnet `PqMockSynchronizer` fakes
+  `TransactionEncoderException.PqMigrationNotActiveException`. `SdkSynchronizer` builds the move with librustzcash
+  (https://github.com/zcash/librustzcash/pull/3679) while it is available for the account (`getQuantumSafeConditions`
+  all hold and the receivers are provisioned): one version 7 transaction that pays the account's post-quantum receiver
+  at index 0, with the fee taken from that payment and the change of a partial shielded move in Ironwood. `PqDraw.All`
+  moves everything spendable in its pool. The move spends no post-quantum coin, so `createProposedTransactions` builds
+  it with the account's spending key alone. Refusals arrive as the documented `TransactionEncoderException`s;
+  `ProposalSyncRequiredException` also while the account's balance is not known yet, and any other failure as
+  `ProposalFromParametersException`. `SlipstreamSynchronizer` still throws `PqMigrationNotActiveException`.
+  `PqMockSynchronizer` stands in for development and uses the wrapped synchronizer's PQ address when there is one. On mainnet `PqMockSynchronizer` fakes
   nothing and answers like `SdkSynchronizer`: no address, and `proposePqMigration` and `provisionPqReceivers` throw
   `PqMigrationNotActiveException`; its `demoTransparent` balance is not added there either.
   `docs/pq-core-dependencies.md` lists what core must deliver.
@@ -53,8 +59,7 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   derived under ZIP 333 from the seed the account came from; `getPqTransparentAddress` needs it to have run first.
   Calling it again is harmless, and the receivers are stored atomically: a failed call stores nothing. The seed is not
   kept; do not log it either: `FirstClassByteArray.toString()` prints every byte as hex. While the move is not
-  available for the account, which `SdkSynchronizer` reports until librustzcash tracks post-quantum coins,
-  `getPqTransparentAddress` answers `null` and `provisionPqReceivers` throws
+  available for the account (`getQuantumSafeConditions` does not all hold), `getPqTransparentAddress` answers `null` and `provisionPqReceivers` throws
   `TransactionEncoderException.PqMigrationNotActiveException`. `SlipstreamSynchronizer` always does;
   `PqMockSynchronizer` succeeds and stores nothing, except on mainnet. Once the move is available,
   `provisionPqReceivers` throws `RustLayerException.ProvisionPqReceiversException` for a seed the account was not
@@ -66,8 +71,9 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `proposePqMigration` would charge for the same sources and amounts, without building a proposal, also for amounts
   below that fee. It can differ between pools and amounts, so price exactly what the app shows or proposes. `sources`
   is checked, and the call throws, like `proposePqMigration`, except for an amount below the fee. The default throws
-  `TransactionEncoderException.PqMigrationNotActiveException`; `SdkSynchronizer` and `SlipstreamSynchronizer` throw it
-  for every account until librustzcash can price the move. `PqMockSynchronizer` answers its proposal's fee.
+  `TransactionEncoderException.PqMigrationNotActiveException`. `SdkSynchronizer` prices the move with librustzcash
+  while it is available for the account; `SlipstreamSynchronizer` throws it for every account. `PqMockSynchronizer`
+  answers its proposal's fee.
 - `AccountBalance.pqTransparent` (`PqTransparentBalance`), `TransactionOverview.pqTransparentReceived`,
   `Proposal.amountDrawnFrom(pool)` and `Proposal.changeAmount()`. The new constructor parameters default, so existing
   calls keep compiling.

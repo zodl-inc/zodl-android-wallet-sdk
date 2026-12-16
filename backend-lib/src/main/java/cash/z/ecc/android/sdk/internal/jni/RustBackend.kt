@@ -238,6 +238,34 @@ class RustBackend private constructor(
             )
         }
 
+    override suspend fun proposePqMove(
+        accountUuid: ByteArray,
+        draws: LongArray
+    ): ProposalUnsafe =
+        withContext(SdkDispatchers.DATABASE_IO) {
+            ProposalUnsafe.parse(
+                proposePqMove(
+                    dataDbFile.absolutePath,
+                    accountUuid,
+                    draws,
+                    networkId = networkId
+                )
+            )
+        }
+
+    override suspend fun getPqMoveFee(
+        accountUuid: ByteArray,
+        draws: LongArray
+    ): Long =
+        withContext(SdkDispatchers.DATABASE_IO) {
+            getPqMoveFee(
+                dataDbFile.absolutePath,
+                accountUuid,
+                draws,
+                networkId = networkId
+            )
+        }
+
     override suspend fun getNextAvailableAddress(
         accountUuid: ByteArray,
         receiverFlags: Int
@@ -927,6 +955,22 @@ class RustBackend private constructor(
             accountUuid: ByteArray,
             networkId: Int
         ): String?
+
+        @JvmStatic
+        private external fun proposePqMove(
+            dbDataPath: String,
+            accountUuid: ByteArray,
+            draws: LongArray,
+            networkId: Int
+        ): ByteArray
+
+        @JvmStatic
+        private external fun getPqMoveFee(
+            dbDataPath: String,
+            accountUuid: ByteArray,
+            draws: LongArray,
+            networkId: Int
+        ): Long
 
         @JvmStatic
         private external fun getNextAvailableAddress(

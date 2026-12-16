@@ -293,6 +293,20 @@ class FakeRustBackend(
         error("Intentionally not implemented in mocked FakeRustBackend implementation.")
     }
 
+    override suspend fun proposePqMove(
+        accountUuid: ByteArray,
+        draws: LongArray
+    ): ProposalUnsafe {
+        error("Intentionally not implemented in mocked FakeRustBackend implementation.")
+    }
+
+    override suspend fun getPqMoveFee(
+        accountUuid: ByteArray,
+        draws: LongArray
+    ): Long {
+        error("Intentionally not implemented in mocked FakeRustBackend implementation.")
+    }
+
     override suspend fun getNextAvailableAddress(
         accountUuid: ByteArray,
         receiverFlags: Int

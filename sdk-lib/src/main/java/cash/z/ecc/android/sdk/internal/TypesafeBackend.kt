@@ -25,10 +25,12 @@ import cash.z.ecc.android.sdk.model.FirstClassByteArray
 import cash.z.ecc.android.sdk.model.MemoContent
 import cash.z.ecc.android.sdk.model.OvkPolicy
 import cash.z.ecc.android.sdk.model.Pczt
+import cash.z.ecc.android.sdk.model.PqDraw
 import cash.z.ecc.android.sdk.model.Proposal
 import cash.z.ecc.android.sdk.model.QuantumSafeConditions
 import cash.z.ecc.android.sdk.model.RecipientAddress
 import cash.z.ecc.android.sdk.model.SingleUseTransparentAddress
+import cash.z.ecc.android.sdk.model.TransactionPool
 import cash.z.ecc.android.sdk.model.TransactionSizeBound
 import cash.z.ecc.android.sdk.model.UnifiedAddressRequest
 import cash.z.ecc.android.sdk.model.UnifiedFullViewingKey
@@ -204,6 +206,18 @@ internal interface TypesafeBackend {
 
     /** See [cash.z.ecc.android.sdk.internal.Backend.getPqTransparentAddress]. */
     suspend fun getPqTransparentAddress(accountUuid: AccountUuid): String?
+
+    /** See [cash.z.ecc.android.sdk.internal.Backend.proposePqMove]. */
+    suspend fun proposePqMove(
+        accountUuid: AccountUuid,
+        sources: Map<TransactionPool, PqDraw>
+    ): Proposal
+
+    /** See [cash.z.ecc.android.sdk.internal.Backend.getPqMoveFee]. */
+    suspend fun getPqMoveFee(
+        accountUuid: AccountUuid,
+        sources: Map<TransactionPool, PqDraw>
+    ): Zatoshi
 
     @Throws(RustLayerException.GetAddressException::class)
     suspend fun getNextAvailableAddress(

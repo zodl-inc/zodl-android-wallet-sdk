@@ -1,11 +1,11 @@
 package cash.z.ecc.android.sdk.internal.model
 
 import kotlin.test.Test
-import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 
 class QuantumSafeGateTest {
     @Test
-    fun the_move_is_not_buildable_until_librustzcash_ships_it() {
-        assertFalse(QuantumSafeGate.IS_MOVE_BUILDABLE)
+    fun the_move_is_buildable_now_that_librustzcash_ships_it() {
+        assertTrue(QuantumSafeGate.IS_MOVE_BUILDABLE)
     }
 }

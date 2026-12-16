@@ -3,6 +3,7 @@ package cash.z.ecc.android.sdk
 import cash.z.ecc.android.sdk.exception.TransactionEncoderException
 import cash.z.ecc.android.sdk.internal.model.ProposalUnsafe
 import cash.z.ecc.android.sdk.internal.nextBlockTargetHeight
+import cash.z.ecc.android.sdk.internal.pqMoveSpendable
 import cash.z.ecc.android.sdk.internal.validatePqSources
 import cash.z.ecc.android.sdk.model.Account
 import cash.z.ecc.android.sdk.model.AccountBalance
@@ -306,7 +307,7 @@ class PqMockSynchronizer(
                 ?: throw TransactionEncoderException.ProposalSyncRequiredException(
                     IllegalStateException("Balances are not known yet")
                 )
-        val drawn = validatePqSources(sources) { spendableOf(balance, it) }
+        val drawn = validatePqSources(sources) { balance.pqMoveSpendable(it) }
         val fee = moveFee(inner.network, nextBlockTargetHeight(inner.networkHeight.value, inner.network))
         return PricedMove(address, drawn, fee)
     }
@@ -549,17 +550,6 @@ class PqMockSynchronizer(
     ): Byte = if (index < Int.SIZE_BYTES) (counter shr (index * BITS_PER_BYTE)).toByte() else MOCK_TX_FILL
 
     private fun Zatoshi.toZecString() = BigDecimal(value).movePointLeft(ZEC_DECIMALS).toPlainString()
-
-    private fun spendableOf(
-        balance: AccountBalance,
-        pool: TransactionPool
-    ) = when (pool) {
-        TransactionPool.TRANSPARENT -> balance.unshielded
-        TransactionPool.SAPLING -> balance.sapling.available
-        TransactionPool.ORCHARD -> balance.orchard.available
-        TransactionPool.IRONWOOD -> balance.ironwood.available
-        TransactionPool.PQ_TRANSPARENT -> Zatoshi(0)
-    }
 
     private fun sourceOf(pool: TransactionPool) =
         when (pool) {

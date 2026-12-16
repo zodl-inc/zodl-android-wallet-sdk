@@ -147,7 +147,7 @@ impl From<ConditionsError<SqliteClientError>> for PqReceiversError {
 /// with the first condition that does not, in the order: account origin, network, NU8. The
 /// network comes before NU8 so that mainnet is refused as a network ZIP 333 derives no key on,
 /// whatever the chain tip.
-fn require_conditions<DbT, P>(
+pub(super) fn require_conditions<DbT, P>(
     db: &DbT,
     params: &P,
     account: AccountUuid,

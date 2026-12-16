@@ -343,6 +343,37 @@ interface Backend {
     @Throws(RuntimeException::class)
     suspend fun getPqTransparentAddress(accountUuid: ByteArray): String?
 
+    /**
+     * Proposes moving funds of the account to its own post-quantum address in one transaction, the fee taken from
+     * the payment. [draws] holds one draw per source pool as [cash.z.ecc.android.sdk.internal.model.JniPqMoveDraws]
+     * describes.
+     *
+     * @throws cash.z.ecc.android.sdk.internal.jni.PqMoveRejectedException when the move is refused for one of its
+     * reasons
+     * @throws RuntimeException when the account is not in the wallet, [draws] are malformed, or the wallet cannot be
+     * read
+     */
+    @Throws(RuntimeException::class)
+    suspend fun proposePqMove(
+        accountUuid: ByteArray,
+        draws: LongArray
+    ): ProposalUnsafe
+
+    /**
+     * Returns the fee in zatoshis that [proposePqMove] would charge for the same arguments, also when that fee would
+     * leave nothing to arrive.
+     *
+     * @throws cash.z.ecc.android.sdk.internal.jni.PqMoveRejectedException when the move is refused for one of its
+     * reasons
+     * @throws RuntimeException when the account is not in the wallet, [draws] are malformed, or the wallet cannot be
+     * read
+     */
+    @Throws(RuntimeException::class)
+    suspend fun getPqMoveFee(
+        accountUuid: ByteArray,
+        draws: LongArray
+    ): Long
+
     @Throws(RuntimeException::class)
     suspend fun getNextAvailableAddress(
         accountUuid: ByteArray,

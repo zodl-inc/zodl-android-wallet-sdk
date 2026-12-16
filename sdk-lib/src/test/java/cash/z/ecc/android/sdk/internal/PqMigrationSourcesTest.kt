@@ -1,10 +1,15 @@
 package cash.z.ecc.android.sdk.internal
 
 import cash.z.ecc.android.sdk.exception.TransactionEncoderException
+import cash.z.ecc.android.sdk.internal.model.JniPqMoveDraws
+import cash.z.ecc.android.sdk.model.AccountBalance
 import cash.z.ecc.android.sdk.model.PqDraw
+import cash.z.ecc.android.sdk.model.PqTransparentBalance
 import cash.z.ecc.android.sdk.model.TransactionPool
+import cash.z.ecc.android.sdk.model.WalletBalance
 import cash.z.ecc.android.sdk.model.Zatoshi
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 
@@ -69,5 +74,44 @@ class PqMigrationSourcesTest {
                 validate(mapOf(TransactionPool.ORCHARD to PqDraw.Amount(Zatoshi(200_000_001))))
             }
         assertEquals(TransactionPool.ORCHARD, error.pool)
+    }
+
+    @Test
+    fun the_draws_cross_jni_one_per_pool_in_order() {
+        val draws =
+            mapOf(
+                TransactionPool.IRONWOOD to PqDraw.Amount(Zatoshi(7)),
+                TransactionPool.TRANSPARENT to PqDraw.All,
+                TransactionPool.ORCHARD to PqDraw.Amount(Zatoshi(0))
+            ).toJniPqMoveDraws()
+
+        assertContentEquals(longArrayOf(JniPqMoveDraws.ALL, JniPqMoveDraws.OMITTED, 0, 7), draws)
+        assertEquals(JniPqMoveDraws.COUNT, draws.size)
+    }
+
+    @Test
+    fun the_pq_pool_never_crosses_jni() {
+        val error =
+            assertFailsWith<TransactionEncoderException.PqMigrationInvalidSourceException> {
+                mapOf(TransactionPool.PQ_TRANSPARENT to PqDraw.All).toJniPqMoveDraws()
+            }
+        assertEquals(TransactionPool.PQ_TRANSPARENT, error.pool)
+    }
+
+    @Test
+    fun the_spendable_balance_of_a_pool_is_its_available_value_and_the_pq_pool_has_none() {
+        val balance =
+            AccountBalance(
+                sapling = WalletBalance(Zatoshi(1), Zatoshi(10), Zatoshi(10)),
+                orchard = WalletBalance(Zatoshi(2), Zatoshi(10), Zatoshi(10)),
+                ironwood = WalletBalance(Zatoshi(3), Zatoshi(10), Zatoshi(10)),
+                unshielded = Zatoshi(4),
+                pqTransparent = PqTransparentBalance(spendable = Zatoshi(5), pending = Zatoshi(0))
+            )
+
+        assertEquals(
+            listOf(Zatoshi(4), Zatoshi(1), Zatoshi(2), Zatoshi(3), Zatoshi(0)),
+            TransactionPool.entries.map { balance.pqMoveSpendable(it) }
+        )
     }
 }
