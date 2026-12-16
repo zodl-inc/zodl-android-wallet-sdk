@@ -118,6 +118,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.random.Random
+import kotlin.time.Clock
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.DurationUnit
@@ -213,6 +214,9 @@ class CompactBlockProcessor internal constructor(
     private val _networkHeight = MutableStateFlow<BlockHeight?>(null)
     private val _fullyScannedHeight = MutableStateFlow<BlockHeight?>(null)
     internal val walletBalances = MutableStateFlow<Map<AccountUuid, AccountBalance>?>(null)
+
+    /** [WalletSummary.unshieldedSpendable] of the summary [walletBalances] comes from. */
+    internal val unshieldedSpendable = MutableStateFlow<Map<AccountUuid, Zatoshi>>(emptyMap())
 
     private val processingMutex = Mutex()
 
@@ -911,6 +915,7 @@ class CompactBlockProcessor internal constructor(
         // We only allow stored transparent balance to be shielded, and we do so with
         // a zero-conf transaction, so treat all unshielded balance as available.
         Twig.debug { "Updating balances" }
+        unshieldedSpendable.value = summary.unshieldedSpendable
         walletBalances.value = summary.accountBalances
     }
 
@@ -2205,11 +2210,21 @@ class CompactBlockProcessor internal constructor(
 
                         is TransactionDataRequest.TransactionsInvolvingAddress -> {
                             val processTaddrTxidsResult =
-                                processTransparentAddressTxids(
-                                    transactionRequest = request,
-                                    downloader = downloader,
-                                    sdkFlags = sdkFlags
-                                )
+                                if (request.isPostQuantum) {
+                                    processPqAddressHistory(
+                                        reqId = reqId,
+                                        transactionRequest = request,
+                                        backend = backend,
+                                        downloader = downloader,
+                                        sdkFlags = sdkFlags
+                                    )
+                                } else {
+                                    processTransparentAddressTxids(
+                                        transactionRequest = request,
+                                        downloader = downloader,
+                                        sdkFlags = sdkFlags
+                                    )
+                                }
                             if (processTaddrTxidsResult is SyncingResult.EnhanceFailed) {
                                 val errorType = processTaddrTxidsResult.exception::class.simpleName
                                 Twig.error {
@@ -2296,6 +2311,71 @@ class CompactBlockProcessor internal constructor(
                 SyncingResult.EnhanceSuccess
             } catch (exception: CompactBlockProcessorException.EnhanceTransactionError) {
                 SyncingResult.EnhanceFailed(transactionRequest.startHeight, exception)
+            }
+        traceScope.end()
+        return result
+    }
+
+    /**
+     * Evaluates the history request of a post-quantum P2SH receiver as librustzcash requires: the receiver's whole
+     * mined history in the range is fetched first, then stored in [TypesafeBackend.orderForStorage] order, and only
+     * then reported with [TypesafeBackend.notifyPqHistoryChecked], which is what advances the receiver's history.
+     *
+     * A failure records nothing, so the next cycle asks again; none of them fails the sync. A server failure, as from a
+     * server without post-quantum support, is only logged. The SDK's lightwalletd bindings have no
+     * `LightdInfo.pqTransparentSupport` to ask first. A failure to store is reported like the other enhancement
+     * failures. A request whose [TransactionDataRequest.TransactionsInvolvingAddress.requestAt] lies ahead waits for a
+     * later cycle.
+     */
+    @Suppress("ReturnCount", "TooGenericExceptionCaught")
+    private suspend fun processPqAddressHistory(
+        reqId: String,
+        transactionRequest: TransactionDataRequest.TransactionsInvolvingAddress,
+        backend: TypesafeBackend,
+        downloader: CompactBlockDownloader,
+        sdkFlags: SdkFlags
+    ): SyncingResult {
+        if (transactionRequest.endHeight == null) {
+            Twig.debug { "BlockEnhancer [$reqId] post-quantum history request without an end height, ignoring it" }
+            return SyncingResult.EnhanceSuccess
+        }
+        val requestAt = transactionRequest.requestAt
+        if (requestAt != null && requestAt > Clock.System.now()) {
+            Twig.debug { "BlockEnhancer [$reqId] post-quantum history request deferred until $requestAt" }
+            return SyncingResult.EnhanceSuccess
+        }
+
+        val traceScope = TraceScope("CompactBlockProcessor.processPqAddressHistory")
+        val result =
+            try {
+                val response =
+                    getTransparentAddressTransactions(
+                        transactionRequest = transactionRequest,
+                        downloader = downloader,
+                        sdkFlags = sdkFlags
+                    ).toList()
+                        .map { RawTransaction.new(rawTransactionUnsafe = it) }
+                        .filter { it.height != null }
+                backend.orderForStorage(response).forEach { rawTransaction ->
+                    decryptSemaphore.withLock { decryptTransaction(rawTransaction) }
+                }
+                if (!backend.notifyPqHistoryChecked(transactionRequest)) {
+                    Twig.debug { "BlockEnhancer [$reqId] post-quantum history request is no longer pending" }
+                }
+                SyncingResult.EnhanceSuccess
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: LightWalletException) {
+                Twig.warn(e) { "BlockEnhancer [$reqId] post-quantum history lookup failed on the server, skipping it" }
+                SyncingResult.EnhanceSuccess
+            } catch (e: EnhanceTxDownloadError) {
+                Twig.warn(e) { "BlockEnhancer [$reqId] post-quantum history lookup failed on the server, skipping it" }
+                SyncingResult.EnhanceSuccess
+            } catch (e: CompactBlockProcessorException.EnhanceTransactionError) {
+                SyncingResult.EnhanceFailed(transactionRequest.startHeight, e)
+            } catch (e: RuntimeException) {
+                Twig.error(e) { "BlockEnhancer [$reqId] post-quantum history request failed, skipping it" }
+                SyncingResult.EnhanceSuccess
             }
         traceScope.end()
         return result

@@ -51,6 +51,7 @@ class AccountBalanceTest {
         ironwoodValuePending = 11,
         ironwoodLockedBalance = 12,
         unshieldedBalance = unshielded,
+        unshieldedSpendable = unshielded,
         pqTransparentSpendable = pqSpendable,
         pqTransparentPending = pqPending
     )

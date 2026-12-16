@@ -526,6 +526,33 @@ interface Backend {
     suspend fun transactionDataRequests(): List<JniTransactionDataRequest>
 
     /**
+     * The positions of [txs], mined at [minedHeights] (`-1` for a transaction in the mempool), in the order a
+     * post-quantum history response must be stored in: by increasing height, and within one block each transaction
+     * after the transactions whose outputs it spends.
+     *
+     * @throws RuntimeException if the two arrays differ in length, a height is invalid, or a transaction does not parse
+     */
+    @Throws(RuntimeException::class)
+    suspend fun orderTransactionsForStorage(
+        txs: List<ByteArray>,
+        minedHeights: LongArray
+    ): IntArray
+
+    /**
+     * Records that the post-quantum history request for [lookupAddress] over the blocks from [startHeight] up to but
+     * excluding [endHeight] has been evaluated, with its whole response stored in [orderTransactionsForStorage] order.
+     *
+     * @return whether the request was still pending and its progress recorded
+     * @throws RuntimeException as a common indicator of the operation failure
+     */
+    @Throws(RuntimeException::class)
+    suspend fun notifyPqHistoryChecked(
+        lookupAddress: String,
+        startHeight: Long,
+        endHeight: Long
+    ): Boolean
+
+    /**
      * This function calls `check_witnesses` and `queue_rescans` from the underlying librustzcash internally. This
      * method is intended for repairing wallets that broke due to bugs in `shardtree`.
      *

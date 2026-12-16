@@ -110,8 +110,43 @@ class PqMigrationSourcesTest {
             )
 
         assertEquals(
-            listOf(Zatoshi(4), Zatoshi(1), Zatoshi(2), Zatoshi(3), Zatoshi(0)),
-            TransactionPool.entries.map { balance.pqMoveSpendable(it) }
+            listOf(Zatoshi(6), Zatoshi(1), Zatoshi(2), Zatoshi(3), Zatoshi(0)),
+            TransactionPool.entries.map { balance.pqMoveSpendable(it, unshieldedSpendable = Zatoshi(6)) }
         )
+    }
+
+    @Test
+    fun only_the_spendable_part_of_the_unshielded_balance_can_be_drawn() {
+        val balance =
+            AccountBalance(
+                sapling = WalletBalance(Zatoshi(0), Zatoshi(0), Zatoshi(0)),
+                orchard = WalletBalance(Zatoshi(0), Zatoshi(0), Zatoshi(0)),
+                ironwood = WalletBalance(Zatoshi(0), Zatoshi(0), Zatoshi(0)),
+                unshielded = Zatoshi(50_000)
+            )
+
+        val drawn =
+            validatePqSources(mapOf(TransactionPool.TRANSPARENT to PqDraw.All)) {
+                balance.pqMoveSpendable(it, unshieldedSpendable = Zatoshi(20_000))
+            }
+
+        assertEquals(Zatoshi(20_000), drawn.getValue(TransactionPool.TRANSPARENT))
+    }
+
+    @Test
+    fun an_unshielded_balance_with_nothing_spendable_moves_nothing() {
+        val balance =
+            AccountBalance(
+                sapling = WalletBalance(Zatoshi(0), Zatoshi(0), Zatoshi(0)),
+                orchard = WalletBalance(Zatoshi(0), Zatoshi(0), Zatoshi(0)),
+                ironwood = WalletBalance(Zatoshi(0), Zatoshi(0), Zatoshi(0)),
+                unshielded = Zatoshi(50_000)
+            )
+
+        assertFailsWith<TransactionEncoderException.PqMigrationNothingSelectedException> {
+            validatePqSources(mapOf(TransactionPool.TRANSPARENT to PqDraw.All)) {
+                balance.pqMoveSpendable(it, unshieldedSpendable = Zatoshi(0))
+            }
+        }
     }
 }

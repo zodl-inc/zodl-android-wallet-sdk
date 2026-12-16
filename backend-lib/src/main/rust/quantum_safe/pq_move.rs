@@ -111,8 +111,8 @@ impl std::error::Error for InvalidDraws {}
 #[non_exhaustive]
 pub(crate) enum PqMoveError {
     /// The move is not available for the account: a Quantum Safe condition does not hold, NU8 is
-    /// not active at the target height, or the account's post-quantum receiver at index zero is
-    /// not provisioned.
+    /// not active at the target height, the account's post-quantum receiver at index zero is not
+    /// provisioned, or the account has no Ironwood receiver for the change of the move.
     NotAvailable,
     /// What the move draws does not cover its fee and a post-quantum payment of at least the
     /// relay dust threshold.
@@ -127,6 +127,8 @@ pub(crate) enum PqMoveError {
     MixedInputs(String),
     /// The wallet has not scanned enough of the chain.
     SyncRequired,
+    /// The move's transaction would not fit in a block, with the upstream description.
+    TooLarge(String),
     /// The wallet has no such account.
     UnknownAccount,
     /// Any other failure, described by `zcash_client_backend`.
@@ -146,6 +148,7 @@ impl PqMoveError {
             Self::InvalidSource(_) => Some("invalid_source"),
             Self::MixedInputs(_) => Some("mixed_inputs"),
             Self::SyncRequired => Some("sync_required"),
+            Self::TooLarge(_) => Some("too_large"),
             Self::UnknownAccount | Self::Other(_) => None,
         }
     }
@@ -174,7 +177,7 @@ impl fmt::Display for PqMoveError {
                 "{} cannot be a source of the post-quantum move with this amount.",
                 pool.name()
             ),
-            Self::MixedInputs(detail) => f.write_str(detail),
+            Self::MixedInputs(detail) | Self::TooLarge(detail) => f.write_str(detail),
             Self::SyncRequired => {
                 f.write_str("The wallet must sync before proposing the post-quantum move.")
             }
@@ -273,9 +276,9 @@ where
 
 fn classify_proposal_error(error: ProposalError) -> PqMoveError {
     match error {
-        ProposalError::IncompatibleTxVersion(_) | ProposalError::PqTransferNoReceiver => {
-            PqMoveError::NotAvailable
-        }
+        ProposalError::IncompatibleTxVersion(_)
+        | ProposalError::PqTransferNoReceiver
+        | ProposalError::PqTransferNoIronwoodReceiver => PqMoveError::NotAvailable,
         ProposalError::PqPaymentBelowDustThreshold { .. } => PqMoveError::BelowFee,
         ProposalError::PqTransferInsufficientSource { pool, .. } => {
             PqMoveError::ExceedsSpendable(MovePool::Shielded(pool))
@@ -288,6 +291,9 @@ fn classify_proposal_error(error: ProposalError) -> PqMoveError {
         }
         error @ ProposalError::EphemeralAddressLinkability => {
             PqMoveError::MixedInputs(error.to_string())
+        }
+        error @ ProposalError::TransactionTooLarge { .. } => {
+            PqMoveError::TooLarge(error.to_string())
         }
         other => PqMoveError::Other(other.to_string()),
     }

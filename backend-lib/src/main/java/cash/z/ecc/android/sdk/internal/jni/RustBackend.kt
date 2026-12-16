@@ -508,6 +508,26 @@ class RustBackend private constructor(
             ).asList()
         }
 
+    override suspend fun orderTransactionsForStorage(
+        txs: List<ByteArray>,
+        minedHeights: LongArray
+    ): IntArray = orderTransactionsForStorage(txs.toTypedArray(), minedHeights)
+
+    override suspend fun notifyPqHistoryChecked(
+        lookupAddress: String,
+        startHeight: Long,
+        endHeight: Long
+    ): Boolean =
+        withContext(SdkDispatchers.DATABASE_IO) {
+            notifyPqHistoryChecked(
+                dataDbFile.absolutePath,
+                lookupAddress,
+                startHeight,
+                endHeight,
+                networkId = networkId
+            )
+        }
+
     override suspend fun fixWitnesses() =
         withContext(SdkDispatchers.DATABASE_IO) {
             fixWitnesses(
@@ -1178,6 +1198,21 @@ class RustBackend private constructor(
             dbDataPath: String,
             networkId: Int
         ): Array<JniTransactionDataRequest>
+
+        @JvmStatic
+        private external fun orderTransactionsForStorage(
+            txs: Array<ByteArray>,
+            minedHeights: LongArray
+        ): IntArray
+
+        @JvmStatic
+        private external fun notifyPqHistoryChecked(
+            dbDataPath: String,
+            lookupAddress: String,
+            startHeight: Long,
+            endHeight: Long,
+            networkId: Int
+        ): Boolean
 
         @JvmStatic
         private external fun fixWitnesses(

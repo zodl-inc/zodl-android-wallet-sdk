@@ -1452,7 +1452,8 @@ class SdkSynchronizer private constructor(
             throw TransactionEncoderException.PqMigrationNotActiveException
         }
         val balance = knownBalance(account)
-        validatePqSources(sources) { balance.pqMoveSpendable(it) }
+        val unshieldedSpendable = processor.unshieldedSpendable.value[account.accountUuid] ?: Zatoshi(0)
+        validatePqSources(sources) { balance.pqMoveSpendable(it, unshieldedSpendable) }
         return try {
             call()
         } catch (e: RuntimeException) {
@@ -1512,6 +1513,10 @@ class SdkSynchronizer private constructor(
 
             PqMoveRejectedException.MIXED_INPUTS -> {
                 TransactionEncoderException.PqMigrationMixedInputsUnsupportedException(e.message.orEmpty())
+            }
+
+            PqMoveRejectedException.TOO_LARGE -> {
+                TransactionEncoderException.ProposalTooLargeException(e)
             }
 
             PqMoveRejectedException.EXCEEDS_SPENDABLE -> {

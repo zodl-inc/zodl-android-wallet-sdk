@@ -20,8 +20,8 @@ class PqMoveRejectedException(
 ) : RuntimeException(message) {
     companion object {
         /**
-         * The move is not available: a Quantum Safe condition does not hold, NU8 is not active at the target height, or
-         * the account's post-quantum receiver is not provisioned.
+         * The move is not available: a Quantum Safe condition does not hold, NU8 is not active at the target height,
+         * the account's post-quantum receiver is not provisioned, or the account has no Ironwood receiver for change.
          */
         const val NOT_ACTIVE = "not_active"
 
@@ -39,5 +39,8 @@ class PqMoveRejectedException(
 
         /** The wallet has not scanned enough of the chain. */
         const val SYNC_REQUIRED = "sync_required"
+
+        /** The move's transaction would not fit in a block; the message says how large it is. */
+        const val TOO_LARGE = "too_large"
     }
 }

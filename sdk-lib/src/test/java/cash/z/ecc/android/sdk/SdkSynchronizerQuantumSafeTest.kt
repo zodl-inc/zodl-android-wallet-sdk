@@ -60,6 +60,10 @@ private const val ORCHARD_VALUE = 100_000L
 
 private const val MOVE_FEE = 15_000L
 
+private const val TRANSPARENT_VALUE = 50_000L
+
+private const val TRANSPARENT_SPENDABLE = 20_000L
+
 /**
  * [SdkSynchronizer.getPqTransparentAddress], [SdkSynchronizer.provisionPqReceivers],
  * [SdkSynchronizer.proposePqMigration] and [SdkSynchronizer.getPqMoveFee] do not read the Quantum Safe conditions
@@ -79,6 +83,16 @@ class SdkSynchronizerQuantumSafeTest {
     private val seed = FirstClassByteArray(ByteArray(64))
 
     private val orchardAll = mapOf(TransactionPool.ORCHARD to PqDraw.All)
+
+    private val transparentAll = mapOf(TransactionPool.TRANSPARENT to PqDraw.All)
+
+    private val transparentBalance =
+        AccountBalance(
+            sapling = WalletBalance(Zatoshi(0), Zatoshi(0), Zatoshi(0)),
+            orchard = WalletBalance(Zatoshi(0), Zatoshi(0), Zatoshi(0)),
+            ironwood = WalletBalance(Zatoshi(0), Zatoshi(0), Zatoshi(0)),
+            unshielded = Zatoshi(TRANSPARENT_VALUE)
+        )
 
     private val orchardBalance =
         AccountBalance(
@@ -403,6 +417,48 @@ class SdkSynchronizerQuantumSafeTest {
         }
 
     @Test
+    fun a_move_too_large_for_a_block_is_a_too_large_proposal() =
+        withSynchronizer("pq_move_too_large") { synchronizer, backend ->
+            val refusal = rejected(PqMoveRejectedException.TOO_LARGE)
+            `when`(backend.getQuantumSafeConditions(account.accountUuid)).thenReturn(allHold)
+            `when`(backend.proposePqMove(account.accountUuid, orchardAll)).thenThrow(refusal)
+
+            val thrown =
+                assertFailsWith<TransactionEncoderException.ProposalTooLargeException> {
+                    synchronizer.proposePqMigration(account, orchardAll)
+                }
+            assertSame(refusal, thrown.rootCause)
+        }
+
+    @Test
+    fun only_the_spendable_unshielded_funds_can_move() =
+        withSynchronizer(
+            "pq_move_unshielded_spendable",
+            balances = mapOf(account.accountUuid to transparentBalance),
+            unshieldedSpendable = mapOf(account.accountUuid to Zatoshi(TRANSPARENT_SPENDABLE))
+        ) { synchronizer, backend ->
+            val proposal = mock(Proposal::class.java)
+            `when`(backend.getQuantumSafeConditions(account.accountUuid)).thenReturn(allHold)
+            `when`(backend.proposePqMove(account.accountUuid, transparentAll)).thenReturn(proposal)
+
+            assertSame(proposal, synchronizer.proposePqMigration(account, transparentAll))
+        }
+
+    @Test
+    fun unshielded_funds_that_are_not_spendable_yet_move_nothing() =
+        withSynchronizer(
+            "pq_move_unshielded_unconfirmed",
+            balances = mapOf(account.accountUuid to transparentBalance)
+        ) { synchronizer, backend ->
+            `when`(backend.getQuantumSafeConditions(account.accountUuid)).thenReturn(allHold)
+
+            assertFailsWith<TransactionEncoderException.PqMigrationNothingSelectedException> {
+                synchronizer.proposePqMigration(account, transparentAll)
+            }
+            assertTrue(backendCalls(backend, "proposePqMove").isEmpty())
+        }
+
+    @Test
     fun a_backend_that_asks_for_a_sync_is_sync_required() =
         withSynchronizer("pq_move_sync") { synchronizer, backend ->
             val refusal = rejected(PqMoveRejectedException.SYNC_REQUIRED)
@@ -451,6 +507,7 @@ class SdkSynchronizerQuantumSafeTest {
     private fun withSynchronizer(
         alias: String,
         balances: Map<AccountUuid, AccountBalance>? = mapOf(account.accountUuid to orchardBalance),
+        unshieldedSpendable: Map<AccountUuid, Zatoshi> = emptyMap(),
         block: suspend (SdkSynchronizer, TypesafeBackend) -> Unit
     ) = runBlocking {
         val backend = mock(TypesafeBackend::class.java)
@@ -461,7 +518,7 @@ class SdkSynchronizerQuantumSafeTest {
                 alias = alias,
                 repository = mock(DerivedDataRepository::class.java),
                 txManager = mock(OutboundTransactionManager::class.java),
-                processor = processorFailingSetup(balances),
+                processor = processorFailingSetup(balances, unshieldedSpendable),
                 backend = backend,
                 fastestServerFetcher = mock(FastestServerFetcher::class.java),
                 fetchExchangeChangeUsd = null,
@@ -485,10 +542,14 @@ class SdkSynchronizerQuantumSafeTest {
      * A processor whose setup fails at once, so the synchronizer never starts syncing; the Quantum Safe entry points
      * under test do not depend on it.
      */
-    private suspend fun processorFailingSetup(balances: Map<AccountUuid, AccountBalance>?): CompactBlockProcessor {
+    private suspend fun processorFailingSetup(
+        balances: Map<AccountUuid, AccountBalance>?,
+        unshieldedSpendable: Map<AccountUuid, Zatoshi>
+    ): CompactBlockProcessor {
         val processor = mock(CompactBlockProcessor::class.java)
         `when`(processor.network).thenReturn(ZcashNetwork.Testnet)
         `when`(processor.walletBalances).thenReturn(MutableStateFlow(balances))
+        `when`(processor.unshieldedSpendable).thenReturn(MutableStateFlow(unshieldedSpendable))
         `when`(processor.progress).thenReturn(MutableStateFlow(PercentDecimal.ZERO_PERCENT))
         `when`(processor.scanProgress).thenReturn(MutableStateFlow(PercentDecimal.ZERO_PERCENT))
         `when`(processor.processorInfo).thenReturn(

@@ -506,9 +506,8 @@ interface Synchronizer {
      * [provisionPqReceivers] must have stored the account's post-quantum receivers first: this call reads them from
      * the wallet and cannot derive them.
      *
-     * While the move is not available the SDK's own synchronizer answers `null`; until librustzcash tracks
-     * post-quantum coins that is always the case, because funds sent to this address would not show in
-     * [AccountBalance].
+     * The SDK's own synchronizer answers `null` while the move is not available for [account]; once it is, funds sent
+     * to this address show in [AccountBalance.pqTransparent].
      *
      * @return the address, or `null` while it is not available: before NU8, before the account's receivers are
      * provisioned, or while this wallet cannot derive it. The SDK's own synchronizer also answers `null` for an account

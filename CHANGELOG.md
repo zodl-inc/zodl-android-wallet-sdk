@@ -28,8 +28,9 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   at index 0, with the fee taken from that payment and the change of a partial shielded move in Ironwood. `PqDraw.All`
   moves everything spendable in its pool. The move spends no post-quantum coin, so `createProposedTransactions` builds
   it with the account's spending key alone. Refusals arrive as the documented `TransactionEncoderException`s;
-  `ProposalSyncRequiredException` also while the account's balance is not known yet, and any other failure as
-  `ProposalFromParametersException`. `SlipstreamSynchronizer` still throws `PqMigrationNotActiveException`.
+  `ProposalSyncRequiredException` also while the account's balance is not known yet, `ProposalTooLargeException` for a
+  move whose transaction would not fit in a block, and any other failure as `ProposalFromParametersException`. The
+  transparent pool offers only its confirmed, unlocked and mature funds to the move. `SlipstreamSynchronizer` still throws `PqMigrationNotActiveException`.
   `PqMockSynchronizer` stands in for development and uses the wrapped synchronizer's PQ address when there is one. On mainnet `PqMockSynchronizer` fakes
   nothing and answers like `SdkSynchronizer`: no address, and `proposePqMigration` and `provisionPqReceivers` throw
   `PqMigrationNotActiveException`; its `demoTransparent` balance is not added there either.
@@ -241,9 +242,13 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - UTXO fetches from lightwalletd cover only P2PKH and P2SH receivers. The history of a post-quantum receiver is
     looked up with lightwalletd's `GetTaddressTransactions`, which is sent the Revision 2 unified address that holds
     only that receiver (https://github.com/zcash/librustzcash/pull/3669), so the wallet finds the coins paid to it.
-    The server learns each receiver it is asked about, and it must support post-quantum lookups: a server that
-    refuses one fails that enhancement step as any failed lookup does. `SlipstreamSynchronizer` does not look up
-    post-quantum history yet.
+    Each lookup covers the next unchecked range of blocks from the account's birthday; the response is stored in
+    block order, a funding transaction before its spends in the same block, and only then is the range recorded as
+    checked, so the next sync cycle asks for the blocks after it. The server learns each receiver it is asked about. A
+    server that cannot answer a post-quantum lookup, such as one without post-quantum support, records nothing and
+    does not fail the sync; the same range is asked again in the next cycle. The SDK's lightwalletd bindings do not
+    have `LightdInfo.pqTransparentSupport` yet, so the SDK does not ask the server first. `SlipstreamSynchronizer`
+    does not look up post-quantum history yet.
   - Single-use (swap) transparent addresses: a reservation never expires, because the deposit comes from outside the
     wallet, and a paid address frees its place in the gap only after its payment has 100 confirmations.
   - The same 100-confirmation rule applies to the ephemeral addresses of TEX sends, whose gap limit is 10. An 11th

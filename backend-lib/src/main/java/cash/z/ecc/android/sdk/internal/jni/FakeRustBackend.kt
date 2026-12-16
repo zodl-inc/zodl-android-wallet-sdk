@@ -354,6 +354,21 @@ class FakeRustBackend(
         error("Intentionally not implemented yet.")
     }
 
+    override suspend fun orderTransactionsForStorage(
+        txs: List<ByteArray>,
+        minedHeights: LongArray
+    ): IntArray {
+        error("Intentionally not implemented yet.")
+    }
+
+    override suspend fun notifyPqHistoryChecked(
+        lookupAddress: String,
+        startHeight: Long,
+        endHeight: Long
+    ): Boolean {
+        error("Intentionally not implemented yet.")
+    }
+
     override suspend fun fixWitnesses() {
         error("Intentionally not implemented yet.")
     }

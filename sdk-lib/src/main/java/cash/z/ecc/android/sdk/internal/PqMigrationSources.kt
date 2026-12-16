@@ -54,10 +54,16 @@ private fun invalidSource(pool: TransactionPool): Nothing =
 /**
  * The spendable balance of [pool] in this balance, the most [cash.z.ecc.android.sdk.Synchronizer.proposePqMigration]
  * may draw from it. [TransactionPool.PQ_TRANSPARENT] is never a source, so it has nothing to draw.
+ *
+ * @param unshieldedSpendable the confirmed, unlocked and mature part of [AccountBalance.unshielded], the only
+ * transparent coins the move selects
  */
-internal fun AccountBalance.pqMoveSpendable(pool: TransactionPool): Zatoshi =
+internal fun AccountBalance.pqMoveSpendable(
+    pool: TransactionPool,
+    unshieldedSpendable: Zatoshi
+): Zatoshi =
     when (pool) {
-        TransactionPool.TRANSPARENT -> unshielded
+        TransactionPool.TRANSPARENT -> unshieldedSpendable
         TransactionPool.SAPLING -> sapling.available
         TransactionPool.ORCHARD -> orchard.available
         TransactionPool.IRONWOOD -> ironwood.available

@@ -29,6 +29,7 @@ import cash.z.ecc.android.sdk.model.Pczt
 import cash.z.ecc.android.sdk.model.PqDraw
 import cash.z.ecc.android.sdk.model.Proposal
 import cash.z.ecc.android.sdk.model.QuantumSafeConditions
+import cash.z.ecc.android.sdk.model.RawTransaction
 import cash.z.ecc.android.sdk.model.RecipientAddress
 import cash.z.ecc.android.sdk.model.SingleUseTransparentAddress
 import cash.z.ecc.android.sdk.model.TransactionPool
@@ -447,6 +448,22 @@ internal class TypesafeBackendImpl(
         backend.transactionDataRequests().map { jniRequest ->
             TransactionDataRequest.new(jniRequest)
         }
+
+    override suspend fun orderForStorage(transactions: List<RawTransaction>): List<RawTransaction> =
+        backend
+            .orderTransactionsForStorage(
+                txs = transactions.map { it.data },
+                minedHeights = LongArray(transactions.size) { transactions[it].height?.value ?: -1L }
+            ).map { transactions[it] }
+
+    override suspend fun notifyPqHistoryChecked(request: TransactionDataRequest.TransactionsInvolvingAddress): Boolean {
+        val endHeight = requireNotNull(request.endHeight) { "A post-quantum history request has an end height" }
+        return backend.notifyPqHistoryChecked(
+            lookupAddress = request.address,
+            startHeight = request.startHeight.value,
+            endHeight = endHeight.value
+        )
+    }
 
     override suspend fun fixWitnesses() = backend.fixWitnesses()
 

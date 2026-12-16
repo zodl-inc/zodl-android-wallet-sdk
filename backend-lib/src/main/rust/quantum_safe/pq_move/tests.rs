@@ -346,3 +346,38 @@ fn a_transaction_version_the_target_height_cannot_carry_is_not_available() {
         PqMoveError::NotAvailable
     );
 }
+
+#[test]
+fn an_account_without_an_ironwood_receiver_for_change_cannot_move() {
+    let error = classify(TestError::Proposal(
+        ProposalError::PqTransferNoIronwoodReceiver,
+    ));
+
+    assert_eq!(error, PqMoveError::NotAvailable);
+    assert_eq!(error.reason(), Some("not_active"));
+}
+
+#[test]
+fn a_move_that_does_not_fit_in_a_block_is_too_large() {
+    let error = classify(TestError::Proposal(ProposalError::TransactionTooLarge {
+        estimated_size: 3_000_000,
+        limit: 2_000_000,
+        sapling_input_count: 0,
+        orchard_input_count: 0,
+        ironwood_input_count: 5_000,
+    }));
+
+    assert!(matches!(error, PqMoveError::TooLarge(_)), "{error:?}");
+    assert_eq!(error.reason(), Some("too_large"));
+    assert_eq!(error.pool(), None);
+}
+
+#[test]
+fn an_incomplete_shielding_stays_generic() {
+    let error = classify(TestError::Proposal(ProposalError::ShieldingIncomplete {
+        value_left: Zatoshis::const_from_u64(1),
+    }));
+
+    assert!(matches!(error, PqMoveError::Other(_)), "{error:?}");
+    assert_eq!(error.reason(), None);
+}

@@ -17,7 +17,10 @@ use http_body_util::BodyExt;
 use jni::{
     JNIEnv,
     objects::{JByteArray, JClass, JLongArray, JObject, JObjectArray, JString, JValue},
-    sys::{JNI_FALSE, JNI_TRUE, jboolean, jbyteArray, jint, jlong, jobject, jobjectArray, jstring},
+    sys::{
+        JNI_FALSE, JNI_TRUE, jboolean, jbyteArray, jint, jintArray, jlong, jobject, jobjectArray,
+        jstring,
+    },
 };
 use nonempty::NonEmpty;
 use prost::Message;
@@ -42,7 +45,7 @@ use zcash_address::{
     unified::{self, Container, Encoding, Item as _},
 };
 use zcash_client_backend::{
-    address::{Address, Receiver, TransparentReceiver, UnifiedAddress},
+    address::{Address, TransparentReceiver, UnifiedAddress},
     data_api::{
         Account, AccountBalance, AccountBirthday, AccountPurpose, AccountSource, BirthdayError,
         CoinbaseFilter, InputSource, OutputStatusFilter, SeedRelevance, TransactionDataRequest,
@@ -142,6 +145,7 @@ mod pczt_txid;
 #[cfg(test)]
 mod pczt_validation_tests;
 mod pq_balance;
+mod pq_history;
 mod pq_recipient;
 mod proposal_error;
 mod proving;
@@ -2384,12 +2388,14 @@ fn encode_account_balance<'a>(
     // Upstream reports the post-quantum coins on their own, outside the unshielded balance, so
     // each coin counts once and none is offered for shielding.
     let unshielded = ZatBalance::from(balance.unshielded_balance().total());
+    // The confirmed, unlocked and mature part, which is what a post-quantum move selects.
+    let unshielded_spendable = ZatBalance::from(balance.unshielded_balance().spendable_value());
     let pq_transparent_spendable = ZatBalance::from(pq.spendable());
     let pq_transparent_pending = ZatBalance::from(pq.pending());
 
     env.new_object(
         JNI_ACCOUNT_BALANCE,
-        "([BJJJJJJJJJJJJJJJ)V",
+        "([BJJJJJJJJJJJJJJJJ)V",
         &[
             (&env.byte_array_from_slice(account_uuid.expose_uuid().as_bytes())?).into(),
             JValue::Long(sapling_verified_balance.into()),
@@ -2405,6 +2411,7 @@ fn encode_account_balance<'a>(
             JValue::Long(ironwood_value_pending.into()),
             JValue::Long(ironwood_locked.into()),
             JValue::Long(unshielded.into()),
+            JValue::Long(unshielded_spendable.into()),
             JValue::Long(pq_transparent_spendable.into()),
             JValue::Long(pq_transparent_pending.into()),
         ],
@@ -2730,7 +2737,7 @@ const OUTPUT_STATUS_FILTER: &str = "cash/z/ecc/android/sdk/internal/model/JniOut
 
 fn encode_transaction_data_request<'a>(
     env: &mut JNIEnv<'a>,
-    net: NetworkType,
+    network: &Network,
     transaction_data_request: TransactionDataRequest,
 ) -> jni::errors::Result<JObject<'a>> {
     match transaction_data_request {
@@ -2745,14 +2752,14 @@ fn encode_transaction_data_request<'a>(
             &[(&env.byte_array_from_slice(txid.as_ref())?).into()],
         ),
         TransactionDataRequest::TransactionsInvolvingAddress(txs) => {
-            let address = txs.address();
+            let is_post_quantum = txs.address().pq_p2sh().is_some();
             let block_range_start = txs.block_range_start();
             let block_range_end = txs.block_range_end();
             let request_at = txs.request_at();
             let tx_status_filter = txs.tx_status_filter();
             let output_status_filter = txs.output_status_filter();
 
-            let taddr = history_lookup_address(net, &address);
+            let lookup_address = txs.lookup_address(network);
 
             let request_at = request_at.map_or(-1, |t| {
                 t.duration_since(UNIX_EPOCH)
@@ -2800,34 +2807,19 @@ fn encode_transaction_data_request<'a>(
             env.new_object(
                 "cash/z/ecc/android/sdk/internal/model/JniTransactionDataRequest$TransactionsInvolvingAddress",
                 format!(
-                    "(Ljava/lang/String;JJJL{TRANSACTION_STATUS_FILTER};L{OUTPUT_STATUS_FILTER};)V"
+                    "(Ljava/lang/String;JJJL{TRANSACTION_STATUS_FILTER};L{OUTPUT_STATUS_FILTER};Z)V"
                 ),
                 &[
-                    (&env.new_string(taddr.encode())?).into(),
+                    (&env.new_string(lookup_address.encode())?).into(),
                     JValue::Long(i64::from(u32::from(block_range_start))),
                     JValue::Long(block_range_end.map(u32::from).map(i64::from).unwrap_or(-1)),
                     JValue::Long(request_at),
                     JValue::Object(&tx_status_filter),
                     JValue::Object(&output_status_filter),
+                    JValue::Bool(u8::from(is_post_quantum)),
                 ],
             )
         }
-    }
-}
-
-/// The address lightwalletd's `GetTaddressTransactions` is asked about for the history of
-/// `receiver` (zcash/librustzcash#3669): the transparent address of a P2PKH or P2SH receiver, and
-/// for a post-quantum P2SH receiver the Revision 2 unified address that holds only that receiver,
-/// as upstream's `TransactionsInvolvingAddress::lookup_address` encodes it.
-fn history_lookup_address(net: NetworkType, receiver: &TransparentReceiver) -> ZcashAddress {
-    match receiver {
-        TransparentReceiver::Legacy(TransparentAddress::PublicKeyHash(data)) => {
-            ZcashAddress::from_transparent_p2pkh(net, *data)
-        }
-        TransparentReceiver::Legacy(TransparentAddress::ScriptHash(data)) => {
-            ZcashAddress::from_transparent_p2sh(net, *data)
-        }
-        TransparentReceiver::PqP2sh(receiver) => Receiver::PqP2sh(*receiver).to_zcash_address(net),
     }
 }
 
@@ -2849,69 +2841,128 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_transacti
             .transaction_data_requests()
             .map_err(|e| anyhow!("Error while fetching transaction data requests: {}", e))?;
 
-        let net = network.network_type();
-
         Ok(utils::rust_vec_to_java(
             env,
             ranges,
             "cash/z/ecc/android/sdk/internal/model/JniTransactionDataRequest",
-            |env, request| encode_transaction_data_request(env, net, request),
+            |env, request| encode_transaction_data_request(env, &network, request),
         )?
         .into_raw())
     });
     unwrap_exc_or(&mut env, res, ptr::null_mut())
 }
 
-#[cfg(test)]
-mod transaction_data_request_tests {
-    use transparent::address::TransparentAddress;
-    use zcash_address::{
-        ToAddress, ZcashAddress,
-        unified::{self, Container, Encoding, PqP2shReceiver, PqScheme},
-    };
-    use zcash_client_backend::address::TransparentReceiver;
-    use zcash_protocol::consensus::NetworkType;
+/// Returns the positions of the transactions `txs`, mined at `mined_heights` (`-1` for a
+/// transaction in the mempool), in the order a post-quantum history response must be stored in
+/// (see [`pq_history::storage_order`]).
+///
+/// Fails if the two arrays differ in length, a height is neither `-1` nor a block height, or a
+/// transaction does not parse.
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_orderTransactionsForStorage<
+    'local,
+>(
+    mut env: JNIEnv<'local>,
+    _: JClass<'local>,
+    txs: JObjectArray<'local>,
+    mined_heights: JLongArray<'local>,
+) -> jintArray {
+    let res = catch_unwind(&mut env, |env| {
+        let _span = tracing::info_span!("RustBackend.orderTransactionsForStorage").entered();
+        if txs.is_null() || mined_heights.is_null() {
+            return Err(anyhow!(
+                "The transactions to order and their heights must not be null"
+            ));
+        }
+        let count = env.get_array_length(&txs)?;
+        if env.get_array_length(&mined_heights)? != count {
+            return Err(anyhow!(
+                "Each transaction to order needs exactly one mined height"
+            ));
+        }
+        let mut heights = vec![0i64; usize::try_from(count)?];
+        env.get_long_array_region(&mined_heights, 0, &mut heights)?;
 
-    use super::history_lookup_address;
+        let transactions = heights
+            .into_iter()
+            .zip(0..count)
+            .map(|(height, i)| {
+                let mined_height = match height {
+                    -1 => None,
+                    height => Some(BlockHeight::from(u32::try_from(height).map_err(|_| {
+                        anyhow!("Invalid mined height {height} of a transaction to order")
+                    })?)),
+                };
+                let tx_bytes = JByteArray::from(env.get_object_array_element(&txs, i)?);
+                if tx_bytes.is_null() {
+                    return Err(anyhow!("A transaction to order is null"));
+                }
+                let tx_bytes = utils::java_bytes_to_rust(env, &tx_bytes)?;
+                // As in `decryptAndStoreTransaction`, the branch ID only matters to transactions
+                // below version 5, and only for what ordering never reads.
+                let tx = Transaction::read(&tx_bytes[..], BranchId::Sapling)?;
+                Ok(pq_history::ResponseTransaction::of(&tx, mined_height))
+            })
+            .collect::<anyhow::Result<Vec<_>>>()?;
 
-    /// The history of a P2PKH or P2SH receiver is looked up by its transparent address.
-    #[test]
-    fn a_legacy_receiver_is_looked_up_by_its_transparent_address() {
-        let net = NetworkType::Test;
-        let p2pkh = TransparentReceiver::Legacy(TransparentAddress::PublicKeyHash([1; 20]));
-        let p2sh = TransparentReceiver::Legacy(TransparentAddress::ScriptHash([2; 20]));
+        let order = pq_history::storage_order(&transactions)
+            .into_iter()
+            .map(jint::try_from)
+            .collect::<Result<Vec<_>, _>>()?;
+        let array = env.new_int_array(count)?;
+        env.set_int_array_region(&array, 0, &order)?;
+        Ok(array.into_raw())
+    });
+    unwrap_exc_or(&mut env, res, ptr::null_mut())
+}
 
-        assert_eq!(
-            history_lookup_address(net, &p2pkh),
-            ZcashAddress::from_transparent_p2pkh(net, [1; 20])
+/// Records that the post-quantum history request for `lookup_address` over the blocks from
+/// `start_height` up to but excluding `end_height` has been evaluated and its whole response
+/// stored (see [`pq_history::notify_pq_history_checked`]).
+///
+/// Returns whether the request was still pending and its progress recorded. Fails for a height
+/// outside the block height range, and when the wallet cannot record the progress.
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_notifyPqHistoryChecked<
+    'local,
+>(
+    mut env: JNIEnv<'local>,
+    _: JClass<'local>,
+    db_data: JString<'local>,
+    lookup_address: JString<'local>,
+    start_height: jlong,
+    end_height: jlong,
+    network_id: jint,
+) -> jboolean {
+    let res = catch_unwind(&mut env, |env| {
+        let _span = tracing::info_span!("RustBackend.notifyPqHistoryChecked").entered();
+        let network = parse_network(network_id)?;
+        let mut db_data = wallet_db(system_rng(), env, network, db_data)?;
+        let lookup_address = java_string_to_rust(env, &lookup_address)?;
+        let start = BlockHeight::from(
+            u32::try_from(start_height)
+                .map_err(|_| anyhow!("Invalid start height {start_height}"))?,
         );
-        assert_eq!(
-            history_lookup_address(net, &p2sh),
-            ZcashAddress::from_transparent_p2sh(net, [2; 20])
+        let end = BlockHeight::from(
+            u32::try_from(end_height).map_err(|_| anyhow!("Invalid end height {end_height}"))?,
         );
-    }
 
-    /// The history of a post-quantum receiver is looked up by the Revision 2 unified address that
-    /// holds that receiver and nothing else (zcash/librustzcash#3669).
-    #[test]
-    fn a_post_quantum_receiver_is_looked_up_by_its_own_unified_address() {
-        let receiver = PqP2shReceiver::from_parts(PqScheme::BONSAI, [3; 32]);
-
-        let encoded =
-            history_lookup_address(NetworkType::Test, &TransparentReceiver::PqP2sh(receiver))
-                .encode();
-
-        let (net, revision, address) =
-            unified::Address::decode(&encoded).expect("a unified address");
-        assert_eq!(net, NetworkType::Test);
-        assert_eq!(revision, unified::Revision::R2);
-        assert_eq!(
-            address.items(),
-            vec![unified::Receiver::PqP2sh(receiver)],
-            "only the post-quantum receiver"
-        );
-        assert!(address.metadata_items().is_empty(), "and no metadata");
-    }
+        let notified = pq_history::notify_pq_history_checked(
+            &mut db_data,
+            &network,
+            &lookup_address,
+            start,
+            end,
+        )
+        .map_err(|e| {
+            anyhow!(
+                "Error while recording the checked post-quantum history: {}",
+                e
+            )
+        })?;
+        Ok(if notified { JNI_TRUE } else { JNI_FALSE })
+    });
+    unwrap_exc_or(&mut env, res, JNI_FALSE)
 }
 
 #[unsafe(no_mangle)]

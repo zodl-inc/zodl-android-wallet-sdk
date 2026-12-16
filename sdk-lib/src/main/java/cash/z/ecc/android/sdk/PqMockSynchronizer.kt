@@ -307,7 +307,7 @@ class PqMockSynchronizer(
                 ?: throw TransactionEncoderException.ProposalSyncRequiredException(
                     IllegalStateException("Balances are not known yet")
                 )
-        val drawn = validatePqSources(sources) { balance.pqMoveSpendable(it) }
+        val drawn = validatePqSources(sources) { balance.pqMoveSpendable(it, balance.unshielded) }
         val fee = moveFee(inner.network, nextBlockTargetHeight(inner.networkHeight.value, inner.network))
         return PricedMove(address, drawn, fee)
     }
