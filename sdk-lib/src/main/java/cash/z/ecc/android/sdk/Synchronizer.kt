@@ -507,8 +507,9 @@ interface Synchronizer {
      * screen's PQ card: the account's most recently issued post-quantum address, issuing the first one when none is
      * issued yet. It is always the same address; there is no rotation at launch.
      *
-     * [provisionPqReceivers] must have stored the account's post-quantum receivers first: this call reads them from
-     * the wallet and cannot derive them.
+     * The wallet must hold the account's post-quantum receivers: this call reads them from the wallet and cannot derive
+     * them. librustzcash stores them whenever the wallet is opened with the seed, which the SDK does whenever its setup
+     * carries one, and [provisionPqReceivers] stores them too.
      *
      * The SDK's own synchronizer answers `null` while the move is not available for [account]; once it is, funds sent
      * to this address show in [AccountBalance.pqTransparent].
@@ -528,19 +529,19 @@ interface Synchronizer {
      * Only the holder of the seed can derive these receivers: none can be derived from public data, so the wallet
      * cannot make them on its own. [seed] must be the seed [account] was derived from; it is used for the derivation
      * only, is not kept and is never logged. Calling this again is harmless: it stores only the receivers the wallet
-     * does not have yet. The receivers are derived under ZIP 333 and stored atomically: a failed call stores nothing.
+     * does not have yet.
      *
-     * It also registers the spending key of the receiver at index 0, without which proposals do not select the PQ
-     * coins paid to it. A wallet provisioned before this SDK registered that key holds the receiver without it, so
-     * call this once after updating the SDK, for example when the wallet is unlocked. When the receivers are stored
-     * and the key is registered, the call derives nothing, so calling it on every unlock is cheap.
-     * [createProposedTransactions] registers a missing key as well, but the proposal it builds was made without those
-     * coins; only later proposals can select them.
+     * librustzcash itself stores the receivers, and registers the spending key of each, whenever the wallet database
+     * is opened with the seed, which the SDK does on every start whose setup carries the seed, and whenever an account
+     * is created from the seed. This call runs that same provisioning on demand. It also does the one thing
+     * librustzcash does not: a wallet provisioned before this SDK registered the spending key of the receiver at index
+     * 0 holds that receiver without its key, and proposals never select the PQ coins paid to it until the key is
+     * registered; this call registers it. So call it once after updating the SDK, for example when the wallet is
+     * unlocked. When nothing is missing, the call derives nothing, so calling it on every unlock is cheap.
      *
      * The SDK's own synchronizer provisions only while the move is available for [account]
-     * ([getQuantumSafeConditions] all hold, and the SDK can build the move); until librustzcash tracks post-quantum
-     * coins it always throws [TransactionEncoderException.PqMigrationNotActiveException], and so does the default
-     * implementation.
+     * ([getQuantumSafeConditions] all hold, and the SDK can build the move); otherwise it throws
+     * [TransactionEncoderException.PqMigrationNotActiveException], and so does the default implementation.
      *
      * @param account the account to provision.
      * @param seed the seed [account] was derived from. It is secret material: never log it, put it in an exception

@@ -9,6 +9,7 @@ use std::convert::Infallible;
 
 use nonempty::NonEmpty;
 use secrecy::{ExposeSecret, SecretVec};
+use transparent::bundle::pq::{Scheme, bonsai::KeyMode};
 use zcash_address::ZcashAddress;
 use zcash_client_backend::{
     data_api::{
@@ -18,13 +19,14 @@ use zcash_client_backend::{
     wallet::OvkPolicy,
 };
 use zcash_keys::{
-    address::{Address, UnifiedAddress},
+    address::{Address, TransparentReceiver, UnifiedAddress},
     keys::{
         UnifiedAddressRequest,
-        transparent::pq::{PqKeyIndex, pq_receiver},
+        transparent::pq::{PqKeyIndex, PqKeyOrigin, pq_receiver},
     },
 };
 use zcash_protocol::{TxId, value::Zatoshis};
+use zip32::Scope;
 
 use super::*;
 use crate::{
@@ -107,52 +109,6 @@ fn wallet_with_own_pq_coin() -> TestWallet {
     st
 }
 
-/// A wallet whose seed account holds only a post-quantum coin at index zero, with the receivers
-/// stored as a wallet provisioned before the SDK registered the key of index zero stored them:
-/// without that key.
-fn wallet_with_unregistered_pq_coin() -> TestWallet {
-    let mut st = wallet_with(nu8_network(), &[Received::Orchard(NOTE_VALUE)]);
-    let account = seed_account(&st);
-    let signer = SeedPqSigner::new(test_seed(&st)).unwrap();
-    let request = st
-        .wallet()
-        .pq_p2sh_receiver_request(account)
-        .unwrap()
-        .expect("a fresh account lacks its receivers");
-    let start = *request.indices().start();
-    let receivers = (start.to_u32()..=request.indices().end().to_u32())
-        .map(|i| {
-            let origin = PqKeyOrigin::zip333(
-                st.network().network_type(),
-                zip32::AccountId::ZERO,
-                Scope::External,
-                PqKeyIndex::from_u32(i).unwrap(),
-                Scheme::BONSAI,
-                KeyMode::default(),
-            );
-            pq_receiver(&signer.public_key(&origin).unwrap())
-        })
-        .collect::<Vec<_>>();
-    st.wallet_mut()
-        .store_pq_p2sh_receivers(account, start, &receivers)
-        .unwrap();
-    let address = pq_address(st.wallet_mut().db_mut(), &nu8_network(), account)
-        .unwrap()
-        .expect("the account has a stored receiver to issue");
-    let recipient = Address::from(address).to_zcash_address(st.network());
-    pay_everything_to(&mut st, recipient);
-    st
-}
-
-/// Runs [`register_missing_pq_spending_key`] for `account` with `seed`.
-fn register_missing(
-    st: &mut TestWallet,
-    account: AccountUuid,
-    seed: &SecretVec<u8>,
-) -> Result<bool, PqSpendError> {
-    register_missing_pq_spending_key(st.wallet_mut().db_mut(), &nu8_network(), account, seed)
-}
-
 /// The post-quantum balance of `account` that the wallet reports as spendable.
 fn pq_spendable(st: &TestWallet, account: AccountUuid) -> Zatoshis {
     let summary = st
@@ -205,14 +161,8 @@ fn a_software_account_spends_its_post_quantum_coin_with_the_seed() {
     );
 
     let network = *st.network();
-    let keys = spending_keys(
-        st.wallet().db(),
-        &network,
-        account,
-        test_seed(&st),
-        &proposal,
-    )
-    .expect("the seed derives the account's keys");
+    let keys = spending_keys(st.wallet().db(), &network, account, test_seed(&st))
+        .expect("the seed derives the account's keys");
     let txids = build(&mut st, &keys, &proposal)
         .unwrap_or_else(|f| panic!("the seed signs the post-quantum input: {}", f.1));
 
@@ -226,9 +176,8 @@ fn a_software_account_spends_its_post_quantum_coin_with_the_seed() {
 
 #[test]
 fn another_seed_is_refused_with_the_typed_error() {
-    let mut st = wallet_with_own_pq_coin();
+    let st = wallet_with_own_pq_coin();
     let account = seed_account(&st);
-    let proposal = propose_payment(&mut st, account).unwrap();
     let network = *st.network();
 
     let error = spending_keys(
@@ -236,7 +185,6 @@ fn another_seed_is_refused_with_the_typed_error() {
         &network,
         account,
         SecretVec::new(vec![7u8; 32]),
-        &proposal,
     )
     .err()
     .expect("another seed derives no key of the account");
@@ -247,9 +195,8 @@ fn another_seed_is_refused_with_the_typed_error() {
 
 #[test]
 fn a_seed_too_short_for_zip_32_is_refused_as_another_seed() {
-    let mut st = wallet_with_own_pq_coin();
+    let st = wallet_with_own_pq_coin();
     let account = seed_account(&st);
-    let proposal = propose_payment(&mut st, account).unwrap();
     let network = *st.network();
 
     let error = spending_keys(
@@ -257,7 +204,6 @@ fn a_seed_too_short_for_zip_32_is_refused_as_another_seed() {
         &network,
         account,
         SecretVec::new(vec![7u8; 16]),
-        &proposal,
     )
     .err()
     .expect("a short seed derives nothing");
@@ -289,21 +235,13 @@ fn building_a_post_quantum_spend_without_the_signer_fails_with_the_typed_error()
 
 #[test]
 fn an_unknown_account_is_an_error() {
-    let mut st = wallet_with_own_pq_coin();
-    let account = seed_account(&st);
-    let proposal = propose_payment(&mut st, account).unwrap();
+    let st = wallet_with_own_pq_coin();
     let network = *st.network();
     let unknown = AccountUuid::from_uuid(uuid::Uuid::from_bytes([9; 16]));
 
-    let error = spending_keys(
-        st.wallet().db(),
-        &network,
-        unknown,
-        test_seed(&st),
-        &proposal,
-    )
-    .err()
-    .unwrap();
+    let error = spending_keys(st.wallet().db(), &network, unknown, test_seed(&st))
+        .err()
+        .unwrap();
 
     assert!(matches!(error, PqSpendError::UnknownAccount), "{error:?}");
     assert_eq!(error.reason(), None);
@@ -312,8 +250,6 @@ fn an_unknown_account_is_an_error() {
 #[test]
 fn a_view_only_account_has_no_seed_derivation() {
     let mut st = wallet_with_own_pq_coin();
-    let account = seed_account(&st);
-    let proposal = propose_payment(&mut st, account).unwrap();
     let network = *st.network();
     let ufvk = UnifiedSpendingKey::from_seed(&network, &[7u8; 32], zip32::AccountId::ZERO)
         .unwrap()
@@ -331,15 +267,9 @@ fn a_view_only_account_has_no_seed_derivation() {
         .unwrap()
         .id();
 
-    let error = spending_keys(
-        st.wallet().db(),
-        &network,
-        view_only,
-        test_seed(&st),
-        &proposal,
-    )
-    .err()
-    .unwrap();
+    let error = spending_keys(st.wallet().db(), &network, view_only, test_seed(&st))
+        .err()
+        .unwrap();
 
     assert!(matches!(error, PqSpendError::NoSeedDerivation), "{error:?}");
     assert_eq!(error.reason(), Some("no_seed_derivation"));
@@ -506,48 +436,29 @@ fn a_change_receiver_failure_is_not_a_missing_key() {
     assert!(PqSpendError::of_create_error(&error).is_none());
 }
 
+/// The signer holds every key upstream reports as registered for the account, whatever coins a
+/// proposal spends, and each origin derives its registered key.
 #[test]
-fn a_key_missing_from_an_earlier_provisioning_is_registered_for_later_proposals() {
-    let mut st = wallet_with_unregistered_pq_coin();
+fn the_signer_holds_every_registered_key_origin() {
+    let st = wallet_with_own_pq_coin();
     let account = seed_account(&st);
+    let origins = st
+        .wallet()
+        .db()
+        .get_pq_spending_key_origins(account)
+        .unwrap();
     assert!(
-        propose_payment(&mut st, account).is_err(),
-        "precondition: without its key the post-quantum coin is not selected"
+        !origins.is_empty(),
+        "precondition: provisioning registered the keys of the stored receivers"
     );
 
-    let seed = test_seed(&st);
-    assert!(register_missing(&mut st, account, &seed).unwrap());
+    let signer = registered_signer(st.wallet().db(), account, test_seed(&st)).unwrap();
 
-    let proposal = propose_payment(&mut st, account).expect("the post-quantum coin now funds it");
-    assert_eq!(pq_inputs(&proposal), 1);
-    assert!(
-        !register_missing(&mut st, account, &seed).unwrap(),
-        "a registered key is not registered again"
+    assert_eq!(
+        format!("{signer:?}"),
+        format!("SeedPqSigner {{ registered_keys: {}, .. }}", origins.len())
     );
-}
-
-#[test]
-fn nothing_is_registered_for_another_seed_or_an_account_without_receivers() {
-    let mut st = wallet_with_unregistered_pq_coin();
-    let account = seed_account(&st);
-
-    assert!(!register_missing(&mut st, account, &SecretVec::new(vec![7u8; 32])).unwrap());
-    assert!(
-        propose_payment(&mut st, account).is_err(),
-        "another seed registers no key"
-    );
-
-    let mut fresh = wallet_with(nu8_network(), &[]);
-    let fresh_account = seed_account(&fresh);
-    let fresh_seed = test_seed(&fresh);
-    assert!(!register_missing(&mut fresh, fresh_account, &fresh_seed).unwrap());
-}
-
-#[test]
-fn a_provisioned_account_has_nothing_to_register() {
-    let mut st = wallet_with_own_pq_coin();
-    let account = seed_account(&st);
-    let seed = test_seed(&st);
-
-    assert!(!register_missing(&mut st, account, &seed).unwrap());
+    for (public_key, origin) in origins {
+        assert_eq!(signer.public_key(&origin).unwrap(), public_key);
+    }
 }

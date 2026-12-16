@@ -54,6 +54,7 @@ use zcash_client_sqlite::{
     AccountUuid,
     testing::{BlockCache, db::TestDbFactory},
 };
+use zcash_keys::address::TransparentReceiver;
 use zcash_keys::keys::transparent::{NonHardenedChildIndex, TransparentKeyScope};
 use zcash_primitives::{block::BlockHash, transaction::builder::BundlePadding};
 use zcash_protocol::{
@@ -1220,7 +1221,7 @@ fn shielding_pczt_into(wallet: &mut LedgerWallet, pool: ShieldedPool) -> Pczt {
             &GreedyInputSelector::new(),
             &single_output_change_strategy(StandardFeeRule::Zip317, None, pool),
             Zatoshis::const_from_u64(10_000),
-            &[taddr],
+            &[TransparentReceiver::from(taddr)],
             wallet.account,
             ConfirmationsPolicy::MIN,
             CoinbaseFilter::AllTransparentOutputs,

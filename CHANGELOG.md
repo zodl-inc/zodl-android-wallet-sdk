@@ -229,12 +229,15 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   may now spend the account's post-quantum transparent coins after its shielded funds
   (`TransparentSpendPolicy::any_account_pq_receiver`), so `supportsPqSpending` is `true` for both. A proposal for a
   hardware-wallet or view-only account never selects them. `proposeSendMax` still spends shielded funds only.
-  `provisionPqReceivers` now also registers the spending key of the account's post-quantum receiver at index 0, the
-  only one the SDK provisions. A wallet provisioned before this update holds that receiver without the key, so its
-  post-quantum coins are not selected: call `provisionPqReceivers` once after the update, for example when the wallet
-  is unlocked. It derives nothing when the receivers are stored and the key is registered, so calling it on every
-  unlock is cheap. `createProposedTransactions(proposal, account, seed)` registers the missing key too, but only
-  proposals made after it can select those coins. `proposeSendMax` and shielding never include post-quantum funds.
+  librustzcash now provisions the post-quantum receivers itself, and registers the spending key of each: whenever
+  the wallet database is opened with the seed (`SdkSynchronizer` and `SlipstreamSynchronizer` open it with the seed
+  whenever their setup carries one), and when an account is created from the seed. `provisionPqReceivers` runs the
+  same provisioning on demand, and also registers the key of the receiver at index 0 that a wallet provisioned by an
+  earlier build of this SDK holds without it, which librustzcash does not do; until then those coins are not
+  selected, so call it once after the update, for example when the wallet is unlocked. It derives nothing when
+  nothing is missing, so calling it on every unlock is cheap. `createProposedTransactions(proposal, account, seed)`
+  no longer registers a missing key; it signs with every key the wallet registered for the account.
+  `proposeSendMax` and shielding never include post-quantum funds.
 - `SdkSynchronizer` and `SlipstreamSynchronizer` now fill `TransactionOverview.pqTransparentReceived` from
   librustzcash's `v_transactions.pq_received`: the value of the post-quantum transparent coins the transaction paid to
   the account's own post-quantum receivers, so a move to post-quantum is no longer reported as an ordinary shielded
@@ -249,15 +252,14 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `pqTransparentSpendable` and `pqTransparentPending`,** the post-quantum transparent value the engine reports apart
   from `unshielded`. They have no defaults, so code that constructs one must pass both; this breaks source and binary
   compatibility for it.
-- The Rust backend builds on the unreleased librustzcash NU8 generation (librustzcash `766afb2b`:
+- The Rust backend builds on the unreleased librustzcash NU8 generation (librustzcash `cd73e8aa`, the head of the
+  `nu8-optimistic` integration branch:
   `zcash_protocol` 0.12.0, `zcash_keys` 0.18.0, `zcash_primitives` 0.32.0, `zcash_transparent` 0.13.0,
   `zcash_address` 0.15.0, `zcash_client_backend` 0.25.0, `zcash_client_sqlite` 0.23.0, `zip321` 0.11.0, on the
   released `orchard` 0.17.0, `sapling-crypto` 0.10.0 and `zcash_script` 0.7.1), with
-  `zodl-slipstream` 0.8.0 (zodl-inc/slipstream-internal `ca3bacfa`), `pczt_ledger`
-  (zodl-inc/pczt-ledger `b3830a47`, the merge of pull request #34 moved to `766afb2b`) and `zcash_voting`
-  (zodl-inc/zcash_voting `fb98270c`) taken by
-  `[patch.crates-io]` git revisions. `voting-circuits` and `voting-crypto-deps` (zodl-inc/voting-circuits `90181d80`)
-  and `zakura-wallet-lib` (zodl-inc/zakura-wallet-libraries `8babcb6c`) come from git the same way. This state must
+  `zodl-slipstream` 0.8.0, `pczt_ledger` and `zcash_voting` taken by `[patch.crates-io]` git revisions moved to
+  `cd73e8aa`. `voting-circuits`, `voting-crypto-deps` and `zakura-wallet-lib` come from git the same way.
+  `zcash_client_sqlite` is built with its `pq-transparent` feature. This state must
   not be released. The pinned crates now carry ZIP 333 post-quantum transparent key derivation, which
   `provisionPqReceivers` uses. The move also brings:
   - Four wallet database migrations from upstream, `address_reservation_expiry`, `transparent_utxo_queue_backfill`,
@@ -267,10 +269,12 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - The wallet stores the coins paid to the account's post-quantum transparent receivers.
     `SdkSynchronizer` and `SlipstreamSynchronizer` report them in `AccountBalance.pqTransparent` and leave them out of
     `AccountBalance.unshielded`, so each coin counts once, as transparent and spendable funds, and never as funds to
-    shield: `proposeShielding` shields only the funds at P2PKH and P2SH receivers. A post-quantum coin that is not
-    locked counts as `pqTransparent.spendable` as soon as the wallet sees it, confirmed or not;
-    `pqTransparent.pending` holds only value an in-flight proposal locks, and `SlipstreamSynchronizer` moves the
-    spendable part to pending while the chain tip is stale, as it does for the shielded pools. A post-quantum coin
+    shield: `proposeShielding` shields only the funds at P2PKH and P2SH receivers. The figures are librustzcash's: a
+    post-quantum coin that no proposal locks counts as `pqTransparent.spendable` once the wallet holds the spending
+    key of its receiver, confirmed or not (the balance is read with the default policy, which counts transparent coins
+    from zero confirmations; a proposal selects the coin only once it is confirmed); a locked coin, or one at a
+    receiver without a registered key, counts as `pqTransparent.pending`. `SlipstreamSynchronizer`
+    moves the spendable part to pending while the chain tip is stale, as it does for the shielded pools. A post-quantum coin
     below the marginal fee is in neither. Proposals for sends (`proposeTransfer`, `proposeSendMax`,
     `proposeFulfillingPaymentUri`) do not spend post-quantum coins, so a send that needs them fails with insufficient
     funds.

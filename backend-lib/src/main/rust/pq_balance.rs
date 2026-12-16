@@ -1,18 +1,18 @@
 //! The post-quantum transparent part of each account's balance.
 //!
-//! `zcash_client_sqlite` stores the coins paid to an account's post-quantum P2SH receivers
-//! (zcash/librustzcash#3649) and reports them in the account balance on their own
-//! ([`AccountBalance::pq_balance`], zcash/librustzcash#3668), outside the unshielded balance, so
-//! every coin is counted once and none is offered for shielding.
+//! `zcash_client_sqlite` stores the coins paid to an account's post-quantum P2SH receivers and
+//! reports them in the account balance on their own ([`AccountBalance::pq_balance`]), outside the
+//! unshielded balance, so every coin is counted once and none is offered for shielding. It counts
+//! an unlocked coin as spendable once the wallet holds the public key of its receiver
+//! (zcash/librustzcash#3705), from the confirmations its policy asks of transparent coins: none
+//! under a policy that allows zero-confirmation shielding, as the default one does.
 //!
-//! The Kotlin SDK reports that part as `AccountBalance.pqTransparent`, with a spendable value the
-//! wallet's product rule decides rather than upstream's: post-quantum transparent funds count as
-//! transparent and spendable funds. Upstream reports a post-quantum coin that is neither locked
-//! nor uneconomic as pending (`value_pending_spendability`), confirmed or not, because its spend
-//! needs a post-quantum signer. [`PqTransparentBalance::spendable`] counts that value as
-//! spendable from the moment the wallet sees the coin, and [`PqTransparentBalance::pending`]
-//! holds only the value an in-flight proposal locks. Uneconomic coins are in neither, as they
-//! are in no other pool's total.
+//! The Kotlin SDK reports that part as `AccountBalance.pqTransparent`, with upstream's figures:
+//! [`PqTransparentBalance::spendable`] is upstream's spendable value, and
+//! [`PqTransparentBalance::pending`] is the rest of upstream's total, that is the value of coins
+//! whose key is not registered, of coins an in-flight proposal locks and, under a policy that
+//! asks for confirmations, of coins without them. Uneconomic coins are in neither, as they are in
+//! no other pool's total.
 
 use std::fmt;
 
@@ -39,19 +39,19 @@ impl PqTransparentBalance {
         Self::from_balance(balance.pq_balance())
     }
 
-    /// The value of the coins the wallet counts as spendable.
+    /// The value upstream counts as spendable.
     pub(crate) fn spendable(&self) -> Zatoshis {
         self.spendable
     }
 
-    /// The value locked by an in-flight proposal.
+    /// The value that is not spendable yet.
     pub(crate) fn pending(&self) -> Zatoshis {
         self.pending
     }
 
     fn from_balance(balance: &Balance) -> Result<Self, PqBalanceError> {
-        let pending = balance.locked_value();
-        let spendable = (balance.total() - pending).ok_or(PqBalanceError::Inconsistent)?;
+        let spendable = balance.spendable_value();
+        let pending = (balance.total() - spendable).ok_or(PqBalanceError::Inconsistent)?;
         Ok(Self { spendable, pending })
     }
 }
@@ -60,7 +60,7 @@ impl PqTransparentBalance {
 #[derive(Debug)]
 #[non_exhaustive]
 pub(crate) enum PqBalanceError {
-    /// A balance reported less in total than it reported as locked.
+    /// A balance reported less in total than it reported as spendable.
     Inconsistent,
 }
 
@@ -70,7 +70,7 @@ impl fmt::Display for PqBalanceError {
             Self::Inconsistent => {
                 write!(
                     f,
-                    "The post-quantum transparent balance is less than its locked value"
+                    "The post-quantum transparent balance is less than its spendable value"
                 )
             }
         }

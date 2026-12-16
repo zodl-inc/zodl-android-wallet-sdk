@@ -27,7 +27,7 @@ use prost::Message;
 use rand::CryptoRng;
 use secrecy::{ExposeSecret, SecretVec};
 use tor_rtcompat::ToplevelBlockOn;
-use tracing::{debug, error, warn};
+use tracing::{debug, error};
 use tracing_subscriber::prelude::*;
 use tracing_subscriber::reload;
 use uuid::Uuid;
@@ -3589,13 +3589,19 @@ where
     let (change_strategy, input_selector) =
         zip317_helper(memo, change_split_policy(Some(account.source())));
 
+    // Upstream shields from any transparent receiver; only the legacy ones chosen above are
+    // passed, so post-quantum coins are never shielded.
+    let from_receivers = from_addrs
+        .into_iter()
+        .map(TransparentReceiver::from)
+        .collect::<Vec<_>>();
     let proposal = propose_shielding::<_, _, _, _, Infallible>(
         db_data,
         network,
         &input_selector,
         &change_strategy,
         shielding_threshold,
-        &from_addrs,
+        &from_receivers,
         account_uuid,
         confirmations_policy,
         CoinbaseFilter::AllTransparentOutputs,
@@ -3807,14 +3813,8 @@ fn throw_seed_spend_exception(env: &mut JNIEnv, error: &quantum_safe::pq_spend::
 
 /// Creates the transactions of the given proposal for `account_uuid` and stores them in the
 /// wallet, with the keys `seed` derives for the account (see
-/// [`quantum_safe::pq_spend::spending_keys`]): its spending key, and the post-quantum keys of the
-/// post-quantum coins the proposal spends.
-///
-/// First it registers the spending key of the account's post-quantum receiver at index zero if
-/// the wallet holds that receiver without it (see
-/// [`quantum_safe::pq_spend::register_missing_pq_spending_key`]), so the coins of a wallet
-/// provisioned before that key was registered become selectable by later proposals. A failure
-/// of that step is logged and does not fail the send, whose proposal does not spend those coins.
+/// [`quantum_safe::pq_spend::spending_keys`]): its spending key, and every post-quantum key the
+/// wallet registered for it.
 ///
 /// `seed` is read into a [`SecretVec`], which erases it when it is dropped, and never reaches a
 /// log or an error. `discard_ovk` selects [`OvkPolicy::Discard`] instead of
@@ -3856,22 +3856,9 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_createPro
             &bound,
         )?;
 
-        if let Err(e) = quantum_safe::pq_spend::register_missing_pq_spending_key(
-            &mut db_data,
-            &network,
-            account_uuid,
-            &seed,
-        ) {
-            warn!("Could not register the post-quantum spending key of index zero: {e}");
-        }
-        let spending_keys = quantum_safe::pq_spend::spending_keys(
-            &db_data,
-            &network,
-            account_uuid,
-            seed,
-            &proposal,
-        )
-        .inspect_err(|e| throw_seed_spend_exception(env, e))?;
+        let spending_keys =
+            quantum_safe::pq_spend::spending_keys(&db_data, &network, account_uuid, seed)
+                .inspect_err(|e| throw_seed_spend_exception(env, e))?;
 
         let txids = create_transactions_for_proposal(
             env,

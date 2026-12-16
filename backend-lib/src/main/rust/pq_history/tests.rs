@@ -1,13 +1,11 @@
 //! Tests for [`super::storage_order`] and [`super::notify_pq_history_checked`].
 //!
 //! The wallets are `zcash_client_backend`'s synthetic test wallets on a network where NU8 is
-//! active, with one account derived from the test seed and one post-quantum P2SH receiver stored
-//! for it the way `pq_balance`'s tests store one.
+//! active, with one account derived from the test seed, which librustzcash provisions with one
+//! post-quantum P2SH receiver when it creates the account.
 
-use transparent::bundle::pq::Scheme;
-use zcash_address::unified::{Encoding, PqP2shReceiver, Revision};
-use zcash_client_backend::data_api::{Account as _, TransactionsInvolvingAddress};
-use zcash_keys::keys::transparent::pq::PqKeyIndex;
+use zcash_address::unified::{Encoding, Revision};
+use zcash_client_backend::data_api::TransactionsInvolvingAddress;
 use zcash_protocol::consensus::BlockHeight;
 
 use super::*;
@@ -79,20 +77,10 @@ fn an_empty_response_has_nothing_to_order() {
     assert!(storage_order(&[]).is_empty());
 }
 
-/// A wallet that knows its chain tip, with a post-quantum receiver stored for its account.
+/// A wallet that knows its chain tip, with the post-quantum receiver librustzcash stored for its
+/// account.
 fn wallet_with_pq_receiver() -> TestWallet {
-    let mut st = scanned_wallet_on(nu8_network());
-    let account = st.test_account().unwrap().id();
-    let mut receiver_bytes = [Scheme::BONSAI.to_byte(); 33];
-    receiver_bytes[1..].copy_from_slice(&[3; 32]);
-    st.wallet_mut()
-        .store_pq_p2sh_receivers(
-            account,
-            PqKeyIndex::ZERO,
-            &[PqP2shReceiver::from_bytes(receiver_bytes)],
-        )
-        .unwrap();
-    st
+    scanned_wallet_on(nu8_network())
 }
 
 /// The pending history requests for post-quantum receivers.

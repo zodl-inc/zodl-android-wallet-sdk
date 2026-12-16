@@ -256,20 +256,6 @@ fn an_exact_transparent_draw_is_an_invalid_source() {
 }
 
 /// Before provisioning there is no receiver to move to, so the move is not available.
-#[test]
-fn an_unprovisioned_account_cannot_move() {
-    let st = wallet_with(nu8_network(), &[Received::Orchard(NOTE_VALUE)]);
-
-    assert_eq!(
-        propose(&st, sources(None, all())).unwrap_err(),
-        PqMoveError::NotAvailable
-    );
-    assert_eq!(
-        quote(&st, sources(None, all())).unwrap_err(),
-        PqMoveError::NotAvailable
-    );
-}
-
 /// Judged under parameters on which NU8 never activates, the conditions do not hold.
 #[test]
 fn the_move_is_not_available_before_nu8() {

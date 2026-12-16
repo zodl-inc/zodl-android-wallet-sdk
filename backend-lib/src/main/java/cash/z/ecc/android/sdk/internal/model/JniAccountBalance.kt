@@ -38,9 +38,10 @@ import cash.z.ecc.android.sdk.internal.jni.JNI_ACCOUNT_UUID_BYTES_SIZE
  * @param unshieldedSpendable The part of [unshieldedBalance] that is confirmed, unlocked and
  *        mature, which a post-quantum move can spend.
  * @param pqTransparentSpendable The value at the account's post-quantum transparent
- *        receivers that the wallet counts as spendable.
- * @param pqTransparentPending The value at the account's post-quantum transparent
- *        receivers that is not spendable yet.
+ *        receivers that librustzcash counts as spendable: unlocked coins at a receiver whose
+ *        spending key the wallet holds.
+ * @param pqTransparentPending The rest of the value at the account's post-quantum transparent
+ *        receivers, which is not spendable yet.
  * @throws IllegalArgumentException if the values are inconsistent.
  */
 @Keep
