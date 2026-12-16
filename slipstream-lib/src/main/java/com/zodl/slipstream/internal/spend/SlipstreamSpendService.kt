@@ -8,6 +8,7 @@ import cash.z.ecc.android.sdk.internal.Backend
 import cash.z.ecc.android.sdk.internal.ext.asSeedSpendException
 import cash.z.ecc.android.sdk.internal.ext.clearContents
 import cash.z.ecc.android.sdk.internal.ext.requireSingleStepForPczt
+import cash.z.ecc.android.sdk.internal.ext.toPqMoveException
 import cash.z.ecc.android.sdk.internal.ext.toProposalException
 import cash.z.ecc.android.sdk.internal.jni.SeedSpendException
 import cash.z.ecc.android.sdk.internal.transaction.MigrationTransactionMarks
@@ -64,6 +65,32 @@ internal class SlipstreamSpendService(
     /** The wallet's migration marks (see [MigrationTransactionMarks]); in memory by default (tests). */
     private val migrationMarks: MigrationTransactionMarks = MigrationTransactionMarks(null, "")
 ) {
+    /**
+     * Proposes the move of [sources], already validated and encoded as [draws] (see `toJniPqMoveDraws`), to
+     * [account]'s own post-quantum receiver, with the same backend call and failure mapping as
+     * `SdkSynchronizer.proposePqMigration`.
+     */
+    suspend fun proposePqMove(
+        account: Account,
+        draws: LongArray
+    ): Proposal =
+        runCatchingCancellable {
+            Proposal.fromUnsafe(backend.proposePqMove(account.accountUuid.value, draws))
+        }.getOrElse {
+            throw it.toPqMoveException()
+        }
+
+    /** The fee of the move [proposePqMove] would build for the same [draws], with the same failure mapping. */
+    suspend fun quotePqMoveFee(
+        account: Account,
+        draws: LongArray
+    ): Zatoshi =
+        runCatchingCancellable {
+            Zatoshi(backend.getPqMoveFee(account.accountUuid.value, draws))
+        }.getOrElse {
+            throw it.toPqMoveException()
+        }
+
     @Throws(
         TransactionEncoderException.InsufficientFundsException::class,
         TransactionEncoderException.ProposalTooLargeException::class,

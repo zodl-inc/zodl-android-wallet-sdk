@@ -34,8 +34,8 @@ import cash.z.ecc.android.sdk.internal.db.derived.DerivedDataDb
 import cash.z.ecc.android.sdk.internal.exchange.UsdExchangeRateFetcher
 import cash.z.ecc.android.sdk.internal.ext.existsSuspend
 import cash.z.ecc.android.sdk.internal.ext.requireSingleStepForPczt
+import cash.z.ecc.android.sdk.internal.ext.toPqMoveException
 import cash.z.ecc.android.sdk.internal.ext.tryNull
-import cash.z.ecc.android.sdk.internal.jni.PqMoveRejectedException
 import cash.z.ecc.android.sdk.internal.jni.QuantumSafeUnavailableException
 import cash.z.ecc.android.sdk.internal.jni.RustBackend
 import cash.z.ecc.android.sdk.internal.ledger.LedgerPcztSigner
@@ -1465,7 +1465,7 @@ class SdkSynchronizer private constructor(
         return try {
             call()
         } catch (e: RuntimeException) {
-            throw pqMoveFailure(e)
+            throw e.toPqMoveException()
         }
     }
 
@@ -1479,67 +1479,6 @@ class SdkSynchronizer private constructor(
             ?: throw TransactionEncoderException.ProposalSyncRequiredException(
                 IllegalStateException("Balances are not known yet")
             )
-
-    /**
-     * What [proposePqMigration] and [getPqMoveFee] throw for a failure of the backend call: cancellation as it is, a
-     * [PqMoveRejectedException] as the typed exception of its reason, and everything else as
-     * [TransactionEncoderException.ProposalFromParametersException].
-     */
-    private fun pqMoveFailure(e: RuntimeException): Exception =
-        when (e) {
-            is CancellationException -> {
-                e
-            }
-
-            is PqMoveRejectedException -> {
-                pqMoveRejection(e) ?: TransactionEncoderException.ProposalFromParametersException(e)
-            }
-
-            else -> {
-                TransactionEncoderException.ProposalFromParametersException(e)
-            }
-        }
-
-    /**
-     * The typed exception of the reason of [e], or `null` for a reason this SDK does not know or a pool-specific reason
-     * without a known pool.
-     */
-    private fun pqMoveRejection(e: PqMoveRejectedException): TransactionEncoderException? {
-        val pool = TransactionPool.entries.find { it.name == e.pool }
-        return when (e.reason) {
-            PqMoveRejectedException.NOT_ACTIVE -> {
-                TransactionEncoderException.PqMigrationNotActiveException
-            }
-
-            PqMoveRejectedException.BELOW_FEE -> {
-                TransactionEncoderException.PqMigrationAmountBelowFeeException
-            }
-
-            PqMoveRejectedException.SYNC_REQUIRED -> {
-                TransactionEncoderException.ProposalSyncRequiredException(e)
-            }
-
-            PqMoveRejectedException.MIXED_INPUTS -> {
-                TransactionEncoderException.PqMigrationMixedInputsUnsupportedException(e.message.orEmpty())
-            }
-
-            PqMoveRejectedException.TOO_LARGE -> {
-                TransactionEncoderException.ProposalTooLargeException(e)
-            }
-
-            PqMoveRejectedException.EXCEEDS_SPENDABLE -> {
-                pool?.let { TransactionEncoderException.PqMigrationAmountExceedsSpendableException(it) }
-            }
-
-            PqMoveRejectedException.INVALID_SOURCE -> {
-                pool?.let { TransactionEncoderException.PqMigrationInvalidSourceException(it) }
-            }
-
-            else -> {
-                null
-            }
-        }
-    }
 
     // The backend's JNI failures are plain `RuntimeException`s. Cancellation is one too, so it is rethrown first.
     @Suppress("TooGenericExceptionCaught", "SwallowedException")

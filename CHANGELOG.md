@@ -453,6 +453,13 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   certificate checks are unchanged. Nothing to change at a call site. Native code that shares the process and builds its own rustls 0.23 client on the process-wide
   default now gets this provider.
 - The native library is larger with the engine update, the aws-lc-rs cryptography included (stripped, per ABI): arm64-v8a +2.7 MiB, armeabi-v7a +1.5 MiB, x86 +2.2 MiB, x86_64 +3.6 MiB.
+- `SlipstreamSynchronizer` implements `getPqTransparentAddress`, `provisionPqReceivers`, `proposePqMigration` and
+  `getPqMoveFee`, the way `SdkSynchronizer` does, on the backend's `getPqTransparentAddress`, `provisionPqReceivers`,
+  `proposePqMove` and `getPqMoveFee`. It did not override them before, so an app that syncs through Slipstream got the
+  interface defaults: no PQ address, and `PqMigrationNotActiveException` for the move. The Quantum Safe conditions
+  and `QuantumSafeGate` gate all four, and the move checks its sources against the account's balances before the
+  backend call. The mapping of the backend's `PqMoveRejectedException` to the typed exceptions is shared by both
+  synchronizers.
 
 ### Fixed
 - Submitting a transaction checked its consensus branch against the NU7 boundary only. Past the testnet NU8
