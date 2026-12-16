@@ -228,11 +228,12 @@ interface Synchronizer {
     val latestBirthdayHeight: BlockHeight?
 
     /**
-     * Whether proposals for payments may spend the account's PQ transparent funds, when the shielded funds do not
-     * cover them. While it is `false`, spendable values and proposals leave PQ transparent funds out.
+     * Whether proposals for payments of a software (seed-derived) account may spend its PQ transparent funds, when
+     * the shielded funds do not cover them. While it is `false`, spendable values and proposals leave PQ transparent
+     * funds out. Hardware (Keystone, Ledger) and view-only accounts never spend them, whatever this says.
      *
-     * RUST-PQ(spend): turn this on (in `SdkSynchronizer`) once core can select PQ transparent inputs under a spend
-     * policy (shielded first, PQ only if needed) and `Proposal.usesPqTransparentInputs` reports them.
+     * `SdkSynchronizer` returns `true`: its proposals select PQ coins after the shielded funds, and
+     * [createProposedTransactions] signs them with the seed.
      */
     val supportsPqSpending: Boolean
         get() = false
@@ -826,15 +827,25 @@ interface Synchronizer {
     ): Proposal?
 
     /**
-     * Creates the transactions in the given proposal.
+     * Creates the transactions in the given proposal of a software account, one derived from the wallet's seed, and
+     * submits them.
+     *
+     * The SDK derives the account's spending key from [seed] at the account's ZIP 32 index, which it reads from the
+     * wallet, and signs the post-quantum transparent coins the proposal spends with the post-quantum keys (ZIP 333)
+     * that only the seed derives. Any proposal of a software account may spend such coins once its shielded funds do
+     * not cover it, so the seed is the one secret this call takes. Hardware (Keystone, Ledger) and view-only accounts
+     * build their transactions through [createPcztFromProposal] instead.
+     *
+     * [seed] is never logged, never part of an exception message, and the SDK wipes its own copy once the
+     * transactions are built; the caller keeps and wipes its array.
      *
      * @param proposal the proposal for which to create transactions.
-     * @param usk the unified spending key associated with the account for which the
-     *            proposal was created.
+     * @param account the account for which the proposal was created.
+     * @param seed the seed [account] was derived from.
      * @param ovkPolicy the outgoing viewing key to encrypt the transactions' outputs to. The
      *            default, [OvkPolicy.Sender], lets the wallet recover what it sent. Use
-     *            [OvkPolicy.Discard] when nobody holding [usk] may learn the recipients, values
-     *            or memos, e.g. when sweeping a gift card whose issuer can rederive its key.
+     *            [OvkPolicy.Discard] when nobody holding the account's keys may learn the recipients,
+     *            values or memos, e.g. when sweeping a gift card whose issuer can rederive its key.
      * @param sizeBound the limits the transactions must stay within; consensus alone by default.
      *        Nothing is built when a transaction exceeds it, and
      *        [cash.z.ecc.android.sdk.exception.proposalTooLargeReason] on the failure returns the
@@ -850,18 +861,25 @@ interface Synchronizer {
      *         to, so the expected recovery is to sync further and then create a new proposal;
      *         the failed proposal anchors to the same height, so retrying it unchanged is not
      *         expected to succeed on its own.
+     * @throws TransactionEncoderException.SeedMismatchException if [seed] is not the seed [account]
+     *         was derived from, as for a hardware wallet account, which records the hardware wallet's seed.
+     *         Nothing was created.
+     * @throws TransactionEncoderException.AccountNotSeedDerivedException if [account] records no
+     *         derivation from a seed, as a view-only account. Nothing was created.
+     * @throws TransactionEncoderException.PqSpendingKeyUnavailableException if a post-quantum coin
+     *         of the proposal has no key the seed can sign it with. Nothing was created.
+     * @throws TransactionEncoderException.PqSigningFailedException if signing a post-quantum coin
+     *         failed. Nothing was created.
      * @throws TransactionEncoderException.TransactionNotCreatedException if the transactions
      *         could not be created for another reason. When a transaction would spend too many
      *         notes to fit in a block, the failure is the one it always was, and
      *         [cash.z.ecc.android.sdk.exception.proposalTooLargeReason] on it returns the
      *         [TransactionEncoderException.ProposalTooLargeException].
-     *
-     * Spending post-quantum transparent coins will need post-quantum keys derived from the seed (ZIP 333), which a
-     * [UnifiedSpendingKey] does not carry, so it will need more than [usk].
      */
     suspend fun createProposedTransactions(
         proposal: Proposal,
-        usk: UnifiedSpendingKey,
+        account: Account,
+        seed: FirstClassByteArray,
         ovkPolicy: OvkPolicy = OvkPolicy.Sender,
         sizeBound: TransactionSizeBound = TransactionSizeBound.CONSENSUS
     ): Flow<TransactionSubmitResult>
@@ -2107,7 +2125,8 @@ interface Synchronizer {
 private object UnavailableBroadcaster : Broadcaster {
     override suspend fun createProposedTransactions(
         proposal: Proposal,
-        usk: UnifiedSpendingKey,
+        account: Account,
+        seed: FirstClassByteArray,
         ovkPolicy: OvkPolicy,
         sizeBound: TransactionSizeBound
     ): List<CreatedTransaction> = throw UnsupportedOperationException(

@@ -86,17 +86,25 @@ interface Backend {
     ): ProposalUnsafe
 
     /**
-     * Creates and stores the transactions of [proposal].
+     * Creates and stores the transactions of [proposal], made for the account [accountUuid], with the keys [seed]
+     * derives for that account: its spending key at the account's ZIP 32 index, and the post-quantum keys (ZIP 333)
+     * of the post-quantum transparent coins the proposal spends. [seed] must be the seed the account was derived
+     * from; the native side erases its copy before it returns and never logs it.
      *
      * @param discardOvk when `true`, the transactions are created with no outgoing viewing key,
      * so their outputs cannot be recovered by anyone holding the account's keys. Otherwise the
      * account's own OVK is used.
      * @param sizeBound the transaction size bound the proposal must stay within, as
      * `TransactionSizeBound`'s backend encoding: `null` for consensus alone.
+     *
+     * @throws cash.z.ecc.android.sdk.internal.jni.SeedSpendException when [seed] is not the account's, the account
+     * records no seed derivation, or a post-quantum input cannot be signed
+     * @throws RuntimeException as a common indicator of any other failure
      */
     suspend fun createProposedTransactions(
         proposal: ProposalUnsafe,
-        unifiedSpendingKey: ByteArray,
+        accountUuid: ByteArray,
+        seed: ByteArray,
         discardOvk: Boolean = false,
         sizeBound: LongArray? = null
     ): List<ByteArray>

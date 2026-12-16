@@ -640,7 +640,8 @@ class RustBackend private constructor(
 
     override suspend fun createProposedTransactions(
         proposal: ProposalUnsafe,
-        unifiedSpendingKey: ByteArray,
+        accountUuid: ByteArray,
+        seed: ByteArray,
         discardOvk: Boolean,
         sizeBound: LongArray?
     ): List<ByteArray> =
@@ -648,7 +649,8 @@ class RustBackend private constructor(
             createProposedTransactions(
                 dataDbFile.absolutePath,
                 proposal.toByteArray(),
-                unifiedSpendingKey,
+                accountUuid,
+                seed,
                 spendParamsPath = saplingSpendFile.absolutePath,
                 outputParamsPath = saplingOutputFile.absolutePath,
                 discardOvk = discardOvk,
@@ -1311,7 +1313,8 @@ class RustBackend private constructor(
         private external fun createProposedTransactions(
             dbDataPath: String,
             proposal: ByteArray,
-            usk: ByteArray,
+            accountUuid: ByteArray,
+            seed: ByteArray,
             spendParamsPath: String,
             outputParamsPath: String,
             discardOvk: Boolean,

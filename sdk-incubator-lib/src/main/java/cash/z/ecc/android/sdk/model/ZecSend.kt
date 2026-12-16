@@ -11,8 +11,12 @@ data class ZecSend(
     companion object
 }
 
+/**
+ * Proposes [send] from [account] and creates and submits its transactions with the keys [seed] derives for
+ * [account] (see [Synchronizer.createProposedTransactions]).
+ */
 suspend fun Synchronizer.send(
-    spendingKey: UnifiedSpendingKey,
+    seed: FirstClassByteArray,
     account: Account,
     send: ZecSend
 ) = createProposedTransactions(
@@ -23,7 +27,8 @@ suspend fun Synchronizer.send(
             amount = send.amount,
             memo = send.memo.value
         ),
-    usk = spendingKey
+    account = account,
+    seed = seed
 )
 
 /**

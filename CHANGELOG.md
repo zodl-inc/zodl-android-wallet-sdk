@@ -26,8 +26,8 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (https://github.com/zcash/librustzcash/pull/3679) while it is available for the account (`getQuantumSafeConditions`
   all hold and the receivers are provisioned): one version 7 transaction that pays the account's post-quantum receiver
   at index 0, with the fee taken from that payment and the change of a partial shielded move in Ironwood. `PqDraw.All`
-  moves everything spendable in its pool. The move spends no post-quantum coin, so `createProposedTransactions` builds
-  it with the account's spending key alone. Refusals arrive as the documented `TransactionEncoderException`s;
+  moves everything spendable in its pool. Submit it with `createProposedTransactions(proposal, account, seed)`, which
+  derives the account's keys from the seed. Refusals arrive as the documented `TransactionEncoderException`s;
   `ProposalSyncRequiredException` also while the account's balance is not known yet, `ProposalTooLargeException` for a
   move whose transaction would not fit in a block, and any other failure as `ProposalFromParametersException`. The
   transparent pool offers only its confirmed, unlocked and mature funds to the move. `SlipstreamSynchronizer` still throws `PqMigrationNotActiveException`.
@@ -81,7 +81,15 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ZcashNetwork.nu8ActivationHeight`, read from the consensus rules of the linked librustzcash: 3,685,000 on
   mainnet and 4,726,000 on testnet, and null on a custom network or while the native library is not loaded. It is a property, not a constructor parameter, so the constructor keeps its four parameters. Also
   `ZcashNetwork.NU8_CONSENSUS_BRANCH_ID`.
-- `Proposal.usesPqTransparentInputs()` and `Synchronizer.supportsPqSpending`: hooks for the warning before a payment spends PQ transparent funds. Both report "no" until core can spend those funds.
+- `Proposal.usesPqTransparentInputs()` and `Synchronizer.supportsPqSpending`: hooks for the warning before a payment
+  spends PQ transparent funds. `supportsPqSpending` is `true` for `SdkSynchronizer` and `SlipstreamSynchronizer` (see
+  the PQ spending entry under Changed) and `false` by default.
+- `TransactionEncoderException.SeedMismatchException`, `AccountNotSeedDerivedException`,
+  `PqSpendingKeyUnavailableException` and `PqSigningFailedException`: the typed failures of
+  `createProposedTransactions(proposal, account, seed)` when the seed is not the account's (also for a Ledger or
+  Keystone account, which records the hardware wallet's seed), the account records no derivation from a seed (a
+  view-only account), a post-quantum coin of the proposal has no key the seed derives, or the post-quantum signer
+  fails. None of them carries the seed.
 - `TransactionEncoderException.PqMigration*Exception` for the typed failures of a PQ migration proposal.
 - `WalletAddress.PqTransparent` wraps an encoded post-quantum transparent address (not validated yet).
 - `RustLayerException.SingleUseAddressGapLimitReachedException`: `Synchronizer.getSingleUseTransparentAddress` throws
@@ -204,6 +212,25 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   which is more than transactions pay now. Use `Zip317.marginalFee(network, targetHeight)`.
 
 ### Changed
+- **Breaking: `Synchronizer.createProposedTransactions` and `Broadcaster.createProposedTransactions` take the account
+  and the wallet's seed instead of a `UnifiedSpendingKey`:** `createProposedTransactions(proposal, account, seed:
+  FirstClassByteArray, ovkPolicy, sizeBound)`. The overload taking a `UnifiedSpendingKey` is removed, so this breaks
+  source and binary compatibility for callers and for implementers of either interface. The SDK derives the account's
+  spending key from the seed at the ZIP 32 account index the wallet records for `account`, and signs the account's
+  post-quantum (ZIP 333) transparent coins with keys derived from the same seed (librustzcash
+  `SpendingKeys::with_pq_signer`, https://github.com/zcash/librustzcash/pull/3673). Pass the seed the account was
+  derived from; it is copied for the call and the copy is wiped afterwards, and it never reaches a log or an
+  exception. Do not log it either: `FirstClassByteArray.toString()` prints every byte as hex. A hardware-wallet
+  (Ledger, Keystone) or view-only account has no seed, so it keeps building its transactions through a PCZT. The
+  incubator's `Synchronizer.send(spendingKey, account, send)` takes the seed the same way:
+  `send(seed, account, send)`.
+- Payments proposed by `SdkSynchronizer` and `SlipstreamSynchronizer` for an account derived from the wallet's seed
+  may now spend the account's post-quantum transparent coins after its shielded funds
+  (`TransparentSpendPolicy::any_account_pq_receiver`), so `supportsPqSpending` is `true` for both. A proposal for a
+  hardware-wallet or view-only account never selects them. `proposeSendMax` still spends shielded funds only.
+  `provisionPqReceivers` now also registers the spending key of the account's post-quantum receiver at index 0, the
+  only one the SDK provisions; until it has run again after this update, a wallet provisioned before it does not
+  select its post-quantum coins.
 - `TransactionPool` has a new `PQ_TRANSPARENT` value, so an exhaustive `when` over it needs a branch.
 - `RustLayerException` has new subclasses, `SingleUseAddressGapLimitReachedException`,
   `QuantumSafeConditionsException` and `ProvisionPqReceiversException`, so an exhaustive `when` over it stops

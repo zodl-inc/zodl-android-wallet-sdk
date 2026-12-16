@@ -190,21 +190,23 @@ internal class TypesafeBackendImpl(
 
     override suspend fun createProposedTransactions(
         proposal: Proposal,
-        usk: UnifiedSpendingKey,
+        account: Account,
+        seed: FirstClassByteArray,
         ovkPolicy: OvkPolicy,
         sizeBound: TransactionSizeBound
     ): List<FirstClassByteArray> {
-        val uskBytes = usk.copyBytes()
+        val seedBytes = seed.byteArray.copyOf()
         return try {
             backend
                 .createProposedTransactions(
                     proposal.toUnsafe(),
-                    uskBytes,
+                    account.accountUuid.value,
+                    seedBytes,
                     discardOvk = ovkPolicy == OvkPolicy.Discard,
                     sizeBound = sizeBound.toBackendEncoding()
                 ).map { FirstClassByteArray(it) }
         } finally {
-            uskBytes.clearContents()
+            seedBytes.clearContents()
         }
     }
 

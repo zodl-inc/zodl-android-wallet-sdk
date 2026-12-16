@@ -13,17 +13,17 @@ git grep -n "RUST-PQ("
 | Marker | Where | Core needs | Expected result |
 |---|---|---|---|
 | `address` | `SdkSynchronizer.getPqTransparentAddress` | Done in the SDK: the backend's `getPqTransparentAddress` (`quantum_safe::receivers::pq_address`) returns the most recently issued `UnifiedAddressRequest::PQ_P2SH_ONLY` address and issues the first one from the provisioned receivers when none is issued yet (https://github.com/zcash/librustzcash/pull/3586) | A Revision 2 unified address (`tu...` on mainnet, `tutest...` on testnet) with only the typecode `0x04` receiver. Always the same. `null` before NU8 and before provisioning |
-| `provision` | `SdkSynchronizer.provisionPqReceivers` | Done in the SDK: the backend's `provisionPqReceivers` (`quantum_safe::receivers::provision_pq_receivers`) checks the seed's fingerprint against the account, reads the request (`WalletRead::pq_p2sh_receiver_request`), derives outside the transaction (`SeedPqSigner`, ZIP 333, `pq-transparent` feature of `zcash_keys`), re-checks and stores (`WalletWrite::store_pq_p2sh_receivers`); a failed call stores nothing. Mainnet stays refused: ZIP 333 derives no mainnet key while its context string is provisional. It derives every index the wallet's request covers; once index 0 has received, that request moves on to index 1 | Success, idempotent; afterwards `getPqTransparentAddress` returns the account's address. While the move is not available it throws `PqMigrationNotActiveException` |
+| `provision` | `SdkSynchronizer.provisionPqReceivers` | Done in the SDK: the backend's `provisionPqReceivers` (`quantum_safe::receivers::provision_pq_receivers`) checks the seed's fingerprint against the account, reads the request (`WalletRead::pq_p2sh_receiver_request`), derives outside the transaction (`SeedPqSigner`, ZIP 333, `pq-transparent` feature of `zcash_keys`), re-checks and stores (`WalletWrite::store_pq_p2sh_receivers`); a failed call stores nothing. Mainnet stays refused: ZIP 333 derives no mainnet key while its context string is provisional. It derives every index the wallet's request covers; once index 0 has received, that request moves on to index 1. It also derives index 0 and registers its spending key (`WalletWrite::register_pq_spending_key`, regular key mode), so the coins paid to that receiver can be spent; it registers no other index | Success, idempotent; afterwards `getPqTransparentAddress` returns the account's address. While the move is not available it throws `PqMigrationNotActiveException` |
 | `proposal` | `SdkSynchronizer.proposePqMigration` | Done in the SDK at 766afb2b: the backend's `proposePqMove` (`quantum_safe::pq_move::propose_pq_move`) runs `propose_move_to_pq_receiver` (https://github.com/zcash/librustzcash/pull/3679) after the Quantum Safe conditions, with the default confirmations policy. Per-pool draws cross JNI as `JniPqMoveDraws`; `PqDraw.All` is `MaxSpendMode::MaxSpendable`. Refusals cross as `PqMoveRejectedException` and become the `PqMigration*Exception`s | One-step version 7 `Proposal`: inputs from the chosen pools, one payment to the account's PQ receiver at index 0 carrying what the pools give less the ZIP 317 fee, and the change of a partial shielded move in one Ironwood note |
 | `move-fee` | `SdkSynchronizer.getPqMoveFee` | Done in the SDK at 766afb2b: the backend's `getPqMoveFee` (`quantum_safe::pq_move::quote_pq_move`) runs `quote_move_to_pq_receiver` (https://github.com/zcash/librustzcash/pull/3679) on the same selection as `proposal` | The `Proposal.totalFeeRequired` that `proposePqMigration` would return for the same sources and amounts, also for amounts below that fee, so it can differ between amounts from the same pool |
-| `sign` | `SdkSynchronizer.createProposedTransactions` | Done for the move: it spends no PQ coin, so the account's `UnifiedSpendingKey` signs it. Spending PQ coins (`spend`) needs the seed-derived ZIP 333 signer (`SpendingKeys::with_pq_signer(SeedPqSigner)`, https://github.com/zcash/librustzcash/pull/3673), which `createProposedTransactions` has no parameter for | One `Success` for the single migration transaction |
+| `sign` | `SdkSynchronizer.createProposedTransactions(proposal, account, seed)` | Done in the SDK at 766afb2b: the backend's `createProposedTransactions` (`quantum_safe::pq_spend::spending_keys`) checks the seed's fingerprint against the account, derives the account's `UnifiedSpendingKey` at the ZIP 32 index the wallet records, and adds a `SeedPqSigner` (`SpendingKeys::with_pq_signer`, https://github.com/zcash/librustzcash/pull/3673) holding the ZIP 333 key origin of every PQ coin the proposal spends. The move spends no PQ coin, so its signer holds no origin. A view-only account is refused with `AccountNotSeedDerivedException`, and a hardware-wallet account (which records the hardware wallet's seed) with `SeedMismatchException`; both keep the PCZT path | One `Success` for the single migration transaction; `SeedMismatchException` for another seed |
 | `balance` | `AccountBalance.pqTransparent` | Done in the SDK at 766afb2b: the wallet stores PQ P2SH outputs as its own coins (https://github.com/zcash/librustzcash/pull/3614, https://github.com/zcash/librustzcash/pull/3649) and reports them apart from the unshielded balance (`AccountBalance::pq_balance`, https://github.com/zcash/librustzcash/pull/3668); `pq_balance` maps that balance, in `SdkSynchronizer` and `SlipstreamSynchronizer` alike. Upstream reports a PQ coin as pending until the wallet can spend it; the SDK counts every unlocked PQ coin as spendable. History discovery of PQ receivers (https://github.com/zcash/librustzcash/pull/3669) goes through lightwalletd's `GetTaddressTransactions` with the receiver's own Revision 2 unified address; the server must support it (https://github.com/zcash/lightwallet-protocol/pull/39). The SDK stores each response in block order, funding transactions before their spends, and then calls `notify_address_checked`, which advances the receiver's checked history; a failed lookup records nothing and does not fail the sync. The SDK's lightwalletd bindings lack `LightdInfo.pqTransparentSupport`, so it cannot ask the server first. Slipstream skips those requests | `spendable` and `pending` of the PQ address; zero before NU8. An unconfirmed coin counts as `spendable`; `pending` is only the value an in-flight proposal locks |
 | `activity` | `TransactionOverview.pqTransparentReceived` | Scan support for PQ outputs, or the SDK recording the txid of its own migration at submit | Amount the transaction paid to our PQ address, `null` otherwise |
 | `pool` | `TransactionPool.PQ_TRANSPARENT` | Core has no PQ pool type and does not track PQ outputs yet (`ReceiverFlags::PQ_P2SH` describes addresses only) | A way to tell a PQ output from a transparent one |
 | `nu8-height` | `ZcashNetwork.nu8ActivationHeight` (no marker left in the code: the height is read from librustzcash) | nothing: both heights are set in the pinned `zcash_protocol` | Mainnet 3,685,000 (https://github.com/zcash/librustzcash/pull/3627), testnet 4,726,000. Entry points show once the tip reaches it |
 | `single-tx` | `PqMigrationMixedInputsUnsupportedException` | Whether shielded and transparent inputs can share one transaction (open with the core team) | If not, the app must offer two steps |
 | `spend-input` | `ProposalUnsafe.valueDrawnFromPqTransparent` (behind `Proposal.usesPqTransparentInputs`) | `ValuePool::PqTransparent` in `proposal.proto`, set on the PQ inputs of a payment proposal | `Proposal.amountDrawnFrom(PQ_TRANSPARENT)` is the sum of those inputs; the app then warns before a Send, Pay or Swap that uses them (MOB-2986) |
-| `spend` | `Synchronizer.supportsPqSpending` | Upstream can spend PQ coins (https://github.com/zcash/librustzcash/pull/3673): a spend policy with `TransparentSpendPolicy::any_account_pq_receiver()`, the key registered with `WalletWrite::register_pq_spending_key`, and `SpendingKeys::with_pq_signer(SeedPqSigner)` when the transaction is built, which needs the seed. Open in the SDK: `createProposedTransactions` takes only a `UnifiedSpendingKey`, so the public API needs a way to pass the seed | `true`; Spendable on Send, Pay and Swap then includes `AccountBalance.pqTransparent.spendable` |
+| `spend` | `Synchronizer.supportsPqSpending` | Done in the SDK at 766afb2b: the payment proposals of an account derived from the seed use `SpendPolicy::default().with_transparent(TransparentSpendPolicy::any_account_pq_receiver())` (`quantum_safe::pq_spend::spend_policy`), which spends PQ coins after shielded funds; every other account keeps the shielded-only default and never selects them. `provisionPqReceivers` registers the spending key of the receiver at index 0 (`WalletWrite::register_pq_spending_key`), without which upstream never selects a coin, and `createProposedTransactions` signs with the seed (`sign`). `proposeSendMax` still spends shielded funds only (`propose_send_max_transfer` takes shielded pools only) | `true` in `SdkSynchronizer` and `SlipstreamSynchronizer`; Spendable on Send, Pay and Swap then includes `AccountBalance.pqTransparent.spendable` |
 | `synthetic-proposal`, `mock` | `ProposalUnsafe.synthetic`, `PqMockSynchronizer` | nothing: delete both once the markers above are real. `PqMockSynchronizer.reset()` and `failNextSubmit` serve the app's debug test tools. The mock prices its move with `Zip317.minimumFee` at the block after the chain tip (injectable as `moveFee`), and a submit failed by `failNextSubmit` shows in the history as an expired fake transaction while balances stay as they were | |
 
 ## Availability gate
@@ -82,11 +82,9 @@ builders) is still open.
 
 Still missing:
 
-- PQ spending in the SDK (the `spend` row). Upstream spends PQ coins since
-  https://github.com/zcash/librustzcash/pull/3673, but signing them needs the seed when the transaction is built,
-  and the SDK's `createProposedTransactions` takes only a `UnifiedSpendingKey`. Until the API carries the seed, the
-  SDK's send proposals use the shielded-only spend policy, so a send that needs PQ coins fails and
-  `supportsPqSpending` stays `false`.
+- Spending PQ coins with send-max: `propose_send_max_transfer` takes shielded pools only, so `proposeSendMax` leaves
+  them out. Only PQ index 0 on the external tree has a registered spending key; a coin paid to any other receiver is
+  not selected.
 - PCZT v3 stabilisation: https://github.com/zcash/librustzcash/issues/3674 (open).
 - Paying an external PQ receiver works: since e7a3eb01 the wallet
   layer pays an external `TransparentReceiver::PqP2sh` in a V7 transaction after NU8. Before NU8 the input selector
@@ -97,7 +95,7 @@ Still missing:
   `ProposalInvalidAmountException` (as it does a zero payment, `PaymentError::ZeroValuedTransparentOutput`).
   `Synchronizer.isPqTransparentAddress(address)` (`pq_recipient` in `backend-lib`) tells the app which addresses the
   wallet pays this way, so it can hide the memo and warn hardware-wallet accounts; the recipient's wallet stores such a
-  payment (#3614) but cannot spend it until https://github.com/zcash/librustzcash/pull/3673 lands.
+  payment (#3614) and, since https://github.com/zcash/librustzcash/pull/3673, can spend it.
 - Wallet DB storage of PQ keys, receivers and coins: https://github.com/zcash/librustzcash/issues/3536 (open).
 - PCZT support for V7 and PQ: https://github.com/zcash/librustzcash/pull/3462 (open), https://github.com/zcash/librustzcash/pull/3572 (draft), https://github.com/zcash/librustzcash/issues/3532 (open).
   At 766afb2b creating a PCZT for a PQ receiver still fails with `PcztError::PqReceiverNotSupported`; the SDK reports it as
@@ -118,8 +116,8 @@ moved to 766afb2b on `feature/nu8-librustzcash-766afb2b` branches (zcash_voting 
 `90181d80`, zakura-wallet-libraries `8babcb6c`); `pczt_ledger` is at `b3830a47`, the merge of
 https://github.com/zodl-inc/pczt-ledger/pull/34 moved to 766afb2b, and `zodl-slipstream` at `ca3bacfa`. Nothing on this generation may be released while the patch block exists.
 
-So the merged PQ code above is in the build. What keeps the markers open is the "Still missing" list: PQ spending in
-the SDK, PCZT support and the light client protocol. The SDK enables the `pq-transparent` feature
+So the merged PQ code above is in the build. What keeps the markers open is the "Still missing" list: PCZT support and the
+light client protocol. The SDK enables the `pq-transparent` feature
 of `zcash_keys` (which turns on `pq-signing` of `zcash_transparent`) to derive the account's receivers.
 
 ## PQ keys of existing wallets
@@ -131,11 +129,14 @@ The SDK takes it through `Synchronizer.provisionPqReceivers(account, seed)`, whi
 so that `getPqTransparentAddress` can read them; calling it again is harmless. `SdkSynchronizer` derives and stores
 them through librustzcash, but only while the move is available; otherwise it throws
 `PqMigrationNotActiveException`. A seed whose fingerprint is not the account's is refused before
-anything is stored. `PqMockSynchronizer` succeeds without storing anything.
+anything is stored. It also registers the spending key of the receiver at index 0, so a wallet provisioned before
+the SDK spent PQ coins selects them once `provisionPqReceivers` has run again. Spending takes the seed as well:
+`createProposedTransactions(proposal, account, seed)` derives the account's keys from it each time.
+`PqMockSynchronizer` succeeds without storing anything.
 
 ## Switching from the mock to Rust
 
-1. Done at 766afb2b: `address`, `provision`, `proposal`, `move-fee` and `sign` (for the move) are implemented in
+1. Done at 766afb2b: `address`, `provision`, `proposal`, `move-fee`, `sign` and `spend` are implemented in
    `SdkSynchronizer`, and `QuantumSafeGate.IS_MOVE_BUILDABLE` is on.
 2. Stop wrapping the synchronizer in `PqMockSynchronizer` in the app (`SynchronizerProvider`).
 3. Delete `PqMockSynchronizer`, `ProposalUnsafe.synthetic` and this table's last row.

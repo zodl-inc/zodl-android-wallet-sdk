@@ -1,13 +1,14 @@
 package cash.z.ecc.android.sdk
 
 import cash.z.ecc.android.sdk.exception.TransactionEncoderException
+import cash.z.ecc.android.sdk.model.Account
 import cash.z.ecc.android.sdk.model.CreatedTransaction
+import cash.z.ecc.android.sdk.model.FirstClassByteArray
 import cash.z.ecc.android.sdk.model.OvkPolicy
 import cash.z.ecc.android.sdk.model.Pczt
 import cash.z.ecc.android.sdk.model.Proposal
 import cash.z.ecc.android.sdk.model.TransactionSizeBound
 import cash.z.ecc.android.sdk.model.TransactionSubmitResult
-import cash.z.ecc.android.sdk.model.UnifiedSpendingKey
 import co.electriccoin.lightwallet.client.model.LightWalletEndpoint
 
 /**
@@ -25,6 +26,11 @@ interface Broadcaster {
      * Created transactions will not be automatically resubmitted until they are
      * submitted through this API.
      *
+     * The keys come from [seed], as in [Synchronizer.createProposedTransactions]: the account's spending key and the
+     * post-quantum keys of the post-quantum transparent coins the proposal spends.
+     *
+     * @param account the account for which the proposal was created.
+     * @param seed the seed [account] was derived from. The SDK wipes its own copy once the transactions are built.
      * @param ovkPolicy the outgoing viewing key to encrypt the transactions' outputs to. Use
      *        [OvkPolicy.Discard] when nobody holding the spending key may learn the recipients.
      * @param sizeBound the limits the transactions must stay within; consensus alone by default.
@@ -38,12 +44,21 @@ interface Broadcaster {
      *         to, so the expected recovery is to sync further and then create a new proposal;
      *         the failed proposal anchors to the same height, so retrying it unchanged is not
      *         expected to succeed on its own.
+     * @throws TransactionEncoderException.SeedMismatchException if [seed] is not the seed [account]
+     *         was derived from.
+     * @throws TransactionEncoderException.AccountNotSeedDerivedException if [account] records no
+     *         derivation from a seed.
+     * @throws TransactionEncoderException.PqSpendingKeyUnavailableException if a post-quantum coin
+     *         of the proposal has no key the seed can sign it with.
+     * @throws TransactionEncoderException.PqSigningFailedException if signing a post-quantum coin
+     *         failed.
      * @throws TransactionEncoderException.TransactionNotCreatedException if the transactions
      *         could not be created for another reason.
      */
     suspend fun createProposedTransactions(
         proposal: Proposal,
-        usk: UnifiedSpendingKey,
+        account: Account,
+        seed: FirstClassByteArray,
         ovkPolicy: OvkPolicy = OvkPolicy.Sender,
         sizeBound: TransactionSizeBound = TransactionSizeBound.CONSENSUS
     ): List<CreatedTransaction>

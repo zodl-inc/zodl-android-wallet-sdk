@@ -69,14 +69,17 @@ fn derived_receiver(st: &TestWallet, index: u32) -> zcash_address::unified::PqP2
 /// The ZIP 32 index of the test account and the receivers its wallet requests, read as
 /// [`provision_pq_receivers`] reads them before deriving.
 fn pending(st: &TestWallet) -> (zip32::AccountId, PqReceiverRequest<AccountUuid>) {
-    pending_request(
+    let (account_index, request) = pending_request(
         st.wallet().db(),
         &nu8_network(),
         seed_account(st),
         &test_seed(st),
     )
-    .unwrap()
-    .expect("a fresh account lacks its receivers")
+    .unwrap();
+    (
+        account_index,
+        request.expect("a fresh account lacks its receivers"),
+    )
 }
 
 /// The receivers of the test account at every index of `indices`, derived from the test seed.

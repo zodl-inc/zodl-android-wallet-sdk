@@ -162,7 +162,8 @@ class FakeRustBackend(
 
     override suspend fun createProposedTransactions(
         proposal: ProposalUnsafe,
-        unifiedSpendingKey: ByteArray,
+        accountUuid: ByteArray,
+        seed: ByteArray,
         discardOvk: Boolean,
         sizeBound: LongArray?
     ): List<ByteArray> {

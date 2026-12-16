@@ -58,7 +58,7 @@ use zcash_client_backend::{
         wallet::{
             self, SignerView, create_pczt_from_proposal, create_proposed_transactions,
             decrypt_and_store_transaction, extract_and_store_transaction_from_pczt,
-            input_selection::{GreedyInputSelector, LockFilter, SpendPolicy},
+            input_selection::{GreedyInputSelector, LockFilter},
             propose_shielding, propose_transfer, redact_pczt_for_signer,
         },
     },
@@ -3271,6 +3271,9 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_proposeTr
 
 /// Proposes a ZIP 317 transfer fulfilling the ZIP 321 `payment_uri` from `account_uuid`,
 /// splitting change by the policy [`change_split_policy`] selects for the account's source.
+/// It selects the account's notes under the spend policy [`quantum_safe::pq_spend::spend_policy`]
+/// selects for that source: an account derived from the wallet's seed also spends its
+/// post-quantum coins once its shielded funds do not cover the payment.
 ///
 /// This is the whole database-level body of `proposeTransferFromUri`; the JNI entry point only
 /// decodes its arguments, opens the wallet, and encodes the returned proposal. A proposal that
@@ -3312,7 +3315,7 @@ where
         &change_strategy,
         request,
         wallet::ConfirmationsPolicy::default(),
-        &SpendPolicy::default(),
+        &quantum_safe::pq_spend::spend_policy(account.source()),
         None,
         None,
     )
@@ -3325,6 +3328,9 @@ where
 
 /// Proposes a ZIP 317 transfer of `value` to `to` (with an optional `memo`) from `account_uuid`,
 /// splitting change by the policy [`change_split_policy`] selects for the account's source.
+/// It selects the account's notes under the spend policy [`quantum_safe::pq_spend::spend_policy`]
+/// selects for that source: an account derived from the wallet's seed also spends its
+/// post-quantum coins once its shielded funds do not cover the payment.
 ///
 /// This is the whole database-level body of `proposeTransfer`; the JNI entry point only decodes
 /// its arguments, opens the wallet, and encodes the returned proposal. A proposal that exceeds
@@ -3369,7 +3375,7 @@ where
         &change_strategy,
         request,
         wallet::ConfirmationsPolicy::default(),
-        &SpendPolicy::default(),
+        &quantum_safe::pq_spend::spend_policy(account.source()),
         None,
         None,
     )
@@ -3714,8 +3720,10 @@ fn ovk_policy_from_jni(discard_ovk: jboolean) -> OvkPolicy {
     }
 }
 
-/// Builds the transactions of `proposal`, loading the Sapling parameters only when the
-/// proposal has a Sapling component (see [`proving::proposal_requires_sapling_proofs`]).
+/// Builds the transactions of `proposal` with `spending_keys`, loading the Sapling parameters
+/// only when the proposal has a Sapling component (see
+/// [`proving::proposal_requires_sapling_proofs`]). A failure to sign a post-quantum input is
+/// thrown as the typed `SeedSpendException` (see [`throw_seed_spend_exception`]).
 #[allow(clippy::too_many_arguments)]
 fn create_transactions_for_proposal(
     env: &mut JNIEnv,
@@ -3725,12 +3733,11 @@ fn create_transactions_for_proposal(
         StandardFeeRule,
         zcash_client_sqlite::ReceivedNoteId,
     >,
-    usk: UnifiedSpendingKey,
+    spending_keys: &wallet::SpendingKeys,
     ovk_policy: OvkPolicy,
     spend_params: JString,
     output_params: JString,
 ) -> anyhow::Result<NonEmpty<TxId>> {
-    let spending_keys = wallet::SpendingKeys::from_unified_spending_key(usk);
     let txids = if proving::proposal_requires_sapling_proofs(proposal) {
         let spend_params = path_from_jni(env, spend_params)?;
         let output_params = path_from_jni(env, output_params)?;
@@ -3742,7 +3749,7 @@ fn create_transactions_for_proposal(
             &mut system_rng(),
             &prover,
             &prover,
-            &spending_keys,
+            spending_keys,
             ovk_policy,
             proposal,
             None,
@@ -3756,21 +3763,58 @@ fn create_transactions_for_proposal(
             &mut system_rng(),
             &prover,
             &prover,
-            &spending_keys,
+            spending_keys,
             ovk_policy,
             proposal,
             None,
         )
     };
-    txids.map_err(|e| map_proposal_error(env, "Error while creating transactions", e))
+    txids.map_err(|e| {
+        let context = "Error while creating transactions";
+        match quantum_safe::pq_spend::PqSpendError::of_create_error(&e) {
+            Some(failure) => {
+                debug!("{context}: {e}");
+                throw_seed_spend_exception(env, &failure);
+                anyhow!("{context}: {failure}")
+            }
+            None => map_proposal_error(env, context, e),
+        }
+    })
 }
 
-/// Creates the transactions of the given proposal and stores them in the wallet.
+/// The JVM class thrown when the transactions of a proposal cannot be built from the wallet's
+/// seed for a reason the Kotlin SDK reports as a typed exception (see
+/// [`quantum_safe::pq_spend::PqSpendError::reason`]). Its `(String, String)` constructor, taking
+/// the reason and the message, is part of the JNI contract with the Kotlin class.
+const SEED_SPEND_EXCEPTION_CLASS: &str = "cash/z/ecc/android/sdk/internal/jni/SeedSpendException";
+
+/// Throws the typed `SeedSpendException` for an `error` that has a reason; leaves every other
+/// error to the generic `RuntimeException`. The message carries neither the seed nor a key.
+fn throw_seed_spend_exception(env: &mut JNIEnv, error: &quantum_safe::pq_spend::PqSpendError) {
+    let Some(reason) = error.reason() else {
+        return;
+    };
+    utils::exception::throw_object(env, SEED_SPEND_EXCEPTION_CLASS, |env| {
+        let reason = env.new_string(reason)?;
+        let message = env.new_string(error.to_string())?;
+        env.new_object(
+            SEED_SPEND_EXCEPTION_CLASS,
+            "(Ljava/lang/String;Ljava/lang/String;)V",
+            &[JValue::Object(&reason), JValue::Object(&message)],
+        )
+    });
+}
+
+/// Creates the transactions of the given proposal for `account_uuid` and stores them in the
+/// wallet, with the keys `seed` derives for the account (see
+/// [`quantum_safe::pq_spend::spending_keys`]): its spending key, and the post-quantum keys of the
+/// post-quantum coins the proposal spends.
 ///
-/// `discard_ovk` selects [`OvkPolicy::Discard`] instead of [`OvkPolicy::Sender`]: the outputs
-/// are then not recoverable with the account's outgoing viewing key, so nobody holding the
-/// spending key can later learn their recipients. The Sapling parameter paths are read only
-/// when the proposal spends or creates a Sapling note.
+/// `seed` is read into a [`SecretVec`], which erases it when it is dropped, and never reaches a
+/// log or an error. `discard_ovk` selects [`OvkPolicy::Discard`] instead of
+/// [`OvkPolicy::Sender`]: the outputs are then not recoverable with the account's outgoing
+/// viewing key, so nobody holding the spending key can later learn their recipients. The Sapling
+/// parameter paths are read only when the proposal spends or creates a Sapling note.
 #[unsafe(no_mangle)]
 pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_createProposedTransactions<
     'local,
@@ -3779,7 +3823,8 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_createPro
     _: JClass<'local>,
     db_data: JString<'local>,
     proposal: JByteArray<'local>,
-    usk: JByteArray<'local>,
+    account_uuid: JByteArray<'local>,
+    seed: JByteArray<'local>,
     spend_params: JString<'local>,
     output_params: JString<'local>,
     discard_ovk: jboolean,
@@ -3790,7 +3835,8 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_createPro
         let _span = tracing::info_span!("RustBackend.createProposedTransaction").entered();
         let network = parse_network(network_id)?;
         let mut db_data = wallet_db_for_write(system_rng(), env, network, db_data)?;
-        let usk = decode_usk(env, usk)?;
+        let account_uuid = account_id_from_jni(env, account_uuid)?;
+        let seed = secret_from_jni(env, seed)?;
         let bound = size_bound_from_jni(env, &size_bound)?;
 
         let proposal = Proposal::decode(utils::java_bytes_to_rust(env, &proposal)?.as_slice())
@@ -3804,12 +3850,21 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_createPro
             &bound,
         )?;
 
+        let spending_keys = quantum_safe::pq_spend::spending_keys(
+            &db_data,
+            &network,
+            account_uuid,
+            seed,
+            &proposal,
+        )
+        .inspect_err(|e| throw_seed_spend_exception(env, e))?;
+
         let txids = create_transactions_for_proposal(
             env,
             &mut db_data,
             &network,
             &proposal,
-            usk,
+            &spending_keys,
             ovk_policy_from_jni(discard_ovk),
             spend_params,
             output_params,

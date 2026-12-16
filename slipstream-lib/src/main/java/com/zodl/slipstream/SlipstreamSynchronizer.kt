@@ -454,6 +454,13 @@ class SlipstreamSynchronizer internal constructor(
 
     override val broadcaster: Broadcaster get() = broadcasterImpl
 
+    /**
+     * `true`, as in `SdkSynchronizer`: the shared backend proposes payments of a software account with the spend
+     * policy that spends its PQ transparent coins after its shielded funds, and [createProposedTransactions] signs
+     * them with the seed.
+     */
+    override val supportsPqSpending: Boolean = true
+
     override val rejectedTransactions: Flow<Map<TransactionId, SubmitRejection>>
         get() = planStore?.rejectedTransactions ?: flowOf(emptyMap())
 
@@ -1306,13 +1313,14 @@ class SlipstreamSynchronizer internal constructor(
 
     override suspend fun createProposedTransactions(
         proposal: Proposal,
-        usk: UnifiedSpendingKey,
+        account: Account,
+        seed: FirstClassByteArray,
         ovkPolicy: OvkPolicy,
         sizeBound: TransactionSizeBound
     ): Flow<TransactionSubmitResult> {
         awaitReady()
         return spendService
-            .createProposedTransactions(proposal, usk, ovkPolicy, sizeBound)
+            .createProposedTransactions(proposal, account, seed, ovkPolicy, sizeBound)
             .recordingOutcomes()
     }
 

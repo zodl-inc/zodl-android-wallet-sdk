@@ -10,11 +10,11 @@ import cash.z.ecc.android.sdk.internal.model.JniQuantumSafeConditions
 import cash.z.ecc.android.sdk.internal.model.JniUnifiedSpendingKey
 import cash.z.ecc.android.sdk.model.Account
 import cash.z.ecc.android.sdk.model.AccountKeyOverlap
+import cash.z.ecc.android.sdk.model.FirstClassByteArray
 import cash.z.ecc.android.sdk.model.Proposal
 import cash.z.ecc.android.sdk.model.QuantumSafeConditions
 import cash.z.ecc.android.sdk.model.TransactionSizeBound
 import cash.z.ecc.android.sdk.model.UnifiedFullViewingKey
-import cash.z.ecc.android.sdk.model.UnifiedSpendingKey
 import kotlinx.coroutines.runBlocking
 import org.mockito.ArgumentMatchers
 import org.mockito.ArgumentMatchers.isNull
@@ -33,45 +33,56 @@ import kotlin.test.assertTrue
 
 class TypesafeBackendImplTest {
     @Test
-    fun createProposedTransactions_wipes_the_transient_usk_copy() =
+    fun createProposedTransactions_passes_the_account_and_wipes_the_transient_seed_copy() =
         runBlocking {
-            val keyBytes = ByteArray(32) { (it + 1).toByte() }
-            val usk = UnifiedSpendingKey(JniUnifiedSpendingKey(bytes = keyBytes.copyOf()))
+            val seedBytes = ByteArray(32) { (it + 1).toByte() }
+            val seed = FirstClassByteArray(seedBytes.copyOf())
+            val account = AccountFixture.new()
             val proposal = Proposal.fromByteArray(fakeProposalBytes())
 
-            var capturedUskBytes: ByteArray? = null
+            var capturedSeedBytes: ByteArray? = null
             val backend = mock(Backend::class.java)
-            `when`(backend.createProposedTransactions(eq(proposal.toUnsafe()), any(), eq(false), isNull()))
-                .thenAnswer { invocation ->
-                    val passedBytes = invocation.getArgument<ByteArray>(1)
-                    capturedUskBytes = passedBytes
-                    assertContentEquals(keyBytes, passedBytes, "the derived key must reach the backend intact")
-                    listOf(byteArrayOf(9))
-                }
+            `when`(
+                backend.createProposedTransactions(
+                    eq(proposal.toUnsafe()),
+                    any(),
+                    any(),
+                    eq(false),
+                    isNull()
+                )
+            ).thenAnswer { invocation ->
+                assertContentEquals(account.accountUuid.value, invocation.getArgument<ByteArray>(1))
+                val passedBytes = invocation.getArgument<ByteArray>(2)
+                capturedSeedBytes = passedBytes
+                assertContentEquals(seedBytes, passedBytes, "the seed must reach the backend intact")
+                listOf(byteArrayOf(9))
+            }
 
-            TypesafeBackendImpl(backend).createProposedTransactions(proposal, usk)
+            TypesafeBackendImpl(backend).createProposedTransactions(proposal, account, seed)
 
-            val wipedBytes = assertNotNull(capturedUskBytes)
-            assertContentEquals(ByteArray(32), wipedBytes, "the transient usk copy must be wiped after use")
+            val wipedBytes = assertNotNull(capturedSeedBytes)
+            assertContentEquals(ByteArray(32), wipedBytes, "the transient seed copy must be wiped after use")
+            assertContentEquals(seedBytes, seed.byteArray, "the caller's seed is left as it was")
         }
 
     @Test
     fun a_size_bound_reaches_the_backend_in_its_encoding_and_consensus_as_null() =
         runBlocking {
-            val usk = UnifiedSpendingKey(JniUnifiedSpendingKey(bytes = ByteArray(32) { 1 }))
+            val seed = FirstClassByteArray(ByteArray(32) { 1 })
+            val account = AccountFixture.new()
             val proposal = Proposal.fromByteArray(fakeProposalBytes())
             val bound = TransactionSizeBound(maxShieldedActions = 75, maxOrchardActions = 0)
             val captured = mutableListOf<LongArray?>()
             val backend = mock(Backend::class.java)
             // `any()` matches `null` too, so this one stub answers both calls.
-            `when`(backend.createProposedTransactions(eq(proposal.toUnsafe()), any(), eq(false), any()))
+            `when`(backend.createProposedTransactions(eq(proposal.toUnsafe()), any(), any(), eq(false), any()))
                 .thenAnswer { invocation ->
-                    captured += invocation.getArgument<LongArray?>(3)
+                    captured += invocation.getArgument<LongArray?>(4)
                     listOf(byteArrayOf(9))
                 }
 
-            TypesafeBackendImpl(backend).createProposedTransactions(proposal, usk, sizeBound = bound)
-            TypesafeBackendImpl(backend).createProposedTransactions(proposal, usk)
+            TypesafeBackendImpl(backend).createProposedTransactions(proposal, account, seed, sizeBound = bound)
+            TypesafeBackendImpl(backend).createProposedTransactions(proposal, account, seed)
 
             assertContentEquals(longArrayOf(-1, 75, -1, 0, -1, -1, -1, -1), captured[0])
             assertNull(captured[1])

@@ -103,9 +103,14 @@ internal interface TypesafeBackend {
         sizeBound: TransactionSizeBound = TransactionSizeBound.CONSENSUS
     ): Proposal
 
+    /**
+     * See [cash.z.ecc.android.sdk.internal.Backend.createProposedTransactions]. The backend gets a copy of [seed],
+     * which is wiped once it returns.
+     */
     suspend fun createProposedTransactions(
         proposal: Proposal,
-        usk: UnifiedSpendingKey,
+        account: Account,
+        seed: FirstClassByteArray,
         ovkPolicy: OvkPolicy = OvkPolicy.Sender,
         sizeBound: TransactionSizeBound = TransactionSizeBound.CONSENSUS
     ): List<FirstClassByteArray>

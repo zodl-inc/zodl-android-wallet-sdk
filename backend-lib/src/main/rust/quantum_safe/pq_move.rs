@@ -8,9 +8,9 @@
 //! ([`PqMoveError::reason`]).
 //!
 //! The fee comes out of the post-quantum payment, and the change of a partial shielded move goes
-//! to the account's Ironwood pool. Building the move needs only the account's spending key: it
-//! spends no post-quantum coin, so the proposal goes through the SDK's ordinary
-//! `createProposedTransactions`.
+//! to the account's Ironwood pool. The move spends no post-quantum coin, so the post-quantum
+//! signer that the SDK's `createProposedTransactions` derives from the seed signs nothing in it:
+//! the account's spending key, derived from the same seed, signs the move.
 
 use std::fmt;
 

@@ -386,6 +386,14 @@ class SdkSynchronizer private constructor(
 
     override val broadcaster: Broadcaster = sdkBroadcaster
 
+    /**
+     * `true`: the backend proposes payments of a software account with librustzcash's
+     * `TransparentSpendPolicy::any_account_pq_receiver()`, which spends its PQ transparent coins after its shielded
+     * funds, and [createProposedTransactions] signs them with the seed. Hardware and view-only accounts keep the
+     * shielded-only policy, so their proposals never select PQ coins.
+     */
+    override val supportsPqSpending: Boolean = true
+
     override val walletBalances = processor.walletBalances.asStateFlow()
 
     private val refreshExchangeRateUsd = MutableSharedFlow<Unit>()
@@ -1628,22 +1636,23 @@ class SdkSynchronizer private constructor(
     ): Proposal? = txManager.proposeShielding(account, shieldingThreshold, memo, transparentReceiver)
 
     /**
-     * RUST-PQ(sign): a proposal from proposePqMigration is submitted through here, unchanged. PQ input signing exists
-     * at the primitives level (librustzcash #3556, #3558 merged); core's wallet layer must still sign PQ inputs and
-     * produce the PQ output (librustzcash #3435 open). Expected: the same `Flow` of
-     * `TransactionSubmitResult` as any other proposal, one `Success` for the single migration transaction.
-     *
-     * UPSTREAM(lrz): spend post-quantum transparent coins (COR-3360). Signing them will need post-quantum keys
-     * derived from the seed (ZIP 333), which a [UnifiedSpendingKey] does not carry.
+     * The backend derives the account's spending key from [seed] and signs the post-quantum transparent coins the
+     * proposal spends with librustzcash's `SeedPqSigner` (librustzcash #3673). A proposal from [proposePqMigration]
+     * goes through here unchanged and spends no post-quantum coin.
      */
     @Throws(
         TransactionEncoderException.AnchorNotFoundException::class,
+        TransactionEncoderException.SeedMismatchException::class,
+        TransactionEncoderException.AccountNotSeedDerivedException::class,
+        TransactionEncoderException.PqSpendingKeyUnavailableException::class,
+        TransactionEncoderException.PqSigningFailedException::class,
         TransactionEncoderException.TransactionNotCreatedException::class,
         TransactionEncoderException.TransactionNotFoundException::class
     )
     override suspend fun createProposedTransactions(
         proposal: Proposal,
-        usk: UnifiedSpendingKey,
+        account: Account,
+        seed: FirstClassByteArray,
         ovkPolicy: OvkPolicy,
         sizeBound: TransactionSizeBound
     ): Flow<TransactionSubmitResult> {
@@ -1651,7 +1660,8 @@ class SdkSynchronizer private constructor(
         // created transaction to the builder-configured default endpoint.
         return sdkBroadcaster.createAndSubmitProposedTransactions(
             proposal = proposal,
-            usk = usk,
+            account = account,
+            seed = seed,
             endpoint = defaultSubmitEndpoint,
             ovkPolicy = ovkPolicy,
             sizeBound = sizeBound

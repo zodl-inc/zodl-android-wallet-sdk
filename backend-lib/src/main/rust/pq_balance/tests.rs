@@ -261,11 +261,13 @@ fn shielding_spends_only_the_legacy_coins() {
 }
 
 /// A transfer that the Orchard note alone cannot pay, and the note and the post-quantum coin
-/// together could, fails: the wallet counts the coin as spendable, but the SDK's transfer
-/// proposals do not select post-quantum coins, because spending one needs a post-quantum signer
-/// that only the seed can provide (zcash/librustzcash#3673).
+/// together could, fails when the wallet holds no public key for the coin's receiver: the wallet
+/// counts the coin as spendable, but selects a post-quantum coin only once
+/// `register_pq_spending_key` stored the key of its receiver (zcash/librustzcash#3673), which
+/// provisioning does for external key index zero (see `quantum_safe::pq_spend`'s tests for a
+/// coin that is spent).
 #[test]
-fn a_transfer_that_needs_a_pq_coin_fails() {
+fn a_transfer_that_needs_an_unregistered_pq_coin_fails() {
     let mut st = wallet_with(nu8_network(), &[Received::Orchard(NOTE_VALUE)]);
     receive_pq(&mut st, PQ_VALUE);
     let account = seed_account(&st);

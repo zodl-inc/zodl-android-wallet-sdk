@@ -1,14 +1,15 @@
 package com.zodl.slipstream.internal.spend
 
+import cash.z.ecc.android.sdk.fixture.AccountFixture
 import cash.z.ecc.android.sdk.internal.Backend
 import cash.z.ecc.android.sdk.internal.model.ProposalUnsafe
 import cash.z.ecc.android.sdk.internal.transaction.MigrationTransactionMarks
+import cash.z.ecc.android.sdk.model.Account
 import cash.z.ecc.android.sdk.model.CreatedTransaction
 import cash.z.ecc.android.sdk.model.FirstClassByteArray
 import cash.z.ecc.android.sdk.model.OvkPolicy
 import cash.z.ecc.android.sdk.model.Proposal
 import cash.z.ecc.android.sdk.model.SdkFlags
-import cash.z.ecc.android.sdk.model.UnifiedSpendingKey
 import cash.z.ecc.android.sdk.model.ZcashNetwork
 import cash.z.ecc.android.sdk.util.WalletClientFactory
 import com.zodl.slipstream.internal.SlipstreamEngine
@@ -16,8 +17,7 @@ import com.zodl.slipstream.internal.db.SlipstreamTransactionReader
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import org.mockito.Mockito.mock
-import org.mockito.Mockito.never
-import org.mockito.Mockito.verify
+import org.mockito.Mockito.mockingDetails
 import org.mockito.Mockito.verifyNoInteractions
 import org.mockito.Mockito.`when`
 import java.io.File
@@ -25,13 +25,16 @@ import java.io.IOException
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertNotNull
 import kotlin.test.assertSame
 
 /**
- * Regression coverage for the [SlipstreamBroadcaster.createProposedTransactions] USK wipe (MOB-1689) -
- * mirrors [SlipstreamSpendServiceOrderingTest]'s wipe assertion, which is the identical fix in the
- * sibling send path. Conventions follow that test: plain Mockito with exact-argument stubs (no
- * matcher library is a project dependency), JUnit4 and `runBlocking`.
+ * Regression coverage for the [SlipstreamBroadcaster.createProposedTransactions] wipe of its transient
+ * seed copy (MOB-1689 for the spending key it took before) - mirrors [SlipstreamSpendServiceOrderingTest]'s
+ * wipe assertion, which is the identical fix in the sibling send path. Conventions follow that test: plain
+ * Mockito with exact-argument stubs (no matcher library is a project dependency), JUnit4 and `runBlocking`.
+ * Mockito compares array arguments by content when the call is made, so an exact-argument stub matches the
+ * broadcaster's own copy of the seed; that copy is wiped afterwards, so the tests read it from the call itself.
  *
  * [SlipstreamBroadcaster] does not take the same injected `readRawTransaction` seam
  * [SlipstreamSpendService] does for its whole flow, so [SubmitPlanStore] and [SlipstreamTransactionReader]
@@ -40,47 +43,52 @@ import kotlin.test.assertSame
  */
 class SlipstreamBroadcasterTest {
     @Test
-    fun createProposedTransactionsWipesTheTransientUskCopy() =
+    fun createProposedTransactionsPassesTheAccountAndWipesTheTransientSeedCopy() =
         runBlocking {
             val fixture = Fixture()
-            val created =
-                CreatedTransaction(
-                    txId = FirstClassByteArray(TX_ID),
-                    raw = FirstClassByteArray(RAW),
-                    expiryHeight = null
-                )
-            `when`(fixture.backend.createProposedTransactions(fixture.proposalUnsafe, fixture.uskBytes))
-                .thenReturn(listOf(TX_ID))
-            `when`(fixture.transactionReader.readCreatedTransaction(FirstClassByteArray(TX_ID))).thenReturn(created)
+            var passedSeed: ByteArray? = null
+            `when`(fixture.backendCreation())
+                .thenAnswer { invocation ->
+                    passedSeed = invocation.getArgument<ByteArray>(2)
+                    listOf(TX_ID)
+                }
+            `when`(fixture.transactionReader.readCreatedTransaction(FirstClassByteArray(TX_ID)))
+                .thenReturn(fixture.created)
 
-            val results = fixture.broadcaster.createProposedTransactions(fixture.proposal, fixture.usk)
+            val results =
+                fixture.broadcaster.createProposedTransactions(fixture.proposal, fixture.account, fixture.seed)
 
-            assertEquals(listOf(created), results)
+            assertEquals(listOf(fixture.created), results)
             assertContentEquals(
-                ByteArray(fixture.uskBytes.size),
-                fixture.uskBytes,
-                "the transient usk copy must be wiped after use"
+                ByteArray(fixture.seedBytes.size),
+                assertNotNull(passedSeed),
+                "the transient seed copy must be wiped after use"
             )
+            assertContentEquals(fixture.seedBytes, fixture.seed.byteArray, "the caller's seed is left as it was")
         }
 
     @Test
-    fun createProposedTransactionsWipesTheTransientUskCopyEvenWhenTheBackendThrows() =
+    fun createProposedTransactionsWipesTheTransientSeedCopyEvenWhenTheBackendThrows() =
         runBlocking {
             val fixture = Fixture()
             val failure = RuntimeException("the backend blew up")
-            `when`(fixture.backend.createProposedTransactions(fixture.proposalUnsafe, fixture.uskBytes))
-                .thenThrow(failure)
+            var passedSeed: ByteArray? = null
+            `when`(fixture.backendCreation())
+                .thenAnswer { invocation ->
+                    passedSeed = invocation.getArgument<ByteArray>(2)
+                    throw failure
+                }
 
             val thrown =
                 assertFailsWith<RuntimeException> {
-                    fixture.broadcaster.createProposedTransactions(fixture.proposal, fixture.usk)
+                    fixture.broadcaster.createProposedTransactions(fixture.proposal, fixture.account, fixture.seed)
                 }
 
             assertSame(failure, thrown)
             assertContentEquals(
-                ByteArray(fixture.uskBytes.size),
-                fixture.uskBytes,
-                "the transient usk copy must be wiped even when the backend throws"
+                ByteArray(fixture.seedBytes.size),
+                assertNotNull(passedSeed),
+                "the transient seed copy must be wiped even when the backend throws"
             )
         }
 
@@ -90,7 +98,12 @@ class SlipstreamBroadcasterTest {
             val fixture = Fixture()
             fixture.createsTheTransactionDiscardingTheOvk()
 
-            fixture.broadcaster.createProposedTransactions(fixture.proposal, fixture.usk, OvkPolicy.Discard)
+            fixture.broadcaster.createProposedTransactions(
+                fixture.proposal,
+                fixture.account,
+                fixture.seed,
+                OvkPolicy.Discard
+            )
 
             assertEquals(0, fixture.saplingParamFetches)
         }
@@ -99,7 +112,7 @@ class SlipstreamBroadcasterTest {
     fun aSaplingProposalFetchesTheSaplingParametersOnceBeforeCreating() =
         runBlocking<Unit> {
             val fixture = Fixture(requiresSapling = true)
-            `when`(fixture.backend.createProposedTransactions(fixture.proposalUnsafe, fixture.uskBytes))
+            `when`(fixture.backendCreation())
                 .thenAnswer {
                     assertEquals(1, fixture.saplingParamFetches, "the parameters must be in place before creating")
                     listOf(TX_ID)
@@ -107,7 +120,7 @@ class SlipstreamBroadcasterTest {
             `when`(fixture.transactionReader.readCreatedTransaction(FirstClassByteArray(TX_ID)))
                 .thenReturn(fixture.created)
 
-            fixture.broadcaster.createProposedTransactions(fixture.proposal, fixture.usk)
+            fixture.broadcaster.createProposedTransactions(fixture.proposal, fixture.account, fixture.seed)
 
             assertEquals(1, fixture.saplingParamFetches)
         }
@@ -120,11 +133,11 @@ class SlipstreamBroadcasterTest {
 
             val thrown =
                 assertFailsWith<IOException> {
-                    fixture.broadcaster.createProposedTransactions(fixture.proposal, fixture.usk)
+                    fixture.broadcaster.createProposedTransactions(fixture.proposal, fixture.account, fixture.seed)
                 }
 
             assertSame(failure, thrown)
-            verify(fixture.backend, never()).createProposedTransactions(fixture.proposalUnsafe, fixture.uskBytes)
+            assertEquals(0, fixture.creationsDiscardingTheOvk().size)
             verifyNoInteractions(fixture.planStore)
         }
 
@@ -135,11 +148,15 @@ class SlipstreamBroadcasterTest {
             fixture.createsTheTransactionDiscardingTheOvk()
 
             val results =
-                fixture.broadcaster.createProposedTransactions(fixture.proposal, fixture.usk, OvkPolicy.Discard)
+                fixture.broadcaster.createProposedTransactions(
+                    fixture.proposal,
+                    fixture.account,
+                    fixture.seed,
+                    OvkPolicy.Discard
+                )
 
             assertEquals(listOf(fixture.created), results)
-            verify(fixture.backend).createProposedTransactions(fixture.proposalUnsafe, fixture.uskBytes, true)
-            verify(fixture.backend, never()).createProposedTransactions(fixture.proposalUnsafe, fixture.uskBytes, false)
+            assertEquals(listOf(true), fixture.creationsDiscardingTheOvk())
         }
 
     /**
@@ -180,11 +197,10 @@ class SlipstreamBroadcasterTest {
             }
         }
 
-        val uskBytes: ByteArray = byteArrayOf(5, 6, 7, 8)
-        val usk: UnifiedSpendingKey =
-            mock(UnifiedSpendingKey::class.java).also {
-                `when`(it.copyBytes()).thenReturn(uskBytes)
-            }
+        val account: Account = AccountFixture.new()
+        val accountUuid: ByteArray = account.accountUuid.value
+        val seedBytes: ByteArray = byteArrayOf(5, 6, 7, 8)
+        val seed = FirstClassByteArray(seedBytes.copyOf())
 
         val broadcaster: SlipstreamBroadcaster =
             SlipstreamBroadcaster(
@@ -206,9 +222,21 @@ class SlipstreamBroadcasterTest {
         /** The backend creates [created] for [proposal] with the outgoing viewing key discarded. */
         fun createsTheTransactionDiscardingTheOvk() =
             runBlocking<Unit> {
-                `when`(backend.createProposedTransactions(proposalUnsafe, uskBytes, true)).thenReturn(listOf(TX_ID))
+                `when`(backend.createProposedTransactions(proposalUnsafe, accountUuid, seedBytes, true))
+                    .thenReturn(listOf(TX_ID))
                 `when`(transactionReader.readCreatedTransaction(FirstClassByteArray(TX_ID))).thenReturn(created)
             }
+
+        /** The backend's creation of [proposal]'s transactions for [account] with [seed], to stub. */
+        suspend fun backendCreation(): List<ByteArray> =
+            backend.createProposedTransactions(proposalUnsafe, accountUuid, seedBytes)
+
+        /** The `discardOvk` argument of each call the backend received to create transactions, in order. */
+        fun creationsDiscardingTheOvk(): List<Any?> =
+            mockingDetails(backend)
+                .invocations
+                .filter { it.method.name == "createProposedTransactions" }
+                .map { it.arguments[3] }
     }
 
     private companion object {

@@ -23,7 +23,6 @@ import cash.z.ecc.android.sdk.model.TransactionPool
 import cash.z.ecc.android.sdk.model.TransactionSizeBound
 import cash.z.ecc.android.sdk.model.TransactionState
 import cash.z.ecc.android.sdk.model.TransactionSubmitResult
-import cash.z.ecc.android.sdk.model.UnifiedSpendingKey
 import cash.z.ecc.android.sdk.model.WalletBalance
 import cash.z.ecc.android.sdk.model.Zatoshi
 import cash.z.ecc.android.sdk.model.ZcashNetwork
@@ -324,12 +323,13 @@ class PqMockSynchronizer(
 
     override suspend fun createProposedTransactions(
         proposal: Proposal,
-        usk: UnifiedSpendingKey,
+        account: Account,
+        seed: FirstClassByteArray,
         ovkPolicy: OvkPolicy,
         sizeBound: TransactionSizeBound
     ): Flow<TransactionSubmitResult> {
         if (!minted.containsKey(proposal)) {
-            return inner.createProposedTransactions(proposal, usk, ovkPolicy, sizeBound)
+            return inner.createProposedTransactions(proposal, account, seed, ovkPolicy, sizeBound)
         }
         return flow { emit(submitMock(createMock(proposal).single())) }
     }
@@ -382,14 +382,15 @@ class PqMockSynchronizer(
     private inner class MockBroadcaster : Broadcaster {
         override suspend fun createProposedTransactions(
             proposal: Proposal,
-            usk: UnifiedSpendingKey,
+            account: Account,
+            seed: FirstClassByteArray,
             ovkPolicy: OvkPolicy,
             sizeBound: TransactionSizeBound
         ): List<CreatedTransaction> =
             if (minted.containsKey(proposal)) {
                 createMock(proposal)
             } else {
-                inner.broadcaster.createProposedTransactions(proposal, usk, ovkPolicy, sizeBound)
+                inner.broadcaster.createProposedTransactions(proposal, account, seed, ovkPolicy, sizeBound)
             }
 
         override suspend fun createTransactionFromPczt(

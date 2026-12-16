@@ -17,7 +17,6 @@ import cash.z.ecc.android.sdk.model.TransactionPool
 import cash.z.ecc.android.sdk.model.TransactionSizeBound
 import cash.z.ecc.android.sdk.model.TransactionState
 import cash.z.ecc.android.sdk.model.TransactionSubmitResult
-import cash.z.ecc.android.sdk.model.UnifiedSpendingKey
 import cash.z.ecc.android.sdk.model.WalletBalance
 import cash.z.ecc.android.sdk.model.Zatoshi
 import cash.z.ecc.android.sdk.model.ZcashNetwork
@@ -67,13 +66,18 @@ class PqMockSynchronizerTest {
     private val innerBroadcaster =
         object : Broadcaster {
             val submitted = mutableListOf<CreatedTransaction>()
+            val creations = mutableListOf<Triple<Proposal, Account, FirstClassByteArray>>()
 
             override suspend fun createProposedTransactions(
                 proposal: Proposal,
-                usk: UnifiedSpendingKey,
+                account: Account,
+                seed: FirstClassByteArray,
                 ovkPolicy: OvkPolicy,
                 sizeBound: TransactionSizeBound
-            ): List<CreatedTransaction> = emptyList()
+            ): List<CreatedTransaction> {
+                creations += Triple(proposal, account, seed)
+                return emptyList()
+            }
 
             override suspend fun createTransactionFromPczt(
                 pcztWithProofs: Pczt,
@@ -114,8 +118,6 @@ class PqMockSynchronizerTest {
 
     /** The fee of a move built now: the fee at the block after the chain tip. */
     private val tipFee get() = feeAt(tip + 1)
-
-    private val usk = mock(UnifiedSpendingKey::class.java)
 
     private val seed = FirstClassByteArray(ByteArray(64) { it.toByte() })
 
@@ -352,6 +354,22 @@ class PqMockSynchronizerTest {
         }
 
     @Test
+    fun a_proposal_the_mock_did_not_mint_reaches_the_real_broadcaster_with_the_account_and_the_seed() =
+        runTest {
+            val mock = PqMockSynchronizer(inner, backgroundScope, moveFee = moveFee, confirmationDelayMillis = 1_000L)
+            runCurrent()
+            val proposal = mock(Proposal::class.java)
+
+            val created = mock.broadcaster.createProposedTransactions(proposal, account, seed)
+
+            assertTrue(created.isEmpty())
+            val (passedProposal, passedAccount, passedSeed) = innerBroadcaster.creations.single()
+            assertSame(proposal, passedProposal)
+            assertEquals(account, passedAccount)
+            assertSame(seed, passedSeed)
+        }
+
+    @Test
     fun submitting_moves_the_funds_to_pending_and_then_to_spendable() =
         runTest {
             val mock = PqMockSynchronizer(inner, backgroundScope, moveFee = moveFee, confirmationDelayMillis = 1_000L)
@@ -359,7 +377,7 @@ class PqMockSynchronizerTest {
             val proposal = mock.proposePqMigration(account, mapOf(TransactionPool.TRANSPARENT to PqDraw.All))
             val received = Zatoshi(50_000_000 - tipFee.value)
 
-            val results = mock.createProposedTransactions(proposal, usk)
+            val results = mock.createProposedTransactions(proposal, account, seed)
             assertIs<TransactionSubmitResult.Success>(results.first())
             runCurrent()
 
@@ -402,7 +420,7 @@ class PqMockSynchronizerTest {
             mock.failNextSubmit = true
             val proposal = mock.proposePqMigration(account, mapOf(TransactionPool.TRANSPARENT to PqDraw.All))
 
-            val result = mock.createProposedTransactions(proposal, usk).first()
+            val result = mock.createProposedTransactions(proposal, account, seed).first()
             assertIs<TransactionSubmitResult.Failure>(result)
             runCurrent()
 
@@ -421,7 +439,7 @@ class PqMockSynchronizerTest {
             val mock = PqMockSynchronizer(inner, backgroundScope, moveFee = moveFee, confirmationDelayMillis = 1_000L)
             runCurrent()
             val proposal = mock.proposePqMigration(account, mapOf(TransactionPool.TRANSPARENT to PqDraw.All))
-            val created = mock.broadcaster.createProposedTransactions(proposal, usk).single()
+            val created = mock.broadcaster.createProposedTransactions(proposal, account, seed).single()
             val endpoint = mock(LightWalletEndpoint::class.java)
             mock.failNextSubmit = true
 
@@ -440,7 +458,7 @@ class PqMockSynchronizerTest {
             val mock = PqMockSynchronizer(inner, backgroundScope, moveFee = moveFee, confirmationDelayMillis = 1_000L)
             runCurrent()
             val abandoned = mock.proposePqMigration(account, mapOf(TransactionPool.TRANSPARENT to PqDraw.All))
-            val failed = mock.broadcaster.createProposedTransactions(abandoned, usk).single()
+            val failed = mock.broadcaster.createProposedTransactions(abandoned, account, seed).single()
             val endpoint = mock(LightWalletEndpoint::class.java)
             mock.failNextSubmit = true
             assertIs<TransactionSubmitResult.Failure>(mock.broadcaster.submit(failed, endpoint))
@@ -449,7 +467,7 @@ class PqMockSynchronizerTest {
 
             assertIs<TransactionSubmitResult.NotAttempted>(mock.broadcaster.submit(failed, endpoint))
             assertEquals(listOf(failed), innerBroadcaster.submitted)
-            assertIs<TransactionSubmitResult.Success>(mock.createProposedTransactions(fresh, usk).first())
+            assertIs<TransactionSubmitResult.Success>(mock.createProposedTransactions(fresh, account, seed).first())
             runCurrent()
             assertEquals(
                 listOf(TransactionState.Pending, TransactionState.Expired),
@@ -503,7 +521,7 @@ class PqMockSynchronizerTest {
             val mock = PqMockSynchronizer(inner, backgroundScope, moveFee = moveFee, confirmationDelayMillis = 1_000L)
             runCurrent()
             val proposal = mock.proposePqMigration(account, mapOf(TransactionPool.TRANSPARENT to PqDraw.All))
-            val failed = mock.broadcaster.createProposedTransactions(proposal, usk).single()
+            val failed = mock.broadcaster.createProposedTransactions(proposal, account, seed).single()
             val endpoint = mock(LightWalletEndpoint::class.java)
             mock.failNextSubmit = true
             assertIs<TransactionSubmitResult.Failure>(mock.broadcaster.submit(failed, endpoint))
@@ -536,7 +554,7 @@ class PqMockSynchronizerTest {
             runCurrent()
             val proposal = mock.proposePqMigration(account, mapOf(TransactionPool.TRANSPARENT to PqDraw.All))
 
-            val created = mock.broadcaster.createProposedTransactions(proposal, usk)
+            val created = mock.broadcaster.createProposedTransactions(proposal, account, seed)
             val result = mock.broadcaster.submit(created.single(), mock(LightWalletEndpoint::class.java))
 
             assertIs<TransactionSubmitResult.Success>(result)
@@ -557,8 +575,8 @@ class PqMockSynchronizerTest {
             val proposal = mock.proposePqMigration(account, mapOf(TransactionPool.TRANSPARENT to PqDraw.All))
             mock.failNextSubmit = true
 
-            assertIs<TransactionSubmitResult.Failure>(mock.createProposedTransactions(proposal, usk).first())
-            assertIs<TransactionSubmitResult.Success>(mock.createProposedTransactions(proposal, usk).first())
+            assertIs<TransactionSubmitResult.Failure>(mock.createProposedTransactions(proposal, account, seed).first())
+            assertIs<TransactionSubmitResult.Success>(mock.createProposedTransactions(proposal, account, seed).first())
             runCurrent()
 
             assertEquals(
@@ -574,8 +592,8 @@ class PqMockSynchronizerTest {
             val first = mock.proposePqMigration(account, mapOf(TransactionPool.TRANSPARENT to PqDraw.All))
             val second = mock.proposePqMigration(account, mapOf(TransactionPool.ORCHARD to PqDraw.All))
 
-            val firstId = mock.createProposedTransactions(first, usk).first().txId
-            val secondId = mock.createProposedTransactions(second, usk).first().txId
+            val firstId = mock.createProposedTransactions(first, account, seed).first().txId
+            val secondId = mock.createProposedTransactions(second, account, seed).first().txId
 
             assertNotEquals(firstId, secondId)
             assertEquals(2, mock.allTransactions.first().size)
@@ -587,7 +605,7 @@ class PqMockSynchronizerTest {
             `when`(inner.getTransactions(uuid)).thenReturn(flowOf(emptyList()))
             val mock = PqMockSynchronizer(inner, backgroundScope, moveFee = moveFee)
             val proposal = mock.proposePqMigration(account, mapOf(TransactionPool.TRANSPARENT to PqDraw.All))
-            mock.createProposedTransactions(proposal, usk).first()
+            mock.createProposedTransactions(proposal, account, seed).first()
 
             assertEquals(1, mock.getTransactions(uuid).first().size)
             val other = AccountUuid.new(ByteArray(16) { 9 })
@@ -630,7 +648,7 @@ class PqMockSynchronizerTest {
             val mock = PqMockSynchronizer(inner, backgroundScope, moveFee = moveFee, confirmationDelayMillis = 1_000L)
             runCurrent()
             val proposal = mock.proposePqMigration(account, mapOf(TransactionPool.TRANSPARENT to PqDraw.All))
-            mock.createProposedTransactions(proposal, usk).first()
+            mock.createProposedTransactions(proposal, account, seed).first()
             runCurrent()
             mock.failNextSubmit = true
 
@@ -643,7 +661,7 @@ class PqMockSynchronizerTest {
             assertEquals(0, mock.allTransactions.first().size)
             assertEquals(false, mock.failNextSubmit)
             val again = mock.proposePqMigration(account, mapOf(TransactionPool.TRANSPARENT to PqDraw.All))
-            assertIs<TransactionSubmitResult.Success>(mock.createProposedTransactions(again, usk).first())
+            assertIs<TransactionSubmitResult.Success>(mock.createProposedTransactions(again, account, seed).first())
         }
 
     @Test
@@ -652,7 +670,7 @@ class PqMockSynchronizerTest {
             val mock = PqMockSynchronizer(inner, backgroundScope, moveFee = moveFee, confirmationDelayMillis = 1_000L)
             runCurrent()
             val proposal = mock.proposePqMigration(account, mapOf(TransactionPool.TRANSPARENT to PqDraw.All))
-            mock.createProposedTransactions(proposal, usk).first()
+            mock.createProposedTransactions(proposal, account, seed).first()
             runCurrent()
 
             mock.reset()
