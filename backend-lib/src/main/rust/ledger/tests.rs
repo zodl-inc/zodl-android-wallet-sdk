@@ -1265,7 +1265,9 @@ struct SoftwareDevice {
     identity_key: secp256k1::PublicKey,
     version: (u8, u8, u8),
     usk: UnifiedSpendingKey,
-    /// The wallet's network, which the pczt `Signer` checks the PCZT against.
+    /// The network the pczt `Signer` checks the PCZT against: testnet, the network of the
+    /// PCZT's coin type and of the user addresses [`user_addresses_on_testnet`] records. The
+    /// test chain itself is a Regtest `LocalNetwork`.
     network: NetworkType,
     shaped: Pczt,
     /// Exchange index answered with this status word and no data.
@@ -1370,7 +1372,7 @@ fn software_device(wallet: &LedgerWallet, shaped: Pczt) -> SoftwareDevice {
         identity_key: device_public_key(),
         version: MIN_LEDGER_APP_VERSION,
         usk: wallet.usk.clone(),
-        network: wallet.st.network().network_type(),
+        network: TEST_NETWORK.network_type(),
         shaped,
         fail_at: None,
         exchanges: 0,
