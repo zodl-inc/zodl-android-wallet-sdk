@@ -4324,7 +4324,7 @@ dependencies = [
 [[package]]
 name = "pczt_ledger"
 version = "0.1.0-pre.0"
-source = "git+https://github.com/zodl-inc/pczt-ledger?rev=731bb9707674301e6d595edb209e472091f89870#731bb9707674301e6d595edb209e472091f89870"
+source = "git+https://github.com/zodl-inc/pczt-ledger?rev=10ed9663e94cf59a080131515437e48f5e7c71d3#10ed9663e94cf59a080131515437e48f5e7c71d3"
 dependencies = [
  "blake2b_simd",
  "ff 0.14.0",
@@ -9900,7 +9900,7 @@ dependencies = [
 [[package]]
 name = "zodl-slipstream"
 version = "0.8.0"
-source = "git+ssh://git@github.com/zodl-inc/slipstream-internal.git?rev=55271194cbe531026d4b3a0a0631f46b9574f61b#55271194cbe531026d4b3a0a0631f46b9574f61b"
+source = "git+ssh://git@github.com/zodl-inc/slipstream-internal.git?rev=4bd5303cd1ae18d620a886c627c5d19ad726add2#4bd5303cd1ae18d620a886c627c5d19ad726add2"
 dependencies = [
  "arti-client",
  "aws-lc-rs",
