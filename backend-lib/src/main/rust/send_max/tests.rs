@@ -21,7 +21,7 @@ use zcash_client_backend::{
         wallet::{input_selection::SpendPolicy, propose_transfer},
     },
     fees::{ChangeValue, StandardFeeRule},
-    proposal::Proposal,
+    proposal::{MaxTransactionSize, Proposal},
     zip321::{Payment, TransactionRequest},
 };
 use zcash_client_sqlite::{
@@ -365,6 +365,7 @@ fn try_propose_payment(
         request,
         send_max_confirmations_policy(),
         &SpendPolicy::default(),
+        MaxTransactionSize::BLOCK,
         lock_inputs,
         None,
     )

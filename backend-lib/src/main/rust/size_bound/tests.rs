@@ -167,7 +167,14 @@ fn consensus_accepts_what_consensus_accepts() {
     let recipient = external_recipient(&st);
     let proposal = propose_max_to(&mut st, recipient);
 
-    assert!(proposal.check_transaction_size(st.network()).is_ok());
+    assert!(
+        proposal
+            .check_transaction_size(
+                st.network(),
+                zcash_client_backend::proposal::MaxTransactionSize::BLOCK
+            )
+            .is_ok()
+    );
     assert_eq!(
         check(&st, &proposal, &TransactionSizeBound::CONSENSUS),
         Ok(())

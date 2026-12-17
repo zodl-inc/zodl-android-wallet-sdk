@@ -411,6 +411,7 @@ fn a_hardware_account_never_selects_its_post_quantum_coin() {
             request,
             ConfirmationsPolicy::default(),
             &software_policy,
+            zcash_client_backend::proposal::MaxTransactionSize::BLOCK,
             None,
             None,
         )

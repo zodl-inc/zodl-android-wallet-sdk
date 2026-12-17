@@ -28,7 +28,7 @@ use zcash_client_backend::{
         },
     },
     fees::StandardFeeRule,
-    proposal::Proposal,
+    proposal::{MaxTransactionSize, Proposal},
 };
 use zcash_protocol::{ShieldedPool, consensus::Parameters, memo::MemoBytes};
 
@@ -133,6 +133,7 @@ where
         request.mode,
         send_max_confirmations_policy(),
         &LockedInputPolicy::Exclude,
+        MaxTransactionSize::BLOCK,
         None,
     )
     .map_err(classify)?;

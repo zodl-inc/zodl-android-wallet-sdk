@@ -19,7 +19,9 @@
 use anyhow::anyhow;
 use nonempty::NonEmpty;
 use orchard::ValuePool;
-use zcash_client_backend::proposal::{Proposal, Step, StepOutput, StepOutputIndex};
+use zcash_client_backend::proposal::{
+    MaxTransactionSize, Proposal, Step, StepOutput, StepOutputIndex,
+};
 use zcash_primitives::transaction::{
     builder::BundlePadding, components::orchard::bundle_version_for_branch,
 };
@@ -313,7 +315,8 @@ impl SizeBoundViolation {
 
 /// Holds every transaction of `proposal` to `bound`.
 ///
-/// Consensus is always checked first, exactly as `Proposal::check_transaction_size` checks it, so
+/// Consensus is always checked first, exactly as `Proposal::check_transaction_size` checks it
+/// against `MaxTransactionSize::BLOCK`, so
 /// [`TransactionSizeBound::CONSENSUS`] behaves as that check does. A byte limit below a block is
 /// held against each transaction's estimated serialized size (see [`step_serialized_sizes`]), as
 /// consensus' own is. A count limit is reported as
@@ -330,7 +333,7 @@ where
     NoteRef: Clone,
 {
     proposal
-        .check_transaction_size(params)
+        .check_transaction_size(params, MaxTransactionSize::BLOCK)
         .map_err(classify_proposal_error)?;
     if *bound == TransactionSizeBound::CONSENSUS {
         return Ok(());

@@ -20,7 +20,7 @@ use zcash_client_backend::{
         },
     },
     fees::StandardFeeRule,
-    proposal::Proposal,
+    proposal::{MaxTransactionSize, Proposal},
 };
 use zcash_protocol::{
     ShieldedPool,
@@ -145,6 +145,7 @@ where
         mode,
         confirmations_policy,
         &locked_input_policy,
+        MaxTransactionSize::BLOCK,
         lock_inputs,
     )
     .map_err(|e| anyhow!("Error creating the migration proposal: {}", e))

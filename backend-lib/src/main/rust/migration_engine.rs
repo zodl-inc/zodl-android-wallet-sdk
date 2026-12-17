@@ -22,7 +22,7 @@ use zcash_client_backend::data_api::wallet::input_selection::{LockFilter, Locked
 use zcash_client_backend::data_api::wallet::{ConfirmationsPolicy, propose_send_max_transfer};
 use zcash_client_backend::data_api::{Account, InputSource, WalletRead, WalletWrite};
 use zcash_client_backend::fees::StandardFeeRule;
-use zcash_client_backend::proposal::Proposal;
+use zcash_client_backend::proposal::{MaxTransactionSize, Proposal};
 use zcash_client_sqlite::AccountUuid;
 use zcash_keys::keys::UnifiedFullViewingKey;
 use zcash_protocol::ShieldedPool;
@@ -434,6 +434,7 @@ where
         MaxSpendMode::MaxSpendable,
         ConfirmationsPolicy::default(),
         &LockedInputPolicy::Exclude,
+        MaxTransactionSize::BLOCK,
         None, // no note locking for the immediate sweep itself
     )
     .map_err(|e| anyhow::anyhow!("Error proposing immediate send-max: {:?}", e))
