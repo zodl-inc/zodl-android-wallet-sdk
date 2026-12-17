@@ -88,7 +88,13 @@ internal class OutboundTransactionManagerImpl(
     ): List<EncodedTransaction> = encoder.createProposedTransactions(proposal, account, seed, ovkPolicy, sizeBound)
 
     override suspend fun submit(encodedTransaction: EncodedTransaction): TransactionSubmitResult =
-        walletClient.submitTransaction(encodedTransaction.raw, encodedTransaction.txId, sdkFlags, network, walletTip)
+        walletClient.submitTransaction(
+            encodedTransaction.raw,
+            encodedTransaction.txId,
+            sdkFlags,
+            network,
+            walletTip = walletTip
+        )
 
     override suspend fun createPcztFromProposal(
         accountUuid: AccountUuid,

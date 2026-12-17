@@ -1237,7 +1237,7 @@ class OrchardMigrationSdkImplTest {
             chainTipEstimator = FixedChainTipEstimator(tip, walletTip),
             preferenceProviderHolder = FakePreferenceHolder(FakePreferenceProvider(emptyMap())),
             broadcaster = broadcaster,
-            branchIdForHeight = consensusBranchIdTable(ZcashNetwork.Testnet),
+            submittability = fakeSubmittability(ZcashNetwork.Testnet),
         )
 
     // ── NU7 migration gate ────────────────────────────────────────────────────
@@ -1437,10 +1437,7 @@ class OrchardMigrationSdkImplTest {
             assertEquals(MigrationAdvanceStep.Waiting, gatedSdk(NEAR_ACTIVATION_TIP, waiting).nextStep()?.step)
         }
 
-    private fun rawTransaction(branchId: Long): ByteArray {
-        fun le(value: Long) = ByteArray(4) { i -> ((value shr (8 * i)) and 0xFF).toByte() }
-        return le(0x8000_0005L) + le(0x26A7_270AL) + le(branchId) + le(0L) + le(0L) + ByteArray(16)
-    }
+    private fun rawTransaction(branchId: Long): ByteArray = fakeRawTransaction(branchId)
 
     @Test
     fun the_gate_is_judged_at_the_wallets_own_tip_and_not_at_the_clock() =
@@ -1719,8 +1716,10 @@ class OrchardMigrationSdkImplTest {
         // executeNextPendingTransfer_entry_guard_record_survives_caller_cancellation).
         private val onRecordTransferResultEntered: CompletableDeferred<Unit>? = null,
         private val recordTransferResultGate: CompletableDeferred<Unit>? = null,
-        // The raw transaction extractBroadcastTx hands back. The default is too short to read, so the
-        // submission check cannot judge it and lets it through.
+        /**
+         * The raw transaction extractBroadcastTx hands back. The default is no fakeRawTransaction, so the
+         * submission check cannot judge it and lets it through.
+         */
         private val rawTransaction: ByteArray = ByteArray(4) { it.toByte() }
     ) : TypesafeMigrationBackend {
         var proposeImmediateSendMaxCalled = false

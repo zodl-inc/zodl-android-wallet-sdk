@@ -255,7 +255,15 @@ internal class SlipstreamSpendService(
             engine.notifyTxChange()
             for (txId in txIds) {
                 val txIdBytes = FirstClassByteArray(txId)
-                emit(walletClient.submitTransaction(readRawTransaction(txIdBytes), txIdBytes, sdkFlags, network, walletTip))
+                emit(
+                    walletClient.submitTransaction(
+                        readRawTransaction(txIdBytes),
+                        txIdBytes,
+                        sdkFlags,
+                        network,
+                        walletTip = walletTip
+                    )
+                )
             }
             engine.notifyTxChange()
         }
@@ -293,7 +301,15 @@ internal class SlipstreamSpendService(
             val txId = backend.extractAndStoreTxFromPczt(pcztWithProofs.toByteArray(), pcztWithSignatures.toByteArray())
             engine.notifyTxChange()
             val txIdBytes = FirstClassByteArray(txId)
-            emit(walletClient.submitTransaction(readRawTransaction(txIdBytes), txIdBytes, sdkFlags, network, walletTip))
+            emit(
+                walletClient.submitTransaction(
+                    readRawTransaction(txIdBytes),
+                    txIdBytes,
+                    sdkFlags,
+                    network,
+                    walletTip = walletTip
+                )
+            )
             engine.notifyTxChange()
         }
 

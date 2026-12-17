@@ -4657,6 +4657,56 @@ fn branch_id_for_height(network_id: jint, height: jlong) -> anyhow::Result<jlong
     Ok(branch_id.into())
 }
 
+/// What `transactionSubmittability` returns when it cannot judge the transaction: the bytes are
+/// not a transaction `zcash_primitives` can read, the network is unknown or the height is out of
+/// range. `RustBackend.checkTransactionSubmittable` in backend-lib passes it on, and the Kotlin
+/// submission check then refuses nothing.
+const SUBMITTABILITY_UNKNOWN: jint = -1;
+
+/// Whether the serialized transaction `raw_tx` can still be mined in the block at `next_height`
+/// on the network `network_id`, as [`migration_gate::check_submittable`] judges it: `0` it can,
+/// `1` it was built for another consensus branch than that block's, `2` it has expired by then,
+/// or [`SUBMITTABILITY_UNKNOWN`] when it cannot be judged. Throws only when the byte array cannot
+/// be read from the JVM.
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_transactionSubmittability<
+    'local,
+>(
+    mut env: JNIEnv<'local>,
+    _: JClass<'local>,
+    raw_tx: JByteArray<'local>,
+    next_height: jlong,
+    network_id: jint,
+) -> jint {
+    let res = catch_unwind(&mut env, |env| {
+        let _span = tracing::info_span!("RustBackend.transactionSubmittability").entered();
+        let raw_tx = utils::java_bytes_to_rust(env, &raw_tx)?;
+        Ok(transaction_submittability(network_id, &raw_tx, next_height))
+    });
+    unwrap_exc_or(&mut env, res, SUBMITTABILITY_UNKNOWN)
+}
+
+/// The JNI value of
+/// [`Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_transactionSubmittability`].
+fn transaction_submittability(network_id: jint, raw_tx: &[u8], next_height: jlong) -> jint {
+    let verdict = parse_network(network_id).and_then(|network| {
+        let next_height = BlockHeight::try_from(next_height)
+            .map_err(|_| anyhow!("Invalid block height: {}", next_height))?;
+        Ok(migration_gate::check_submittable(
+            &network,
+            raw_tx,
+            next_height,
+        )?)
+    });
+    match verdict {
+        Ok(verdict) => verdict.code(),
+        Err(e) => {
+            warn!("Not judging the transaction before submitting it: {:#}", e);
+            SUBMITTABILITY_UNKNOWN
+        }
+    }
+}
+
 /// What `activationHeight` returns for an upgrade with no activation height on the network.
 /// `RustBackend.networkUpgradeActivationHeight` in backend-lib turns it into `null`.
 const NO_ACTIVATION_HEIGHT: jlong = -1;
@@ -4761,6 +4811,37 @@ mod consensus_lookup_tests {
         assert_eq!(
             branch_id_for_height(TESTNET, 4_726_000).unwrap(),
             i64::from(u32::from(BranchId::Nu8))
+        );
+    }
+
+    #[test]
+    fn the_submittability_of_a_v7_transaction_crosses_the_jni_as_its_code() {
+        use crate::migration_gate::test_transactions::v7;
+        let raw_tx = v7(BranchId::Nu8, 4_726_535);
+        assert_eq!(transaction_submittability(TESTNET, &raw_tx, 4_726_495), 0);
+        assert_eq!(transaction_submittability(TESTNET, &raw_tx, 4_725_999), 1);
+        assert_eq!(transaction_submittability(TESTNET, &raw_tx, 4_726_536), 2);
+    }
+
+    #[test]
+    fn a_submittability_that_cannot_be_judged_is_unknown() {
+        use crate::migration_gate::test_transactions::v7;
+        let raw_tx = v7(BranchId::Nu8, 4_726_535);
+        assert_eq!(
+            transaction_submittability(TESTNET, &[0u8, 1, 2], 4_726_495),
+            SUBMITTABILITY_UNKNOWN
+        );
+        assert_eq!(
+            transaction_submittability(2, &raw_tx, 4_726_495),
+            SUBMITTABILITY_UNKNOWN
+        );
+        assert_eq!(
+            transaction_submittability(TESTNET, &raw_tx, -1),
+            SUBMITTABILITY_UNKNOWN
+        );
+        assert_eq!(
+            transaction_submittability(TESTNET, &raw_tx, i64::from(u32::MAX) + 1),
+            SUBMITTABILITY_UNKNOWN
         );
     }
 }

@@ -121,7 +121,13 @@ internal class SlipstreamBroadcaster(
         try {
             val result =
                 try {
-                    client.submitTransaction(transaction.raw, transaction.txId, sdkFlags, network, walletTip)
+                    client.submitTransaction(
+                        transaction.raw,
+                        transaction.txId,
+                        sdkFlags,
+                        network,
+                        walletTip = walletTip
+                    )
                 } catch (e: Throwable) {
                     // A submission that returned nothing, though its request may have been sent, does not accept the
                     // transaction and keeps it from being rejected.
