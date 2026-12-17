@@ -54,8 +54,11 @@ use zcash_client_sqlite::{
     AccountUuid,
     testing::{BlockCache, db::TestDbFactory},
 };
-use zcash_keys::address::TransparentReceiver;
-use zcash_keys::keys::transparent::{NonHardenedChildIndex, TransparentKeyScope};
+use zcash_keys::{
+    address::TransparentReceiver,
+    encoding::AddressCodec as _,
+    keys::transparent::{NonHardenedChildIndex, TransparentKeyScope},
+};
 use zcash_primitives::{block::BlockHash, transaction::builder::BundlePadding};
 use zcash_protocol::{
     ShieldedPool,
@@ -67,7 +70,9 @@ use zcash_protocol::{
 };
 
 use super::{
-    account_keys::{check_ufvk_device_identity, displayed_unified_address},
+    account_keys::{
+        check_ufvk_device_identity, displayed_transparent_address, displayed_unified_address,
+    },
     error::{INVALID_PCZT, Kind, LedgerError, UNPARSED_PCZT},
     handles::Registry,
     session::{
@@ -702,6 +707,63 @@ fn exported_ufvk(usk: &UnifiedSpendingKey, with_p2pkh: bool) -> String {
         .encode(&TEST_NETWORK.network_type())
 }
 
+/// A UFVK of `usk`'s account in a `revision` container with `items`, encoded for `network`.
+fn ufvk_with_items<P: Parameters>(
+    network: &P,
+    revision: unified::Revision,
+    items: Vec<unified::Fvk>,
+) -> String {
+    unified::Ufvk::try_from_items(
+        revision,
+        items.into_iter().map(unified::Uitem::Data).collect(),
+    )
+    .expect("a valid container")
+    .encode(&network.network_type())
+}
+
+fn orchard_item(usk: &UnifiedSpendingKey) -> unified::Fvk {
+    unified::Fvk::Orchard(
+        usk.to_unified_full_viewing_key()
+            .orchard()
+            .expect("an Orchard key")
+            .to_bytes(),
+    )
+}
+
+fn p2pkh_bytes(usk: &UnifiedSpendingKey) -> [u8; 65] {
+    usk.to_unified_full_viewing_key()
+        .p2pkh()
+        .expect("a transparent key")
+        .serialize()
+        .try_into()
+        .expect("65 bytes")
+}
+
+fn p2pkh_item(usk: &UnifiedSpendingKey) -> unified::Fvk {
+    unified::Fvk::P2pkh(p2pkh_bytes(usk))
+}
+
+fn sapling_item(usk: &UnifiedSpendingKey) -> unified::Fvk {
+    unified::Fvk::Sapling(
+        usk.to_unified_full_viewing_key()
+            .sapling()
+            .expect("a Sapling key")
+            .to_bytes(),
+    )
+}
+
+/// A ZIP 48 P2SH item, a 1-of-1 policy over `usk`'s transparent account key, laid out as ZIP 316
+/// revision 2 defines it: the descriptor template and the key information, each after its
+/// CompactSize length.
+fn p2sh_item(usk: &UnifiedSpendingKey) -> unified::Fvk {
+    let template = b"sh(sortedmulti(1,@0/**))";
+    let mut payload = vec![u8::try_from(template.len()).expect("a short template")];
+    payload.extend_from_slice(template);
+    payload.push(1);
+    payload.extend_from_slice(&p2pkh_bytes(usk));
+    unified::Fvk::P2sh(payload)
+}
+
 /// The identity a device holding `seed` answers the identity probe with: the secret key at
 /// `m/44'/1'/0'/0/0`, derived from the seed, put in a `GET_WALLET_PUBLIC_KEY` reply and parsed the
 /// way pairing parses it. This route uses no viewing key.
@@ -902,6 +964,208 @@ fn the_displayed_address_needs_an_orchard_key_for_the_network() {
     assert_eq!(err.kind, Kind::InvalidInput);
 
     let err = displayed_unified_address(&TEST_NETWORK, "uviewtest1garbage").expect_err("not a key");
+    assert_eq!(err.kind, Kind::InvalidInput);
+}
+
+/// A known vector, shared with `TransparentTest` in the SDK's instrumented tests: the external
+/// P2PKH address at index 0 of account 0 for this phrase.
+const TRANSPARENT_VECTOR_PHRASE: &str = "deputy visa gentle among clean scout farm drive comfort patch \
+     skin salt ranch cool ramp warrior drink narrow normal lunch behind salt deal person";
+const TRANSPARENT_VECTOR_MAINNET: &str = "t1PKtYdJJHhc3Pxowmznkg7vdTwnhEsCvR4";
+const TRANSPARENT_VECTOR_TESTNET: &str = "tm9v3KTsjXK8XWSqiwFjic6Vda6eHY9Mjjq";
+
+#[test]
+fn the_displayed_transparent_address_matches_a_known_vector() {
+    let seed = bip0039::Mnemonic::<bip0039::English>::from_phrase(TRANSPARENT_VECTOR_PHRASE)
+        .expect("a valid phrase")
+        .to_seed("");
+    // The key as the Zcash app exports it: an Orchard item and a P2PKH item.
+    let main_usk = UnifiedSpendingKey::from_seed(&MAIN_NETWORK, &seed, zip32::AccountId::ZERO)
+        .expect("a spending key");
+    let test_usk = UnifiedSpendingKey::from_seed(&TEST_NETWORK, &seed, zip32::AccountId::ZERO)
+        .expect("a spending key");
+    let mainnet = ufvk_with_items(
+        &MAIN_NETWORK,
+        pczt_ledger::pairing::DEVICE_UNIFIED_REVISION,
+        vec![orchard_item(&main_usk), p2pkh_item(&main_usk)],
+    );
+    let testnet = ufvk_with_items(
+        &TEST_NETWORK,
+        pczt_ledger::pairing::DEVICE_UNIFIED_REVISION,
+        vec![orchard_item(&test_usk), p2pkh_item(&test_usk)],
+    );
+
+    assert_eq!(
+        displayed_transparent_address(&MAIN_NETWORK, &mainnet),
+        Ok(TRANSPARENT_VECTOR_MAINNET.to_owned())
+    );
+    assert_eq!(
+        displayed_transparent_address(&TEST_NETWORK, &testnet),
+        Ok(TRANSPARENT_VECTOR_TESTNET.to_owned())
+    );
+}
+
+/// For a key without a Sapling item, as the Zcash app exports it, the default unified address is at
+/// diversifier index 0, so its transparent receiver is the one at index 0: the same address.
+#[test]
+fn the_displayed_transparent_address_is_the_default_address_receiver_for_a_key_without_sapling() {
+    for account in [0u32, 1, 7] {
+        let usk = pairing_usk(
+            &PAIRING_SEED,
+            zip32::AccountId::try_from(account).expect("an account"),
+        );
+        let exported = exported_ufvk(&usk, true);
+        let decoded = UnifiedFullViewingKey::decode(&TEST_NETWORK, &exported).expect("decodes");
+        assert!(decoded.sapling().is_none());
+        let (default_address, index) = decoded
+            .default_address(zcash_client_backend::keys::UnifiedAddressRequest::AllAvailableKeys)
+            .expect("a default address");
+        assert_eq!(u128::from(index), 0, "account {account}");
+        let receiver = default_address
+            .transparent()
+            .and_then(|receiver| receiver.legacy())
+            .expect("a transparent receiver")
+            .encode(&TEST_NETWORK);
+
+        assert_eq!(
+            displayed_transparent_address(&TEST_NETWORK, &exported),
+            Ok(receiver),
+            "account {account}"
+        );
+    }
+}
+
+/// The address hashes the key at external index 0, the key the identity check reads for account 0.
+#[test]
+fn the_displayed_transparent_address_hashes_the_external_key_at_index_0() {
+    let usk = pairing_usk(&PAIRING_SEED, zip32::AccountId::ZERO);
+    let pubkey = usk
+        .to_unified_full_viewing_key()
+        .p2pkh()
+        .expect("a transparent key")
+        .derive_address_pubkey(TransparentKeyScope::EXTERNAL, NonHardenedChildIndex::ZERO)
+        .expect("a key");
+
+    assert_eq!(
+        displayed_transparent_address(&TEST_NETWORK, &exported_ufvk(&usk, true)),
+        Ok(transparent::address::TransparentAddress::from_pubkey(&pubkey).encode(&TEST_NETWORK))
+    );
+}
+
+#[test]
+fn the_displayed_transparent_address_differs_for_another_account_or_device() {
+    let address = |seed: &[u8; 32], account: u32| {
+        let usk = pairing_usk(
+            seed,
+            zip32::AccountId::try_from(account).expect("an account"),
+        );
+        displayed_transparent_address(&TEST_NETWORK, &exported_ufvk(&usk, true))
+            .expect("an address")
+    };
+
+    let account_0 = address(&PAIRING_SEED, 0);
+    assert_ne!(account_0, address(&PAIRING_SEED, 1));
+    assert_ne!(account_0, address(&[0x3D; 32], 0));
+}
+
+/// The Zcash app always exports exactly an Orchard item and a P2PKH item. Any other shape is
+/// refused, so that a key with an item added, swapped in or left out on the way is never shown in
+/// part. Each refused key decodes as a UFVK, so the shape is what refuses it.
+#[test]
+fn only_a_key_shaped_as_the_app_exports_it_has_a_displayed_transparent_address() {
+    let usk = pairing_usk(&PAIRING_SEED, zip32::AccountId::ZERO);
+    let other = pairing_usk(&[0x3D; 32], zip32::AccountId::ZERO);
+    let r0 = pczt_ledger::pairing::DEVICE_UNIFIED_REVISION;
+    let r2 = unified::Revision::R2;
+
+    let app_shaped = ufvk_with_items(
+        &TEST_NETWORK,
+        r0,
+        vec![orchard_item(&usk), p2pkh_item(&usk)],
+    );
+    assert!(displayed_transparent_address(&TEST_NETWORK, &app_shaped).is_ok());
+    // In another container revision the same two items are still the app's shape.
+    let app_shaped_r2 = ufvk_with_items(
+        &TEST_NETWORK,
+        r2,
+        vec![orchard_item(&usk), p2pkh_item(&usk)],
+    );
+    assert!(displayed_transparent_address(&TEST_NETWORK, &app_shaped_r2).is_ok());
+
+    let refused = [
+        (
+            "an added Sapling item",
+            ufvk_with_items(
+                &TEST_NETWORK,
+                r0,
+                vec![orchard_item(&usk), sapling_item(&usk), p2pkh_item(&usk)],
+            ),
+        ),
+        (
+            "no P2PKH item",
+            ufvk_with_items(&TEST_NETWORK, r0, vec![orchard_item(&usk)]),
+        ),
+        (
+            "a Sapling item in place of the P2PKH item",
+            ufvk_with_items(
+                &TEST_NETWORK,
+                r0,
+                vec![orchard_item(&usk), sapling_item(&usk)],
+            ),
+        ),
+        (
+            "no Orchard item",
+            ufvk_with_items(
+                &TEST_NETWORK,
+                r0,
+                vec![sapling_item(&usk), p2pkh_item(&usk)],
+            ),
+        ),
+        (
+            "an unknown item",
+            ufvk_with_items(
+                &TEST_NETWORK,
+                r0,
+                vec![
+                    orchard_item(&usk),
+                    p2pkh_item(&usk),
+                    unified::Fvk::Unknown {
+                        typecode: 0x30,
+                        data: vec![0x5A; 32],
+                    },
+                ],
+            ),
+        ),
+        (
+            // A container never holds both a P2PKH and a P2SH item, so P2SH can only replace it.
+            "a P2SH item in place of the P2PKH item",
+            ufvk_with_items(
+                &TEST_NETWORK,
+                r2,
+                vec![orchard_item(&usk), p2sh_item(&other)],
+            ),
+        ),
+    ];
+    for (shape, ufvk) in refused {
+        assert!(
+            UnifiedFullViewingKey::decode(&TEST_NETWORK, &ufvk).is_ok(),
+            "{shape}: decodes as a UFVK"
+        );
+        let err = displayed_transparent_address(&TEST_NETWORK, &ufvk)
+            .expect_err(&format!("{shape}: refused"));
+        assert_eq!(err.kind, Kind::InvalidInput, "{shape}");
+    }
+}
+
+#[test]
+fn the_displayed_transparent_address_needs_a_key_for_the_network() {
+    let usk = pairing_usk(&PAIRING_SEED, zip32::AccountId::ZERO);
+    let err = displayed_transparent_address(&MAIN_NETWORK, &exported_ufvk(&usk, true))
+        .expect_err("a testnet key on mainnet");
+    assert_eq!(err.kind, Kind::InvalidInput);
+
+    let err =
+        displayed_transparent_address(&TEST_NETWORK, "uviewtest1garbage").expect_err("not a key");
     assert_eq!(err.kind, Kind::InvalidInput);
 }
 

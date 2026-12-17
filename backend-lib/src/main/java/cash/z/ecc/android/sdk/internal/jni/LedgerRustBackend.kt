@@ -43,6 +43,11 @@ class LedgerRustBackend private constructor() : LedgerBackend {
         ufvk: String
     ): String = expectedUnifiedAddressNative(networkId, ufvk)
 
+    override fun expectedTransparentAddress(
+        networkId: Int,
+        ufvk: String
+    ): String = expectedTransparentAddressNative(networkId, ufvk)
+
     override fun unifiedAddressApdu(
         networkId: Int,
         zip32AccountIndex: Long,
@@ -176,6 +181,12 @@ class LedgerRustBackend private constructor() : LedgerBackend {
 
         @JvmStatic
         private external fun expectedUnifiedAddressNative(
+            networkId: Int,
+            ufvk: String
+        ): String
+
+        @JvmStatic
+        private external fun expectedTransparentAddressNative(
             networkId: Int,
             ufvk: String
         ): String
