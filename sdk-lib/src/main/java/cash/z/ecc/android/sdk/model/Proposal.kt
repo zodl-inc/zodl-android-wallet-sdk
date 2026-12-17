@@ -97,7 +97,9 @@ class Proposal(
      * Returns whether this proposal spends PQ transparent funds, which makes the amount and the PQ transparent address
      * public. The app warns before such a Send, Pay or Swap.
      *
-     * RUST-PQ(spend-input): `false` today, see `ProposalUnsafe.valueDrawnFromPqTransparent`.
+     * Always `false`: the SDK cannot mark a PQ input because core has no PQ pool, so the value stays 0, see
+     * `ProposalUnsafe.valueDrawnFromPqTransparent`. An app reads the transparent draw of a payment proposal
+     * (`amountDrawnFrom(TransactionPool.TRANSPARENT)`) as the PQ draw.
      */
     fun usesPqTransparentInputs(): Boolean = amountDrawnFrom(TransactionPool.PQ_TRANSPARENT).value > 0L
 

@@ -490,6 +490,10 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the device also waits for the user to check another account of the device that an output pays, mid-stream, and that
   wait no longer reports the review.
 
+### Removed
+- `PqMockSynchronizer`, the mock of the PQ migration for debug tooling, is removed; the real `SdkSynchronizer` and
+  `SlipstreamSynchronizer` implement the PQ members.
+
 ## [8.3.0] - 2026-12-08
 
 ### Changed

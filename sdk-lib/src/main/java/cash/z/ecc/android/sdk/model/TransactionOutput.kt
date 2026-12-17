@@ -11,8 +11,8 @@ enum class TransactionPool {
     IRONWOOD,
 
     /**
-     * The post-quantum transparent pool ("PQ Transparent"). RUST-PQ(pool): core has no PQ pool type yet; it stores a
-     * PQ output as a transparent one carrying a PQ P2SH receiver flag, so the mapping needs a script/flag join.
+     * Our label for transparent-pool PQ coins ("PQ Transparent"). There is no PQ pool in core: a PQ coin is a
+     * transparent-pool coin received on a PQ P2SH receiver, so no proposal or output carries this pool.
      */
     PQ_TRANSPARENT
 }
