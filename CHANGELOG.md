@@ -479,6 +479,12 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   synchronizers.
 
 ### Fixed
+- `proposeShielding` again shields a transparent address that holds only unconfirmed funds. It picked the addresses
+  to shield from by their spendable balance, which since zcash_client_sqlite 0.24 counts only funds with at least one
+  confirmation, so such an address never reached the threshold although shielding may spend unconfirmed funds. It now
+  compares the threshold with the funds a shielding transaction can spend at each address: unconfirmed funds
+  included, but not locked funds, immature coinbase outputs or outputs worth no more than the marginal fee.
+  `AccountBalance.unshielded` is unchanged.
 - `SlipstreamSynchronizer.proposePqMigration` and `getPqMoveFee` checked a transparent source against the whole
   unshielded balance, immature and unconfirmed coins included, which the move does not select. A `PqDraw.All` from
   the transparent pool of a wallet whose transparent coins are not spendable yet reached the backend instead of
