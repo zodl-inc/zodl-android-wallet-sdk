@@ -30,6 +30,8 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
+import org.mockito.ArgumentMatchers.anyList
+import org.mockito.Mockito.RETURNS_DEFAULTS
 import org.mockito.Mockito.inOrder
 import org.mockito.Mockito.mock
 import org.mockito.Mockito.never
@@ -71,7 +73,22 @@ class CompactBlockProcessorPqHistoryTest {
             `when`(it.network).thenReturn(ZcashNetwork.Testnet)
         }
 
-    private val downloader = mock(CompactBlockDownloader::class.java)
+    /** The block ranges the server was asked for, by the lookups no test stubs. */
+    private val asked = mutableListOf<ClosedRange<BlockHeight>>()
+
+    /** The server's reply to a lookup no test stubs, by the block range it asks for. */
+    private var server: (ClosedRange<BlockHeight>) -> Flow<RawTransactionUnsafe> = { emptyFlow() }
+
+    private val downloader =
+        mock(CompactBlockDownloader::class.java) { invocation ->
+            if (invocation.method.name == "getTAddressTransactions") {
+                val range = invocation.getArgument<ClosedRange<BlockHeight>>(1)
+                asked += range
+                server(range)
+            } else {
+                RETURNS_DEFAULTS.answer(invocation)
+            }
+        }
 
     private val processor =
         CompactBlockProcessor(
@@ -179,6 +196,116 @@ class CompactBlockProcessorPqHistoryTest {
                 serviceMode = ServiceMode.Direct
             )
             verify(backend, times(1)).notifyPqHistoryChecked(request)
+        }
+
+    @Test
+    fun an_oversized_reply_is_asked_again_in_halves_and_the_piece_that_fits_is_recorded(): Unit =
+        runBlocking {
+            val piece = request.copy(endHeight = BlockHeight(START_HEIGHT + 10))
+            `when`(backend.transactionDataRequests()).thenReturn(listOf(request))
+            `when`(backend.orderForStorage(emptyList())).thenReturn(emptyList())
+            `when`(backend.notifyPqHistoryChecked(piece)).thenReturn(true)
+            server = { range ->
+                if (range.endInclusive.value - range.start.value + 1 > 10) {
+                    tinyTransactions(PQ_HISTORY_MAX_REPLY_TRANSACTIONS + 1)
+                } else {
+                    emptyFlow()
+                }
+            }
+
+            val results = enhance()
+
+            assertEquals(listOf<SyncingResult>(SyncingResult.EnhanceSuccess), results)
+            assertEquals(
+                listOf(
+                    BlockHeight(START_HEIGHT)..BlockHeight(END_HEIGHT - 1),
+                    BlockHeight(START_HEIGHT)..BlockHeight(START_HEIGHT + 19),
+                    BlockHeight(START_HEIGHT)..BlockHeight(START_HEIGHT + 9)
+                ),
+                asked,
+                "the 41 blocks, then their first 20, then their first 10"
+            )
+            verify(backend).notifyPqHistoryChecked(piece)
+            verify(backend, never()).notifyPqHistoryChecked(request)
+        }
+
+    @Test
+    fun a_single_block_has_no_transaction_limit_and_is_recorded(): Unit =
+        runBlocking {
+            val oneBlock = request.copy(endHeight = BlockHeight(START_HEIGHT + 1))
+            `when`(backend.transactionDataRequests()).thenReturn(listOf(oneBlock))
+            var stored = 0
+            `when`(backend.orderForStorage(anyList())).thenAnswer {
+                stored = it.getArgument<List<RawTransaction>>(0).size
+                emptyList<RawTransaction>()
+            }
+            `when`(backend.notifyPqHistoryChecked(oneBlock)).thenReturn(true)
+            server = { tinyTransactions(PQ_HISTORY_MAX_REPLY_TRANSACTIONS + 1) }
+
+            val results = enhance()
+
+            assertEquals(listOf<SyncingResult>(SyncingResult.EnhanceSuccess), results)
+            assertEquals(listOf(BlockHeight(START_HEIGHT)..BlockHeight(START_HEIGHT)), asked)
+            assertEquals(PQ_HISTORY_MAX_REPLY_TRANSACTIONS + 1, stored, "the whole reply is ordered for storage")
+            verify(backend).notifyPqHistoryChecked(oneBlock)
+        }
+
+    @Test
+    fun a_reply_past_the_byte_limit_is_a_failure_that_records_nothing(): Unit =
+        runBlocking {
+            val twoBlocks = request.copy(endHeight = BlockHeight(START_HEIGHT + 2))
+            `when`(backend.transactionDataRequests()).thenReturn(listOf(twoBlocks))
+            server = {
+                flow {
+                    repeat(5) { emit(mined(ByteArray(1_000_000), START_HEIGHT)) }
+                }
+            }
+
+            val results = enhance()
+
+            assertEquals(listOf<SyncingResult>(SyncingResult.EnhanceSuccess), results)
+            assertEquals(
+                listOf(BlockHeight(START_HEIGHT)..BlockHeight(START_HEIGHT + 1)),
+                asked,
+                "a byte overflow is not split"
+            )
+            verify(backend, never()).notifyPqHistoryChecked(twoBlocks)
+            verify(backend, never()).orderForStorage(emptyList())
+        }
+
+    @Test
+    fun every_transaction_is_charged_at_least_the_minimum_size(): Unit =
+        runBlocking {
+            val limits =
+                PqHistoryReplyLimits(
+                    transactions = 10,
+                    transactionBytes = PQ_HISTORY_MIN_TRANSACTION_BYTES,
+                    bytesPerBlock = 2L * PQ_HISTORY_MIN_TRANSACTION_BYTES
+                )
+
+            assertEquals(2, (tinyTransactions(2).collectWithin(limits, 1) as PqHistoryReply.Complete).transactions.size)
+            assertEquals(
+                PqHistoryReply.TooManyBytes,
+                tinyTransactions(3).collectWithin(limits, 1),
+                "three 1-byte transactions count as 60 bytes"
+            )
+        }
+
+    @Test
+    fun a_transaction_larger_than_a_block_takes_the_reply_past_the_limits(): Unit =
+        runBlocking {
+            val oversized = mined(ByteArray(PQ_HISTORY_MAX_TRANSACTION_BYTES + 1), START_HEIGHT)
+
+            assertEquals(
+                PqHistoryReply.TooManyBytes,
+                flowOf(oversized).collectWithin(PqHistoryReplyLimits.DEFAULT, 1)
+            )
+        }
+
+    /** [count] mined transactions of one byte each. */
+    private fun tinyTransactions(count: Int): Flow<RawTransactionUnsafe> =
+        flow {
+            repeat(count) { emit(mined(byteArrayOf(0), START_HEIGHT)) }
         }
 
     private suspend fun serverAnswers(response: Flow<RawTransactionUnsafe>) {

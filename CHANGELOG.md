@@ -286,7 +286,11 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     only that receiver (https://github.com/zcash/librustzcash/pull/3669), so the wallet finds the coins paid to it.
     Each lookup covers the unchecked blocks from NU8 activation, or from where the receiver was last checked, to the
     chain tip, as librustzcash requests them (https://github.com/zcash/librustzcash/pull/3735); nothing is asked below
-    NU8 or on a network without it. The response is stored in block order, a funding transaction before its spends in
+    NU8 or on a network without it. A response is bounded as Slipstream bounds it: no transaction larger than a
+    block, at most one full block of bytes for each block of the range, each transaction counted as at least 20
+    bytes, and at most 12,100 transactions for a range of more than one block (a single block has no count limit). A
+    response past the count limit is dropped as it arrives and the first half of the range is asked for instead,
+    until a response fits; a response past a byte limit is a failed lookup that records nothing. The response is stored in block order, a funding transaction before its spends in
     the same block, and only then is the range recorded as checked, so the next sync cycle asks for the blocks after
     it. The server learns each receiver it is asked about. A
     server that cannot answer a post-quantum lookup, such as one without post-quantum support, records nothing and

@@ -2325,7 +2325,9 @@ class CompactBlockProcessor internal constructor(
      * mined history in the range is fetched first, then stored in [TypesafeBackend.orderForStorage] order, and only
      * then reported with [TypesafeBackend.notifyPqHistoryChecked], which is what advances the receiver's history.
      * librustzcash requests the history from NU8 activation, or from where it was last checked, to the chain tip, and
-     * issues no request below NU8 (zcash/librustzcash#3735), so one request per receiver and cycle covers it.
+     * issues no request below NU8 (zcash/librustzcash#3735), so one request per receiver and cycle covers it. The reply
+     * is bounded by [fetchPqHistoryPiece]: when it does not fit, a first part of the range is fetched and recorded, and
+     * the next cycle asks for the rest.
      *
      * A failure records nothing, so the next cycle asks again; none of them fails the sync. A server failure, as from a
      * server without post-quantum support, is only logged, at warning level once every
@@ -2363,19 +2365,16 @@ class CompactBlockProcessor internal constructor(
         val traceScope = TraceScope("CompactBlockProcessor.processPqAddressHistory")
         val result =
             try {
+                val (piece, reply) = fetchPqHistoryPiece(reqId, transactionRequest, downloader, sdkFlags)
                 val response =
-                    getTransparentAddressTransactions(
-                        transactionRequest = transactionRequest,
-                        downloader = downloader,
-                        sdkFlags = sdkFlags
-                    ).toList()
+                    reply
                         .map { RawTransaction.new(rawTransactionUnsafe = it) }
                         .filter { it.height != null }
                 backend.orderForStorage(response).forEach { rawTransaction ->
                     decryptSemaphore.withLock { decryptTransaction(rawTransaction) }
                 }
                 pqHistoryFailures.remove(transactionRequest.address)
-                if (!backend.notifyPqHistoryChecked(transactionRequest)) {
+                if (!backend.notifyPqHistoryChecked(piece)) {
                     Twig.debug { "BlockEnhancer [$reqId] post-quantum history request is no longer pending" }
                 }
                 SyncingResult.EnhanceSuccess
@@ -2395,6 +2394,48 @@ class CompactBlockProcessor internal constructor(
             }
         traceScope.end()
         return result
+    }
+
+    /**
+     * Fetches the reply to the post-quantum history [request], or to the first part of its range whose reply fits
+     * [PqHistoryReplyLimits.DEFAULT], as Slipstream's `apply_address_request` does. A reply to a range of more than one
+     * block that goes past the count limit is dropped as it arrives, and the first half of the range,
+     * `[start, start + blocks / 2)`, is asked for instead, until a reply fits.
+     *
+     * @return the part of [request] that was fetched, which starts where [request] does, with its whole reply
+     * @throws PqHistoryReplyTooLargeException when a reply goes past a byte limit; nothing of it is kept
+     */
+    private suspend fun fetchPqHistoryPiece(
+        reqId: String,
+        request: TransactionDataRequest.TransactionsInvolvingAddress,
+        downloader: CompactBlockDownloader,
+        sdkFlags: SdkFlags
+    ): Pair<TransactionDataRequest.TransactionsInvolvingAddress, List<RawTransactionUnsafe>> {
+        var piece = request
+        while (true) {
+            val start = piece.startHeight.value
+            val blocks = requireNotNull(piece.endHeight).value - start
+            val reply =
+                getTransparentAddressTransactions(piece, downloader, sdkFlags)
+                    .collectWithin(PqHistoryReplyLimits.DEFAULT, blocks)
+            when (reply) {
+                is PqHistoryReply.Complete -> {
+                    return piece to reply.transactions
+                }
+
+                PqHistoryReply.TooManyBytes -> {
+                    throw PqHistoryReplyTooLargeException(piece)
+                }
+
+                PqHistoryReply.TooManyTransactions -> {
+                    piece = piece.copy(endHeight = BlockHeight(start + maxOf(1L, blocks / 2)))
+                    Twig.debug {
+                        "BlockEnhancer [$reqId] post-quantum history reply for $blocks blocks over the transaction " +
+                            "limit, asking for [${piece.startHeight}, ${piece.endHeight})"
+                    }
+                }
+            }
+        }
     }
 
     /**
@@ -3187,3 +3228,11 @@ private val TransactionDataRequest.typeName: String
             is TransactionDataRequest.Enhancement -> "enhancement"
             is TransactionDataRequest.TransactionsInvolvingAddress -> "transactionsInvolvingAddress"
         }
+
+/** The post-quantum history reply for [request] went past a byte limit of [PqHistoryReplyLimits.DEFAULT]. */
+private class PqHistoryReplyTooLargeException(
+    request: TransactionDataRequest.TransactionsInvolvingAddress
+) : RuntimeException(
+        "The post-quantum history reply for blocks [${request.startHeight}, ${request.endHeight}) is past the byte " +
+            "limits"
+    )
