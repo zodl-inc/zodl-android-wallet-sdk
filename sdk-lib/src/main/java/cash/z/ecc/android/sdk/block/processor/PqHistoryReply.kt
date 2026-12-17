@@ -12,9 +12,12 @@ import kotlinx.coroutines.flow.transformWhile
 internal const val PQ_HISTORY_MAX_TRANSACTION_BYTES = 2_000_000
 
 /**
- * The blocks of one history window of Slipstream: `NU7_DEFAULT_TX_EXPIRY_DELTA + 1` of `zcash_protocol::consensus`.
+ * The most blocks one post-quantum history lookup asks for: one history window of Slipstream,
+ * `NU7_DEFAULT_TX_EXPIRY_DELTA + 1` of `zcash_protocol::consensus`. librustzcash requests a receiver's history from NU8
+ * to the chain tip in one request (zcash/librustzcash#3735), so each lookup takes the first window of it, which keeps
+ * the reply's byte budget at [PQ_HISTORY_REPLY_BYTES_PER_BLOCK] for at most this many blocks.
  */
-private const val PQ_HISTORY_WINDOW_BLOCKS = 121
+internal const val PQ_HISTORY_WINDOW_BLOCKS = 121
 
 /** The most transactions Slipstream accepts per block of a window (`PQ_HISTORY_MAX_TXS_PER_BLOCK`). */
 private const val PQ_HISTORY_MAX_TRANSACTIONS_PER_BLOCK = 100

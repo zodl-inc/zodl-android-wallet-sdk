@@ -230,6 +230,37 @@ class CompactBlockProcessorPqHistoryTest {
         }
 
     @Test
+    fun a_long_request_is_fetched_one_window_per_cycle(): Unit =
+        runBlocking {
+            val end = BlockHeight(START_HEIGHT + 1_000)
+            val firstWindowEnd = START_HEIGHT + PQ_HISTORY_WINDOW_BLOCKS
+            val long = request.copy(endHeight = end)
+            val rest = long.copy(startHeight = BlockHeight(firstWindowEnd))
+            val firstWindow = long.copy(endHeight = BlockHeight(firstWindowEnd))
+            val secondWindow = rest.copy(endHeight = BlockHeight(firstWindowEnd + PQ_HISTORY_WINDOW_BLOCKS))
+            `when`(backend.transactionDataRequests()).thenReturn(listOf(long), listOf(rest))
+            `when`(backend.orderForStorage(emptyList())).thenReturn(emptyList())
+            `when`(backend.notifyPqHistoryChecked(firstWindow)).thenReturn(true)
+            `when`(backend.notifyPqHistoryChecked(secondWindow)).thenReturn(true)
+
+            assertEquals(listOf<SyncingResult>(SyncingResult.EnhanceSuccess), enhance())
+            assertEquals(listOf<SyncingResult>(SyncingResult.EnhanceSuccess), enhance())
+
+            assertEquals(
+                listOf(
+                    BlockHeight(START_HEIGHT)..BlockHeight(firstWindowEnd - 1),
+                    BlockHeight(firstWindowEnd)..BlockHeight(firstWindowEnd + PQ_HISTORY_WINDOW_BLOCKS - 1)
+                ),
+                asked,
+                "each cycle asks for one window, the second from where the first ended"
+            )
+            val order = inOrder(backend)
+            order.verify(backend).notifyPqHistoryChecked(firstWindow)
+            order.verify(backend).notifyPqHistoryChecked(secondWindow)
+            verify(backend, never()).notifyPqHistoryChecked(long)
+        }
+
+    @Test
     fun a_single_block_has_no_transaction_limit_and_is_recorded(): Unit =
         runBlocking {
             val oneBlock = request.copy(endHeight = BlockHeight(START_HEIGHT + 1))

@@ -2325,9 +2325,9 @@ class CompactBlockProcessor internal constructor(
      * mined history in the range is fetched first, then stored in [TypesafeBackend.orderForStorage] order, and only
      * then reported with [TypesafeBackend.notifyPqHistoryChecked], which is what advances the receiver's history.
      * librustzcash requests the history from NU8 activation, or from where it was last checked, to the chain tip, and
-     * issues no request below NU8 (zcash/librustzcash#3735), so one request per receiver and cycle covers it. The reply
-     * is bounded by [fetchPqHistoryPiece]: when it does not fit, a first part of the range is fetched and recorded, and
-     * the next cycle asks for the rest.
+     * issues no request below NU8 (zcash/librustzcash#3735). Each cycle evaluates the first part of that request,
+     * through [fetchPqHistoryPiece]: at most [PQ_HISTORY_WINDOW_BLOCKS] blocks, less when the reply does not fit. That
+     * part is recorded, and the next cycle asks for the rest.
      *
      * A failure records nothing, so the next cycle asks again; none of them fails the sync. A server failure, as from a
      * server without post-quantum support, is only logged, at warning level once every
@@ -2397,10 +2397,11 @@ class CompactBlockProcessor internal constructor(
     }
 
     /**
-     * Fetches the reply to the post-quantum history [request], or to the first part of its range whose reply fits
-     * [PqHistoryReplyLimits.DEFAULT], as Slipstream's `apply_address_request` does. A reply to a range of more than one
-     * block that goes past the count limit is dropped as it arrives, and the first half of the range,
-     * `[start, start + blocks / 2)`, is asked for instead, until a reply fits.
+     * Fetches the reply to the first part of the post-quantum history [request] whose reply fits
+     * [PqHistoryReplyLimits.DEFAULT], as Slipstream's `apply_address_request` does. The first lookup covers at most
+     * [PQ_HISTORY_WINDOW_BLOCKS] blocks from the start of [request]. A reply to a range of more than one block that goes
+     * past the count limit is dropped as it arrives, and the first half of the range, `[start, start + blocks / 2)`, is
+     * asked for instead, until a reply fits.
      *
      * @return the part of [request] that was fetched, which starts where [request] does, with its whole reply
      * @throws PqHistoryReplyTooLargeException when a reply goes past a byte limit; nothing of it is kept
@@ -2411,7 +2412,9 @@ class CompactBlockProcessor internal constructor(
         downloader: CompactBlockDownloader,
         sdkFlags: SdkFlags
     ): Pair<TransactionDataRequest.TransactionsInvolvingAddress, List<RawTransactionUnsafe>> {
-        var piece = request
+        val end = requireNotNull(request.endHeight).value
+        var piece =
+            request.copy(endHeight = BlockHeight(minOf(end, request.startHeight.value + PQ_HISTORY_WINDOW_BLOCKS)))
         while (true) {
             val start = piece.startHeight.value
             val blocks = requireNotNull(piece.endHeight).value - start
