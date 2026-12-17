@@ -12,9 +12,10 @@
 //!
 //! The selection itself is upstream's [`propose_send_max_transfer`]: it selects every spendable
 //! note in the chosen pools and computes the ZIP 317 fee internally, so the payment is exactly
-//! the selected value minus that fee and no change is left behind. Upstream does not check that
-//! selection against the ZIP 218 shielded action limits, so [`propose`] does
-//! ([`ProposalRejection::TransactionTooLarge`]).
+//! the selected value minus that fee and no change is left behind. It also refuses a proposal
+//! whose transaction would not fit in a block or, from NU7, exceeds a ZIP 218 shielded action
+//! limit (zcash/librustzcash#3715, #3737), which [`crate::proposal_error`] reports as
+//! [`ProposalRejection::TransactionTooLarge`].
 
 use std::fmt;
 
@@ -31,7 +32,7 @@ use zcash_client_backend::{
 };
 use zcash_protocol::{ShieldedPool, consensus::Parameters, memo::MemoBytes};
 
-use crate::proposal_error::{ProposalRejection, classify, classify_proposal_error};
+use crate::proposal_error::{ProposalRejection, classify};
 use crate::size_bound::{self, TransactionSizeBound};
 
 #[cfg(test)]
@@ -136,20 +137,11 @@ where
     )
     .map_err(classify)?;
 
-    // `propose_transfer` refuses a proposal over a ZIP 218 shielded action limit, but
-    // `propose_send_max_transfer` does not, so without this a send-max of more than 330 Orchard
-    // notes would only fail once its transaction is built. From NU7 the check refuses it now, as
-    // `ProposalRejection::TransactionTooLarge`.
-    proposal
-        .check_shielded_action_limits(params)
-        .map_err(classify_proposal_error)?;
-
-    // `propose_transfer` rejects a proposal whose transaction would not fit in a block, but
-    // `propose_send_max_transfer` does not yet, so without this a send-max that spends too many
-    // notes would only fail once its transaction is built. `check_within` makes that consensus
-    // check first, as `propose_transfer` does, and then holds the proposal to the request's
-    // bound.
-    size_bound::check_within(&proposal, params, &request.bound)?;
+    // Upstream has checked the proposal against consensus, so only a stricter bound the caller
+    // asks for is left to check.
+    if request.bound != TransactionSizeBound::CONSENSUS {
+        size_bound::check_within(&proposal, params, &request.bound)?;
+    }
 
     Ok(proposal)
 }
