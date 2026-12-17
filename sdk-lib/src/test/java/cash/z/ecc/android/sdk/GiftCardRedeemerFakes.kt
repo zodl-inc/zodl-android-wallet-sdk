@@ -235,7 +235,13 @@ internal class FakeWallets(
         onDeriveSpendingKey()
         return mock(UnifiedSpendingKey::class.java)
     }
+
+    /** The ZIP 317 minimum fee, as librustzcash defines it; a JVM unit test cannot load the native library. */
+    override suspend fun minimumFee(): Zatoshi = TEST_MINIMUM_FEE
 }
+
+/** `zip317::MINIMUM_FEE`, which [FakeWallets] reports in place of the native library's value. */
+internal val TEST_MINIMUM_FEE = Zatoshi(10_000)
 
 /**
  * Card wallets as the Slipstream engine opens them: [cardWallets] in turn, idle before the first pass, and at the

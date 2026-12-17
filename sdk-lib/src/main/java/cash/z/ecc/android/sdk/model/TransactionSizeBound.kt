@@ -110,10 +110,17 @@ data class TransactionSizeBound(
          *
          * This is the only sizing policy in the SDK. Which memory figure to pass (total RAM, the
          * share the OS lets the app use, a per-device profile) is the app's decision.
+         *
+         * The SDK keeps no safety margin of its own: [availableBytes] is used exactly as given.
+         * An app that wants headroom for itself and the OS while proving (for example 20% of the
+         * available memory) takes it off before calling this. A figure at or below
+         * [PROVING_BASELINE_BYTES], including a negative one, gets [MIN_PROVING_ACTIONS].
          */
         fun forProvingMemory(availableBytes: Long): TransactionSizeBound {
+            // Clamped before subtracting, so that a figure near Long.MIN_VALUE cannot wrap around into the cap.
+            val aboveBaseline = availableBytes.coerceAtLeast(PROVING_BASELINE_BYTES) - PROVING_BASELINE_BYTES
             val actions =
-                ((availableBytes - PROVING_BASELINE_BYTES) / PROVING_BYTES_PER_ACTION)
+                (aboveBaseline / PROVING_BYTES_PER_ACTION)
                     .coerceIn(MIN_PROVING_ACTIONS.toLong(), MAX_PROVING_ACTIONS.toLong())
             return TransactionSizeBound(maxShieldedActions = actions.toInt())
         }

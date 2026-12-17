@@ -152,6 +152,31 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   optional preset amount, not the device IP; Coinbase learns the address with the user's identity, IP and payment
   method, and the bought ZEC arrives transparent. `Synchronizer.createCoinbaseOnrampBuyRequest` has a default
   implementation that throws `UnsupportedOperationException`, so custom implementations keep compiling.
+- `Zip317.minimumFee()` and `Zip317.graceActions()` (in `cash.z.ecc.android.sdk.model`), next to
+  `Zip317.marginalFee()` and read from librustzcash the same way: the ZIP 317 minimum fee (10,000
+  zatoshi, the marginal fee times the grace actions; no transaction pays less) as a `Zatoshi`, and
+  the grace actions (2, the logical actions the minimum fee covers) as an `Int`. Both are
+  `suspend` functions, safe to call from any dispatcher including the main one, and cached after
+  the first call. Use them instead of restating the values in the app.
+
+### Fixed
+- `TransactionSizeBound.forProvingMemory(availableBytes)` with a figure near `Long.MIN_VALUE`
+  returned the 75-action cap instead of the 16-action floor. Any figure at or below the 550 MiB
+  baseline, negative ones included, now gets `MIN_PROVING_ACTIONS`; the bound for every
+  non-negative figure is unchanged. The SDK applies no safety margin of its own: an app that wants
+  headroom for itself and the OS while proving takes it off the figure before passing it.
+- `Proposal.fromUnsafe` / `Proposal.fromByteArray` reject a corrupt proposal (one for which
+  `totalPaymentAmount()` would be negative) with an `IllegalArgumentException` that carries a fixed
+  message, whichever accessor would have reached the bad value first; before, the message was the
+  generic `Zatoshi` range error. The `Synchronizer` propose operations still report it as their
+  usual proposal exception (`ProposalFromParametersException`, `ProposalFromUriException` or
+  `ProposalShieldingException`) with the `IllegalArgumentException` as its cause. No call site
+  changes.
+- `Proposal.totalPaymentAmount()` is documented as what it computes: what the proposal's steps
+  spend from the wallet's own notes, minus the fee and minus the change that comes back to the
+  wallet (ZIP 320 ephemeral outputs, which a later step spends, are not change). For the proposals
+  the SDK creates this is what the proposal pays to its recipients, and zero for a shielding
+  proposal. The value returned does not change.
 
 ## [8.2.0] - 2026-11-30
 

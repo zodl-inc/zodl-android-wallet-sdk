@@ -25,8 +25,33 @@ fn standard_fee_for_orchard_actions(orchard_actions: usize) -> u64 {
 }
 
 #[test]
-fn the_marginal_fee_is_the_zip_317_value() {
+fn the_constants_are_the_zip_317_values() {
     assert_eq!(marginal_fee_zatoshis(), zip317::MARGINAL_FEE.into_u64());
+    assert_eq!(minimum_fee_zatoshis(), zip317::MINIMUM_FEE.into_u64());
+    assert_eq!(grace_actions(), zip317::GRACE_ACTIONS);
+}
+
+/// The minimum fee is the marginal fee times the grace actions, as ZIP 317 defines it.
+#[test]
+fn the_minimum_fee_is_the_marginal_fee_times_the_grace_actions() {
+    assert_eq!(
+        minimum_fee_zatoshis(),
+        marginal_fee_zatoshis() * u64::try_from(grace_actions()).unwrap()
+    );
+}
+
+/// The minimum fee exposed to Kotlin is what the proposals' fee rule actually charges for every
+/// transaction within the grace actions, including one with no action at all.
+#[test]
+fn the_minimum_fee_is_what_the_standard_fee_rule_charges_within_the_grace_actions() {
+    for actions in 0..=grace_actions() {
+        assert_eq!(
+            standard_fee_for_orchard_actions(actions),
+            minimum_fee_zatoshis(),
+            "{actions} actions"
+        );
+    }
+    assert!(standard_fee_for_orchard_actions(grace_actions() + 1) > minimum_fee_zatoshis());
 }
 
 /// The value exposed to Kotlin is what the proposals' fee rule actually charges per logical
@@ -71,4 +96,18 @@ fn the_grace_actions_cost_two_marginal_fees() {
         standard_fee_for_orchard_actions(3),
         3 * marginal_fee_zatoshis()
     );
+}
+
+/// The minimum fee and the grace actions reach Kotlin unchanged: each converts to its JNI return
+/// type (`jlong` for the fee, `jint` for the grace actions) without loss.
+#[test]
+fn the_minimum_fee_and_the_grace_actions_fit_their_jni_return_types() {
+    let minimum = jlong::try_from(minimum_fee_zatoshis()).expect("fits a jlong");
+    assert_eq!(
+        minimum, 10_000,
+        "ZIP 317 fixes the minimum fee at 10000 zatoshis"
+    );
+
+    let grace = jint::try_from(grace_actions()).expect("fits a jint");
+    assert_eq!(grace, 2, "ZIP 317 fixes the grace actions at 2");
 }

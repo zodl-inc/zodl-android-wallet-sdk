@@ -388,9 +388,15 @@ where
             prefix,
         )
         // A prefix of a valid proposal is valid: dropping later steps removes no reference an
-        // earlier step depends on. Fall back to the whole proposal's sum, which never under-counts.
+        // earlier step depends on. Fall back to the whole proposal's sum, which never under-counts
+        // the bound as a whole: the step that gets it is held to the size of every step together.
         .map_or_else(
-            |_| proposal.estimated_serialized_size(),
+            |_| {
+                tracing::warn!(
+                    "A prefix of a multi-step proposal did not rebuild; its step is sized as the whole proposal"
+                );
+                proposal.estimated_serialized_size()
+            },
             |p| p.estimated_serialized_size(),
         );
         sizes.push(total.saturating_sub(total_before));
