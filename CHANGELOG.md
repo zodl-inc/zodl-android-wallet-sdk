@@ -286,8 +286,9 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     only that receiver (https://github.com/zcash/librustzcash/pull/3669), so the wallet finds the coins paid to it.
     Each lookup covers the unchecked blocks from NU8 activation, or from where the receiver was last checked, to the
     chain tip, as librustzcash requests them (https://github.com/zcash/librustzcash/pull/3735); nothing is asked below
-    NU8 or on a network without it. Each sync cycle looks up at most the first 121 blocks of that range, records
-    them, and leaves the rest to the next cycle. A response is bounded as Slipstream bounds it: no transaction larger than a
+    NU8 or on a network without it. Each lookup covers at most 121 blocks of that range and is recorded before the
+    next one starts; a sync cycle goes on with the receiver's next pending range until its history reaches the tip,
+    a lookup fails, or 500 lookups ran, and the next cycle resumes from there. A response is bounded as Slipstream bounds it: no transaction larger than a
     block, at most one full block of bytes for each block of the range, each transaction counted as at least 20
     bytes, and at most 12,100 transactions for a range of more than one block (a single block has no count limit). A
     response past the count limit is dropped as it arrives and the first half of the range is asked for instead,

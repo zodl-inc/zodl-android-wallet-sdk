@@ -230,35 +230,111 @@ class CompactBlockProcessorPqHistoryTest {
         }
 
     @Test
-    fun a_long_request_is_fetched_one_window_per_cycle(): Unit =
+    fun a_long_request_is_fetched_as_consecutive_windows_in_one_cycle(): Unit =
         runBlocking {
-            val end = BlockHeight(START_HEIGHT + 1_000)
-            val firstWindowEnd = START_HEIGHT + PQ_HISTORY_WINDOW_BLOCKS
-            val long = request.copy(endHeight = end)
-            val rest = long.copy(startHeight = BlockHeight(firstWindowEnd))
-            val firstWindow = long.copy(endHeight = BlockHeight(firstWindowEnd))
-            val secondWindow = rest.copy(endHeight = BlockHeight(firstWindowEnd + PQ_HISTORY_WINDOW_BLOCKS))
-            `when`(backend.transactionDataRequests()).thenReturn(listOf(long), listOf(rest))
-            `when`(backend.orderForStorage(emptyList())).thenReturn(emptyList())
-            `when`(backend.notifyPqHistoryChecked(firstWindow)).thenReturn(true)
-            `when`(backend.notifyPqHistoryChecked(secondWindow)).thenReturn(true)
+            val chain = PqHistoryChain(end = START_HEIGHT + 1_000)
 
-            assertEquals(listOf<SyncingResult>(SyncingResult.EnhanceSuccess), enhance())
-            assertEquals(listOf<SyncingResult>(SyncingResult.EnhanceSuccess), enhance())
+            assertEquals(listOf<SyncingResult>(SyncingResult.EnhanceSuccess), enhance(chain.backend))
 
+            val windows = (0 until 9).map { START_HEIGHT + it * PQ_HISTORY_WINDOW_BLOCKS }
             assertEquals(
-                listOf(
-                    BlockHeight(START_HEIGHT)..BlockHeight(firstWindowEnd - 1),
-                    BlockHeight(firstWindowEnd)..BlockHeight(firstWindowEnd + PQ_HISTORY_WINDOW_BLOCKS - 1)
-                ),
+                windows.map { BlockHeight(it)..BlockHeight(minOf(it + PQ_HISTORY_WINDOW_BLOCKS, chain.end) - 1) },
                 asked,
-                "each cycle asks for one window, the second from where the first ended"
+                "consecutive windows, each from where librustzcash says the history was last checked"
             )
-            val order = inOrder(backend)
-            order.verify(backend).notifyPqHistoryChecked(firstWindow)
-            order.verify(backend).notifyPqHistoryChecked(secondWindow)
-            verify(backend, never()).notifyPqHistoryChecked(long)
+            assertEquals(
+                windows.map { BlockHeight(it) to BlockHeight(minOf(it + PQ_HISTORY_WINDOW_BLOCKS, chain.end)) },
+                chain.notified,
+                "each window is recorded, in order"
+            )
+            assertEquals(chain.end, chain.historyEnd)
         }
+
+    @Test
+    fun a_failed_round_stops_the_rounds_and_keeps_the_windows_before_it(): Unit =
+        runBlocking {
+            val failingStart = START_HEIGHT + 2 * PQ_HISTORY_WINDOW_BLOCKS
+            val chain = PqHistoryChain(end = START_HEIGHT + 1_000)
+            server = { range ->
+                if (range.start.value == failingStart) {
+                    flow {
+                        throw LightWalletException.GetTAddressTransactionsException(
+                            code = 14,
+                            description = "unavailable",
+                            cause = IllegalStateException("connection reset")
+                        )
+                    }
+                } else {
+                    emptyFlow()
+                }
+            }
+
+            assertEquals(listOf<SyncingResult>(SyncingResult.EnhanceSuccess), enhance(chain.backend))
+
+            assertEquals(3, asked.size, "no round after the failing third one")
+            assertEquals(2, chain.notified.size, "the two windows before the failure stay recorded")
+            assertEquals(failingStart, chain.historyEnd)
+        }
+
+    @Test
+    fun the_rounds_of_one_cycle_are_capped(): Unit =
+        runBlocking {
+            val rounds = 500
+            val chain = PqHistoryChain(end = START_HEIGHT + (rounds + 10L) * PQ_HISTORY_WINDOW_BLOCKS)
+
+            enhance(chain.backend)
+
+            assertEquals(rounds, asked.size)
+            assertEquals(rounds, chain.notified.size)
+            assertEquals(START_HEIGHT + rounds.toLong() * PQ_HISTORY_WINDOW_BLOCKS, chain.historyEnd)
+        }
+
+    /**
+     * A backend whose receiver's history librustzcash requests from where it was last checked up to [end], as
+     * `history_requests` does since zcash/librustzcash#3735; a notified piece that starts there advances it.
+     */
+    private class PqHistoryChain(
+        val end: Long
+    ) {
+        var historyEnd = START_HEIGHT
+            private set
+
+        val notified = mutableListOf<Pair<BlockHeight, BlockHeight>>()
+
+        val backend: TypesafeBackend =
+            mock(TypesafeBackend::class.java) { invocation ->
+                when (invocation.method.name) {
+                    "getNetwork" -> ZcashNetwork.Testnet
+                    "transactionDataRequests" -> listOfNotNull(pending())
+                    "orderForStorage" -> invocation.getArgument<List<RawTransaction>>(0)
+                    "notifyPqHistoryChecked" -> notify(invocation.getArgument(0))
+                    else -> RETURNS_DEFAULTS.answer(invocation)
+                }
+            }
+
+        private fun pending(): TransactionDataRequest.TransactionsInvolvingAddress? =
+            if (historyEnd >= end) {
+                null
+            } else {
+                TransactionDataRequest.TransactionsInvolvingAddress(
+                    address = PQ_LOOKUP_ADDRESS,
+                    startHeight = BlockHeight(historyEnd),
+                    endHeight = BlockHeight(end),
+                    requestAt = null,
+                    txStatusFilter = TransactionStatusFilter.Mined,
+                    outputStatusFilter = OutputStatusFilter.All,
+                    isPostQuantum = true
+                )
+            }
+
+        private fun notify(piece: TransactionDataRequest.TransactionsInvolvingAddress): Boolean {
+            if (piece.startHeight.value != historyEnd) return false
+            val pieceEnd = requireNotNull(piece.endHeight)
+            notified += piece.startHeight to pieceEnd
+            historyEnd = pieceEnd.value
+            return true
+        }
+    }
 
     @Test
     fun a_single_block_has_no_transaction_limit_and_is_recorded(): Unit =
@@ -349,7 +425,7 @@ class CompactBlockProcessorPqHistoryTest {
         ).thenReturn(response)
     }
 
-    private suspend fun enhance(): List<SyncingResult> {
+    private suspend fun enhance(backend: TypesafeBackend = this.backend): List<SyncingResult> {
         val repository = mock(DerivedDataRepository::class.java)
         `when`(repository.getTransactionCount()).thenReturn(STORED_TRANSACTION_COUNT)
         return processor

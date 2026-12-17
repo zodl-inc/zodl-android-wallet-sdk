@@ -92,7 +92,9 @@ import co.electriccoin.lightwallet.client.model.SubtreeRootUnsafe
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asFlow
@@ -2321,26 +2323,20 @@ class CompactBlockProcessor internal constructor(
     }
 
     /**
-     * Evaluates one history request of a post-quantum P2SH receiver as librustzcash requires: the receiver's whole
-     * mined history in the range is fetched first, then stored in [TypesafeBackend.orderForStorage] order, and only
-     * then reported with [TypesafeBackend.notifyPqHistoryChecked], which is what advances the receiver's history.
-     * librustzcash requests the history from NU8 activation, or from where it was last checked, to the chain tip, and
-     * issues no request below NU8 (zcash/librustzcash#3735). Each cycle evaluates the first part of that request,
-     * through [fetchPqHistoryPiece]: at most [PQ_HISTORY_WINDOW_BLOCKS] blocks, less when the reply does not fit. That
-     * part is recorded, and the next cycle asks for the rest.
-     *
-     * A failure records nothing, so the next cycle asks again; none of them fails the sync. A server failure, as from a
-     * server without post-quantum support, is only logged, at warning level once every
-     * [PQ_HISTORY_FAILURE_WARNING_INTERVAL] consecutive failures of the receiver. The SDK's lightwalletd bindings have
-     * no `LightdInfo.pqTransparentSupport` to ask first. A failure to store is reported like the other enhancement
-     * failures. A request whose [TransactionDataRequest.TransactionsInvolvingAddress.requestAt] lies ahead waits for a
-     * later cycle.
+     * Evaluates the history requests of a post-quantum P2SH receiver as librustzcash requires, starting with
+     * [transactionRequest]. librustzcash requests the history from NU8 activation, or from where it was last checked,
+     * to the chain tip, and issues no request below NU8 (zcash/librustzcash#3735). Each round evaluates the first part
+     * of the pending request with [checkPqHistoryPiece] and records it; the next round reads the receiver's pending
+     * request from the backend again, so its start always comes from librustzcash. The rounds go on, as Slipstream's
+     * do, until no request is left (the history has reached the chain tip), a round records nothing (a failure, a
+     * deferred request or a request that is no longer pending), or [PQ_HISTORY_MAX_ROUNDS_PER_PASS] rounds ran; the
+     * next enhancement cycle resumes from there. Each round stores and records its piece before the next one starts,
+     * so at most one reply is held at a time.
      *
      * On mainnet, where the Quantum Safe conditions never hold, the request is left as it is: nothing crosses JNI and
      * the server is never asked, so it learns no post-quantum address. librustzcash stores post-quantum receivers on
      * any network, so their requests reach this on mainnet too.
      */
-    @Suppress("ReturnCount", "TooGenericExceptionCaught")
     private suspend fun processPqAddressHistory(
         reqId: String,
         transactionRequest: TransactionDataRequest.TransactionsInvolvingAddress,
@@ -2352,6 +2348,80 @@ class CompactBlockProcessor internal constructor(
             Twig.debug { "BlockEnhancer [$reqId] post-quantum history is not looked up on mainnet" }
             return SyncingResult.EnhanceSuccess
         }
+        var request: TransactionDataRequest.TransactionsInvolvingAddress? = transactionRequest
+        var rounds = 0
+        var outcome: SyncingResult? = null
+        while (request != null && outcome == null) {
+            currentCoroutineContext().ensureActive()
+            outcome = checkPqHistoryPiece(reqId, request, backend, downloader, sdkFlags)
+            rounds++
+            request =
+                when {
+                    outcome != null -> {
+                        null
+                    }
+
+                    rounds >= PQ_HISTORY_MAX_ROUNDS_PER_PASS -> {
+                        Twig.debug { "BlockEnhancer [$reqId] post-quantum history: $rounds rounds, resuming later" }
+                        null
+                    }
+
+                    else -> {
+                        nextPqHistoryRequest(reqId, request, backend)
+                    }
+                }
+        }
+        return outcome ?: SyncingResult.EnhanceSuccess
+    }
+
+    /**
+     * The receiver's pending post-quantum history request after [previous] was recorded, read from the backend again,
+     * or null when it has none that starts later or the requests cannot be read.
+     */
+    @Suppress("TooGenericExceptionCaught")
+    private suspend fun nextPqHistoryRequest(
+        reqId: String,
+        previous: TransactionDataRequest.TransactionsInvolvingAddress,
+        backend: TypesafeBackend
+    ): TransactionDataRequest.TransactionsInvolvingAddress? {
+        val requests =
+            try {
+                backend.transactionDataRequests()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: RuntimeException) {
+                Twig.warn(e) { "BlockEnhancer [$reqId] could not read the next post-quantum history request" }
+                return null
+            }
+        return requests
+            .filterIsInstance<TransactionDataRequest.TransactionsInvolvingAddress>()
+            .firstOrNull { it.isPostQuantum && it.address == previous.address && it.startHeight > previous.startHeight }
+    }
+
+    /**
+     * Evaluates the first part of one history request of a post-quantum P2SH receiver: the receiver's whole mined
+     * history in that part, at most [PQ_HISTORY_WINDOW_BLOCKS] blocks and less when the reply does not fit (see
+     * [fetchPqHistoryPiece]), is fetched first, then stored in [TypesafeBackend.orderForStorage] order, and only then
+     * reported with [TypesafeBackend.notifyPqHistoryChecked], which is what advances the receiver's history.
+     *
+     * A failure records nothing, so the next cycle asks again; none of them fails the sync. A server failure, as from a
+     * server without post-quantum support, is only logged, at warning level once every
+     * [PQ_HISTORY_FAILURE_WARNING_INTERVAL] consecutive failures of the receiver. The SDK's lightwalletd bindings have
+     * no `LightdInfo.pqTransparentSupport` to ask first. A failure to store is reported like the other enhancement
+     * failures. A request whose [TransactionDataRequest.TransactionsInvolvingAddress.requestAt] lies ahead waits for a
+     * later cycle.
+     *
+     * @return null when the part was recorded, so the receiver's next round may follow, and otherwise the result the
+     * cycle reports for the request
+     */
+    @Suppress("ReturnCount", "TooGenericExceptionCaught")
+    private suspend fun checkPqHistoryPiece(
+        reqId: String,
+        transactionRequest: TransactionDataRequest.TransactionsInvolvingAddress,
+        backend: TypesafeBackend,
+        downloader: CompactBlockDownloader,
+        sdkFlags: SdkFlags
+    ): SyncingResult? {
         if (transactionRequest.endHeight == null) {
             Twig.debug { "BlockEnhancer [$reqId] post-quantum history request without an end height, ignoring it" }
             return SyncingResult.EnhanceSuccess
@@ -2362,7 +2432,7 @@ class CompactBlockProcessor internal constructor(
             return SyncingResult.EnhanceSuccess
         }
 
-        val traceScope = TraceScope("CompactBlockProcessor.processPqAddressHistory")
+        val traceScope = TraceScope("CompactBlockProcessor.checkPqHistoryPiece")
         val result =
             try {
                 val (piece, reply) = fetchPqHistoryPiece(reqId, transactionRequest, downloader, sdkFlags)
@@ -2374,10 +2444,12 @@ class CompactBlockProcessor internal constructor(
                     decryptSemaphore.withLock { decryptTransaction(rawTransaction) }
                 }
                 pqHistoryFailures.remove(transactionRequest.address)
-                if (!backend.notifyPqHistoryChecked(piece)) {
+                if (backend.notifyPqHistoryChecked(piece)) {
+                    null
+                } else {
                     Twig.debug { "BlockEnhancer [$reqId] post-quantum history request is no longer pending" }
+                    SyncingResult.EnhanceSuccess
                 }
-                SyncingResult.EnhanceSuccess
             } catch (e: CancellationException) {
                 throw e
             } catch (e: LightWalletException) {
@@ -3219,6 +3291,13 @@ private const val NOT_FOUND_MESSAGE_WORKAROUND_3 = "No such mempool or main chai
 
 /** Length of the opaque correlation id prefix used in BlockEnhancer diagnostic logs. */
 private const val LOG_CORRELATION_ID_LENGTH = 6
+
+/**
+ * The most rounds one receiver's post-quantum history is evaluated for in one enhancement cycle, Slipstream's
+ * `PQ_HISTORY_MAX_ROUNDS_PER_PASS`. A round covers at most [PQ_HISTORY_WINDOW_BLOCKS] blocks, so this bounds a cycle's
+ * work and server requests at about 60,500 blocks; the next cycle resumes from there.
+ */
+private const val PQ_HISTORY_MAX_ROUNDS_PER_PASS = 500
 
 /** A receiver's failed post-quantum history lookups are logged as a warning once every this many in a row. */
 private const val PQ_HISTORY_FAILURE_WARNING_INTERVAL = 10
