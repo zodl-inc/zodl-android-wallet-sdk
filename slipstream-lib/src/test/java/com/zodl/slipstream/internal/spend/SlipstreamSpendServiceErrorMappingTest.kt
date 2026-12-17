@@ -3,6 +3,7 @@ package com.zodl.slipstream.internal.spend
 import cash.z.ecc.android.sdk.exception.PcztException
 import cash.z.ecc.android.sdk.exception.TransactionEncoderException
 import cash.z.ecc.android.sdk.internal.Backend
+import cash.z.ecc.android.sdk.internal.jni.PqMoveRejectedException
 import cash.z.ecc.android.sdk.internal.jni.ProposalInsufficientFundsException
 import cash.z.ecc.android.sdk.internal.jni.ProposalRejectedException
 import cash.z.ecc.android.sdk.internal.jni.SeedSpendException
@@ -285,6 +286,48 @@ class SlipstreamSpendServiceErrorMappingTest {
             assertSame(pcztBytes, pczt.toByteArray())
         }
 
+    @Test
+    fun theMoveFeeIsTheBackendAnswer() =
+        runBlocking<Unit> {
+            val backend = mock(Backend::class.java)
+            `when`(backend.getPqMoveFee(account.accountUuid.value, DRAWS)).thenReturn(FEE)
+
+            assertEquals(Zatoshi(FEE), service(backend).quotePqMoveFee(account, DRAWS))
+        }
+
+    @Test
+    fun theMoveMapsARejectionToTheTypedExceptionOfItsReason() =
+        runBlocking<Unit> {
+            val backend = mock(Backend::class.java)
+            `when`(backend.proposePqMove(account.accountUuid.value, DRAWS))
+                .thenThrow(PqMoveRejectedException(PqMoveRejectedException.BELOW_FEE, null, "below the fee"))
+            `when`(backend.getPqMoveFee(account.accountUuid.value, DRAWS))
+                .thenThrow(PqMoveRejectedException(PqMoveRejectedException.NOT_ACTIVE, null, "not active"))
+
+            assertFailsWith<TransactionEncoderException.PqMigrationAmountBelowFeeException> {
+                service(backend).proposePqMove(account, DRAWS)
+            }
+            assertFailsWith<TransactionEncoderException.PqMigrationNotActiveException> {
+                service(backend).quotePqMoveFee(account, DRAWS)
+            }
+        }
+
+    @Test
+    fun theMoveMapsOtherFailuresToTheParametersWrapperAndLetsCancellationThrough() =
+        runBlocking<Unit> {
+            val backend = mock(Backend::class.java)
+            `when`(backend.proposePqMove(account.accountUuid.value, DRAWS)).thenThrow(unrelated)
+            `when`(backend.getPqMoveFee(account.accountUuid.value, DRAWS))
+                .thenThrow(CancellationException("cancelled"))
+
+            val failure =
+                assertFailsWith<TransactionEncoderException.ProposalFromParametersException> {
+                    service(backend).proposePqMove(account, DRAWS)
+                }
+            assertSame(unrelated, failure.rootCause)
+            assertFailsWith<CancellationException> { service(backend).quotePqMoveFee(account, DRAWS) }
+        }
+
     private fun proposal(transactionCount: Int): Proposal {
         val proposalUnsafe = mock(ProposalUnsafe::class.java)
         `when`(proposalUnsafe.totalFeeRequired()).thenReturn(FEE)
@@ -311,6 +354,7 @@ class SlipstreamSpendServiceErrorMappingTest {
         const val RECIPIENT = "recipient"
         const val URI = "zcash:recipient?amount=1"
         const val FEE = 1_000L
+        val DRAWS = longArrayOf(-2L, -1L, -1L, -1L)
         val AMOUNT = Zatoshi(100_000L)
         val THRESHOLD = Zatoshi(100_000L)
     }

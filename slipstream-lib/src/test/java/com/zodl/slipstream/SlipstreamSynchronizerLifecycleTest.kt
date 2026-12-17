@@ -93,6 +93,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.milliseconds
@@ -257,15 +258,68 @@ class SlipstreamSynchronizerLifecycleTest {
     }
 
     @Test
-    fun provisioning_post_quantum_receivers_is_not_active() {
+    fun provisioning_post_quantum_receivers_is_not_active_while_a_condition_does_not_hold() {
+        val backend = mock(Backend::class.java)
+        val synchronizer = buildSynchronizer(backend = backend)
+        val account = Account.new(AccountUuid.new(ByteArray(ACCOUNT_UUID_BYTES)))
+        val seed = ByteArray(SEED_BYTES)
+        try {
+            runBlocking {
+                `when`(backend.getQuantumSafeConditions(account.accountUuid.value)).thenReturn(
+                    JniQuantumSafeConditions(isSeedAccount = true, isUpgradeActive = false)
+                )
+
+                assertFailsWith<TransactionEncoderException.PqMigrationNotActiveException> {
+                    synchronizer.provisionPqReceivers(account, FirstClassByteArray(seed))
+                }
+                verify(backend, never()).provisionPqReceivers(account.accountUuid.value, seed)
+            }
+        } finally {
+            synchronizer.close()
+        }
+    }
+
+    @Test
+    fun provisioning_post_quantum_receivers_goes_to_the_backend_and_wraps_its_failure() {
+        val backend = mock(Backend::class.java)
+        val synchronizer = buildSynchronizer(backend = backend)
+        val account = Account.new(AccountUuid.new(ByteArray(ACCOUNT_UUID_BYTES)))
+        val seed = ByteArray(SEED_BYTES)
+        val failure = RuntimeException("not the seed of this account")
+        try {
+            runBlocking {
+                `when`(backend.getQuantumSafeConditions(account.accountUuid.value)).thenReturn(ALL_HOLD)
+
+                synchronizer.provisionPqReceivers(account, FirstClassByteArray(seed))
+                verify(backend).provisionPqReceivers(account.accountUuid.value, seed)
+
+                `when`(backend.provisionPqReceivers(account.accountUuid.value, seed)).thenThrow(failure)
+                val thrown =
+                    assertFailsWith<RustLayerException.ProvisionPqReceiversException> {
+                        synchronizer.provisionPqReceivers(account, FirstClassByteArray(seed))
+                    }
+                assertSame(failure, thrown.cause)
+            }
+        } finally {
+            synchronizer.close()
+        }
+    }
+
+    @Test
+    fun the_post_quantum_address_is_the_backend_answer_and_null_while_a_condition_does_not_hold() {
         val backend = mock(Backend::class.java)
         val synchronizer = buildSynchronizer(backend = backend)
         val account = Account.new(AccountUuid.new(ByteArray(ACCOUNT_UUID_BYTES)))
         try {
             runBlocking {
-                assertFailsWith<TransactionEncoderException.PqMigrationNotActiveException> {
-                    synchronizer.provisionPqReceivers(account, FirstClassByteArray(ByteArray(SEED_BYTES)))
-                }
+                `when`(backend.getQuantumSafeConditions(account.accountUuid.value)).thenReturn(ALL_HOLD)
+                `when`(backend.getPqTransparentAddress(account.accountUuid.value)).thenReturn("tutest1address")
+                assertEquals("tutest1address", synchronizer.getPqTransparentAddress(account))
+
+                `when`(backend.getQuantumSafeConditions(account.accountUuid.value)).thenReturn(
+                    JniQuantumSafeConditions(isSeedAccount = false, isUpgradeActive = true)
+                )
+                assertNull(synchronizer.getPqTransparentAddress(account))
             }
         } finally {
             synchronizer.close()
@@ -2796,6 +2850,8 @@ class SlipstreamSynchronizerLifecycleTest {
         private const val LATCH_TIMEOUT_SECONDS = 2L
         private const val STARTING_BIRTHDAY_VALUE = 2_000_000L
         private const val ACCOUNT_UUID_BYTES = 16
+        private val ALL_HOLD =
+            JniQuantumSafeConditions(isSeedAccount = true, isUpgradeActive = true)
 
         /** Deferred-preparation fixtures: the anchor resolves ABOVE the requested birthday. */
         private const val REQUESTED_BIRTHDAY_VALUE = 2_100_000L
