@@ -266,7 +266,7 @@ class SlipstreamSynchronizerLifecycleTest {
         try {
             runBlocking {
                 `when`(backend.getQuantumSafeConditions(account.accountUuid.value)).thenReturn(
-                    JniQuantumSafeConditions(isSeedAccount = true, isUpgradeActive = false, isNetworkSupported = true)
+                    JniQuantumSafeConditions(isSeedAccount = true, isUpgradeActive = false)
                 )
 
                 assertFailsWith<TransactionEncoderException.PqMigrationNotActiveException> {
@@ -317,7 +317,7 @@ class SlipstreamSynchronizerLifecycleTest {
                 assertEquals("tutest1address", synchronizer.getPqTransparentAddress(account))
 
                 `when`(backend.getQuantumSafeConditions(account.accountUuid.value)).thenReturn(
-                    JniQuantumSafeConditions(isSeedAccount = false, isUpgradeActive = true, isNetworkSupported = true)
+                    JniQuantumSafeConditions(isSeedAccount = false, isUpgradeActive = true)
                 )
                 assertNull(synchronizer.getPqTransparentAddress(account))
             }
@@ -2851,7 +2851,7 @@ class SlipstreamSynchronizerLifecycleTest {
         private const val STARTING_BIRTHDAY_VALUE = 2_000_000L
         private const val ACCOUNT_UUID_BYTES = 16
         private val ALL_HOLD =
-            JniQuantumSafeConditions(isSeedAccount = true, isUpgradeActive = true, isNetworkSupported = true)
+            JniQuantumSafeConditions(isSeedAccount = true, isUpgradeActive = true)
 
         /** Deferred-preparation fixtures: the anchor resolves ABOVE the requested birthday. */
         private const val REQUESTED_BIRTHDAY_VALUE = 2_100_000L
