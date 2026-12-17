@@ -3722,24 +3722,41 @@ where
     Ok(Some(Proposal::from_standard_proposal(&proposal)))
 }
 
+/// Why [`shieldable_values`] could not find the value a shielding transaction can spend at each
+/// receiver.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+enum ShieldableValuesError<E> {
+    /// The wallet database could not list the transparent outputs a shielding transaction may
+    /// spend. The message carries the database error's text, as the JNI layer throws only the
+    /// top-level message, so the database error is not also exposed as the source.
+    #[error("Error while fetching the transparent outputs to shield: {0}")]
+    Read(E),
+    /// The outputs at one receiver sum to more than the maximum money supply.
+    #[error("The transparent outputs to shield overflow")]
+    Overflow,
+}
+
 /// The value at each of `receivers` that a shielding transaction can spend at `target_height`
 /// under `confirmations_policy`: the sum of the outputs there that upstream's shielding proposal
 /// selects from ([`InputSource::get_spendable_transparent_outputs_for_addresses`] for
 /// [`wallet::SpendPurpose::Shielding`]), which leaves out immature coinbase outputs and, under the
 /// selector's default [`LockedInputPolicy::Exclude`], outputs locked by an in-flight proposal.
 /// That upstream query already leaves out outputs worth no more than the ZIP 317 marginal fee at
-/// `target_height`; the local skip of such outputs below is a redundant safeguard and filters
-/// nothing further. A receiver without such outputs is absent from the map.
+/// `target_height`; the local skip of such outputs in [`sum_shieldable_values`] is a redundant
+/// safeguard and filters nothing further. A receiver without such outputs is absent from the map.
 fn shieldable_values<DbT, P>(
     db_data: &DbT,
     network: &P,
     receivers: impl IntoIterator<Item = TransparentAddress>,
     target_height: wallet::TargetHeight,
     confirmations_policy: wallet::ConfirmationsPolicy,
-) -> anyhow::Result<std::collections::HashMap<TransparentAddress, Zatoshis>>
+) -> Result<
+    std::collections::HashMap<TransparentAddress, Zatoshis>,
+    ShieldableValuesError<<DbT as InputSource>::Error>,
+>
 where
     DbT: InputSource,
-    <DbT as InputSource>::Error: std::fmt::Display,
     P: Parameters,
 {
     let receivers = receivers
@@ -3756,24 +3773,33 @@ where
             CoinbaseFilter::AllTransparentOutputs,
             LockFilter::Policy(&LockedInputPolicy::Exclude),
         )
-        .map_err(|e| {
-            anyhow!(
-                "Error while fetching the transparent outputs to shield: {}",
-                e
-            )
-        })?;
+        .map_err(ShieldableValuesError::Read)?;
 
+    sum_shieldable_values(
+        outputs
+            .iter()
+            .map(|output| (output.recipient(), output.value())),
+        marginal_fee,
+    )
+}
+
+/// The summing step of [`shieldable_values`]: the value of `outputs` (each output's recipient
+/// and value) per legacy transparent address, skipping outputs worth no more than `marginal_fee`
+/// and outputs at a post-quantum receiver.
+fn sum_shieldable_values<E>(
+    outputs: impl IntoIterator<Item = (TransparentReceiver, Zatoshis)>,
+    marginal_fee: u64,
+) -> Result<std::collections::HashMap<TransparentAddress, Zatoshis>, ShieldableValuesError<E>> {
     let mut values = std::collections::HashMap::new();
-    for output in outputs {
-        if u64::from(output.value()) <= marginal_fee {
+    for (recipient, output_value) in outputs {
+        if u64::from(output_value) <= marginal_fee {
             continue;
         }
-        let Some(addr) = output.recipient().legacy().copied() else {
+        let Some(addr) = recipient.legacy().copied() else {
             continue;
         };
         let value = values.entry(addr).or_insert(Zatoshis::ZERO);
-        *value = (*value + output.value())
-            .ok_or_else(|| anyhow!("The transparent outputs to shield overflow"))?;
+        *value = (*value + output_value).ok_or(ShieldableValuesError::Overflow)?;
     }
     Ok(values)
 }
@@ -7461,6 +7487,53 @@ mod tests {
             None,
             None,
         )
+    }
+
+    /// The outputs at one address that sum past the maximum money supply are refused as an
+    /// overflow instead of being shielded.
+    #[test]
+    fn shieldable_values_overflow_is_refused() {
+        let outputs = [
+            (
+                TransparentReceiver::Legacy(receiver(1)),
+                Zatoshis::const_from_u64(zcash_protocol::value::MAX_MONEY),
+            ),
+            (
+                TransparentReceiver::Legacy(receiver(1)),
+                Zatoshis::const_from_u64(1_000_000),
+            ),
+        ];
+
+        let result = sum_shieldable_values::<Infallible>(outputs, 5_000);
+
+        assert!(matches!(result, Err(ShieldableValuesError::Overflow)));
+    }
+
+    /// Outputs worth more than the marginal fee are summed per address; those worth no more are
+    /// skipped.
+    #[test]
+    fn shieldable_values_sum_per_address_above_the_marginal_fee() {
+        let outputs = [
+            (
+                TransparentReceiver::Legacy(receiver(1)),
+                Zatoshis::const_from_u64(60_000),
+            ),
+            (
+                TransparentReceiver::Legacy(receiver(1)),
+                Zatoshis::const_from_u64(40_000),
+            ),
+            (
+                TransparentReceiver::Legacy(receiver(2)),
+                Zatoshis::const_from_u64(5_000),
+            ),
+        ];
+
+        let values = sum_shieldable_values::<Infallible>(outputs, 5_000).unwrap();
+
+        assert_eq!(
+            values,
+            [(receiver(1), Zatoshis::const_from_u64(100_000))].into()
+        );
     }
 
     /// The transparent balance at `taddr` that the account's balances report at the shielding
