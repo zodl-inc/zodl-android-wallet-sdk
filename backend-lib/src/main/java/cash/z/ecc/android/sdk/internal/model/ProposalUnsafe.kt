@@ -1,14 +1,10 @@
 package cash.z.ecc.android.sdk.internal.model
 
-import cash.z.wallet.sdk.internal.ffi.ProposalOuterClass.ChangeValue
 import cash.z.wallet.sdk.internal.ffi.ProposalOuterClass.FeeRule
 import cash.z.wallet.sdk.internal.ffi.ProposalOuterClass.Proposal
-import cash.z.wallet.sdk.internal.ffi.ProposalOuterClass.ProposalStep
 import cash.z.wallet.sdk.internal.ffi.ProposalOuterClass.ProposedInput
 import cash.z.wallet.sdk.internal.ffi.ProposalOuterClass.ReceivedOutput
-import cash.z.wallet.sdk.internal.ffi.ProposalOuterClass.TransactionBalance
 import cash.z.wallet.sdk.internal.ffi.ProposalOuterClass.ValuePool
-import com.google.protobuf.ByteString
 
 /**
  * A transaction proposal created by the Rust backend in response to a Kotlin request.
@@ -45,72 +41,6 @@ class ProposalUnsafe(
             val inner = Proposal.parseFrom(encoded)
             return ProposalUnsafe(inner)
         }
-
-        /**
-         * Builds a one-step proposal by hand, without the Rust backend.
-         *
-         * RUST-PQ(synthetic-proposal): exists only so the mocked PQ migration can hand out a [ProposalUnsafe] before
-         * core can build PQ proposals. Delete it once `proposePqMigration` is backed by Rust, which returns the real
-         * proposal.
-         *
-         * @param inputs value drawn from each source pool, before the fee
-         * @param transactionRequest the ZIP 321 request the step pays
-         * @param change value coming back to the wallet in [changePool]
-         */
-        @Suppress("LongParameterList")
-        fun synthetic(
-            inputs: Map<SourcePool, Long>,
-            transactionRequest: String,
-            fee: Long,
-            change: Long = 0L,
-            changePool: SourcePool = SourcePool.IRONWOOD
-        ): ProposalUnsafe {
-            val step =
-                ProposalStep
-                    .newBuilder()
-                    .setTransactionRequest(transactionRequest)
-                    .addAllInputs(
-                        inputs.entries.filter { it.value > 0L }.mapIndexed { index, (pool, value) ->
-                            ProposedInput
-                                .newBuilder()
-                                .setReceivedOutput(
-                                    ReceivedOutput
-                                        .newBuilder()
-                                        .setTxid(ByteString.copyFrom(ByteArray(TXID_LENGTH) { (index + 1).toByte() }))
-                                        .setValuePool(pool.proto)
-                                        .setIndex(index)
-                                        .setValue(value)
-                                ).build()
-                        }
-                    ).setBalance(
-                        TransactionBalance
-                            .newBuilder()
-                            .setFeeRequired(fee)
-                            .addAllProposedChange(
-                                if (change > 0L) {
-                                    listOf(
-                                        ChangeValue
-                                            .newBuilder()
-                                            .setValue(change)
-                                            .setValuePool(changePool.proto)
-                                            .build()
-                                    )
-                                } else {
-                                    emptyList()
-                                }
-                            )
-                    ).build()
-            return ProposalUnsafe(
-                Proposal
-                    .newBuilder()
-                    .setProtoVersion(1)
-                    .setFeeRule(FeeRule.Zip317)
-                    .addSteps(step)
-                    .build()
-            )
-        }
-
-        private const val TXID_LENGTH = 32
     }
 
     /**
@@ -181,10 +111,10 @@ class ProposalUnsafe(
     /**
      * Returns the value this proposal draws from the wallet's PQ transparent funds, before the fee.
      *
-     * RUST-PQ(spend-input): always 0 today, because `proposal.proto` has no PQ value pool. Core must add
-     * `ValuePool::PqTransparent` and mark the PQ inputs of a proposal with it; then this sums the `receivedOutput`
-     * values of those inputs, like [valueDrawnFrom] does for the other pools. This is the one place that decides
-     * whether a Send, Pay or Swap warns that it uses PQ transparent funds.
+     * Always 0: core has no PQ pool, so `proposal.proto` has no PQ value pool and the SDK cannot mark a PQ input. PQ
+     * coins are transparent-pool coins (PQ P2SH receivers). The payment proposal of a seed account takes transparent
+     * inputs only from PQ receivers (`quantum_safe::pq_spend::spend_policy`), so an app reads the transparent draw of
+     * a payment proposal, [valueDrawnFrom] with [SourcePool.TRANSPARENT], as its PQ draw.
      */
     @Suppress("FunctionOnlyReturningConstant")
     fun valueDrawnFromPqTransparent(): Long = 0L

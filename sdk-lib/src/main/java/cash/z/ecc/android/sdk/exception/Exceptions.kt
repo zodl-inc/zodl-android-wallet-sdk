@@ -879,8 +879,9 @@ sealed class TransactionEncoderException(
     }
 
     /**
-     * Core cannot build the selection as one transaction, for example shielded and transparent inputs together.
-     * RUST-PQ(single-tx): whether such a mix is allowed is open with the core team.
+     * Core refuses to build the selection as one transaction because of ephemeral address linkability
+     * (`ProposalError::EphemeralAddressLinkability`). Mixing shielded and transparent inputs in one transaction is
+     * allowed and is not the cause.
      */
     data class PqMigrationMixedInputsUnsupportedException(
         val detail: String
