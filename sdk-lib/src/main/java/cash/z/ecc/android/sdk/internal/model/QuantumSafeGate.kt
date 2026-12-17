@@ -8,15 +8,12 @@ import cash.z.ecc.android.sdk.model.QuantumSafeConditions
  */
 internal object QuantumSafeGate {
     /**
-     * Whether the SDK can make the move end to end. Until it can, the move stays unavailable however the conditions
-     * stand.
+     * Whether the SDK can make the move end to end. While it cannot, the move stays unavailable however the
+     * conditions stand.
      *
-     * librustzcash already stores the account's post-quantum receivers, issues its post-quantum address and pays it,
-     * and the SDK does both behind this switch. It stays off because the wallet records a payment to that address
-     * only as a payment to an outside address: the moved value would leave the account's balance and could not be
-     * spent, and an address shown on the Receive screen would hide whatever it receives.
-     *
-     * UPSTREAM(lrz): post-quantum wallet coins (zcash/librustzcash#3614) and the move (COR-3362).
+     * It is on: librustzcash stores the account's post-quantum receivers, issues its post-quantum address, proposes
+     * and prices the move to it (zcash/librustzcash#3679), and keeps what that address receives as the account's own
+     * post-quantum coins (zcash/librustzcash#3649, #3668), which the SDK reports in `AccountBalance.pqTransparent`.
      */
-    const val IS_MOVE_BUILDABLE: Boolean = false
+    const val IS_MOVE_BUILDABLE: Boolean = true
 }

@@ -22,11 +22,19 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   transaction. `sources` maps each pool to `PqDraw.All` or `PqDraw.Amount`; submit the returned `Proposal` with
   `createProposedTransactions` (no hardware-wallet path). Both have defaults, so other `Synchronizer`
   implementations keep compiling; the default of `proposePqMigration` throws
-  `TransactionEncoderException.PqMigrationNotActiveException`. Core cannot build PQ transactions yet:
-  `SdkSynchronizer` returns no address and throws `PqMigrationNotActiveException`; `PqMockSynchronizer` stands in for
-  development and uses the wrapped synchronizer's PQ address when there is one. On mainnet `PqMockSynchronizer` fakes
-  nothing and answers like `SdkSynchronizer`: no address, and `proposePqMigration` and `provisionPqReceivers` throw
-  `PqMigrationNotActiveException`; its `demoTransparent` balance is not added there either.
+  `TransactionEncoderException.PqMigrationNotActiveException`. `SdkSynchronizer` builds the move with librustzcash
+  (https://github.com/zcash/librustzcash/pull/3679) while it is available for the account (`getQuantumSafeConditions`
+  all hold and the receivers are provisioned): one version 7 transaction that pays the account's post-quantum receiver
+  at index 0, with the fee taken from that payment and the change of a partial shielded move in Ironwood. `PqDraw.All`
+  moves everything spendable in its pool. Submit it with `createProposedTransactions(proposal, account, seed)`, which
+  derives the account's keys from the seed. Refusals arrive as the documented `TransactionEncoderException`s;
+  `ProposalSyncRequiredException` also while the account's balance is not known yet, `ProposalTooLargeException` for a
+  move whose transaction would not fit in a block, and any other failure as `ProposalFromParametersException`. The
+  transparent pool offers only its confirmed, unlocked and mature funds to the move. `SlipstreamSynchronizer` still throws `PqMigrationNotActiveException`.
+  `PqMockSynchronizer` stands in for development and uses the wrapped synchronizer's PQ address when there is one. On mainnet `PqMockSynchronizer` fakes
+  nothing: `getPqTransparentAddress`, `proposePqMigration`, `getPqMoveFee`, `provisionPqReceivers` and
+  `getQuantumSafeConditions` are answered by the wrapped synchronizer, and its `demoTransparent` balance is not added
+  there either.
   `docs/pq-core-dependencies.md` lists what core must deliver.
 - `PqMockSynchronizer.reset()` forgets the faked move (balances, pending amount, fake transactions, proposals) so the
   PQ flow can be run again.
@@ -40,23 +48,23 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   account forgets the failed transaction and its proposal, so the abandoned move can no longer be submitted; its row
   stays in the history as failed.
 - `Synchronizer.getQuantumSafeConditions(account)` returns `QuantumSafeConditions` (`isSeedAccount`,
-  `isUpgradeActive`, `isNetworkSupported` and `allHold`): whether the account is derived from the wallet's seed, NU8 is
-  active at the block after the wallet's chain tip (`false` before the wallet has scanned), and the network is not
-  mainnet, as the wallet reports them. The move to the PQ address can stay unavailable while all three hold. It throws
+  `isUpgradeActive` and `allHold`): whether the account is derived from the wallet's seed and whether NU8 is active at
+  the block after the wallet's chain tip (`false` before the wallet has scanned), as the wallet reports them. Mainnet
+  is gated by NU8 alone, like every other network. The move to the PQ address can stay unavailable while both hold. It throws
   `RustLayerException.QuantumSafeConditionsException` for an account the wallet does not know or a wallet that cannot
   be read, and `SlipstreamSynchronizer` throws `SlipstreamNotReadyException` when its wallet database never became
   ready. `QuantumSafeConditions` has a public constructor, so tests and app-side simulators can build one.
-  `PqMockSynchronizer` reports `isUpgradeActive` as `true`, takes `isSeedAccount` from the wrapped synchronizer (so
-  hardware-wallet and view-only accounts are not movable) and reports mainnet as not supported; when the wrapped
-  synchronizer cannot answer, it reports the account as not derived from the seed.
+  Outside mainnet `PqMockSynchronizer` reports `isUpgradeActive` as `true` and takes `isSeedAccount` from the wrapped
+  synchronizer (so hardware-wallet and view-only accounts are not movable); when the wrapped synchronizer cannot
+  answer, it reports the account as not derived from the seed. On mainnet it returns the wrapped synchronizer's
+  conditions.
 - `Synchronizer.provisionPqReceivers(account, seed: FirstClassByteArray)` stores the account's post-quantum receivers,
   derived under ZIP 333 from the seed the account came from; `getPqTransparentAddress` needs it to have run first.
   Calling it again is harmless, and the receivers are stored atomically: a failed call stores nothing. The seed is not
   kept; do not log it either: `FirstClassByteArray.toString()` prints every byte as hex. While the move is not
-  available for the account, which `SdkSynchronizer` reports until librustzcash tracks post-quantum coins,
-  `getPqTransparentAddress` answers `null` and `provisionPqReceivers` throws
+  available for the account (`getQuantumSafeConditions` does not all hold), `getPqTransparentAddress` answers `null` and `provisionPqReceivers` throws
   `TransactionEncoderException.PqMigrationNotActiveException`. `SlipstreamSynchronizer` always does;
-  `PqMockSynchronizer` succeeds and stores nothing, except on mainnet. Once the move is available,
+  `PqMockSynchronizer` succeeds and stores nothing, except on mainnet, where it calls the wrapped synchronizer. Once the move is available,
   `provisionPqReceivers` throws `RustLayerException.ProvisionPqReceiversException` for a seed the account was not
   derived from or a wallet failure, and `getPqTransparentAddress`, declared
   `@Throws(RustLayerException.GetAddressException::class)`, throws `GetAddressException` for a wallet failure.
@@ -66,15 +74,25 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `proposePqMigration` would charge for the same sources and amounts, without building a proposal, also for amounts
   below that fee. It can differ between pools and amounts, so price exactly what the app shows or proposes. `sources`
   is checked, and the call throws, like `proposePqMigration`, except for an amount below the fee. The default throws
-  `TransactionEncoderException.PqMigrationNotActiveException`; `SdkSynchronizer` and `SlipstreamSynchronizer` throw it
-  for every account until librustzcash can price the move. `PqMockSynchronizer` answers its proposal's fee.
+  `TransactionEncoderException.PqMigrationNotActiveException`. `SdkSynchronizer` prices the move with librustzcash
+  while it is available for the account; `SlipstreamSynchronizer` throws it for every account. `PqMockSynchronizer`
+  answers its proposal's fee.
 - `AccountBalance.pqTransparent` (`PqTransparentBalance`), `TransactionOverview.pqTransparentReceived`,
   `Proposal.amountDrawnFrom(pool)` and `Proposal.changeAmount()`. The new constructor parameters default, so existing
   calls keep compiling.
 - `ZcashNetwork.nu8ActivationHeight`, read from the consensus rules of the linked librustzcash: 3,685,000 on
   mainnet and 4,726,000 on testnet, and null on a custom network or while the native library is not loaded. It is a property, not a constructor parameter, so the constructor keeps its four parameters. Also
   `ZcashNetwork.NU8_CONSENSUS_BRANCH_ID`.
-- `Proposal.usesPqTransparentInputs()` and `Synchronizer.supportsPqSpending`: hooks for the warning before a payment spends PQ transparent funds. Both report "no" until core can spend those funds.
+- `Proposal.usesPqTransparentInputs()` and `Synchronizer.supportsPqSpending`: hooks for the warning before a payment
+  spends PQ transparent funds. `supportsPqSpending` is `true` for `SdkSynchronizer` and `SlipstreamSynchronizer` (see
+  the PQ spending entry under Changed) and `false` by default.
+- `TransactionEncoderException.SeedMismatchException`, `AccountNotSeedDerivedException`,
+  `PqSpendingKeyUnavailableException` and `PqSigningFailedException`: the typed failures of
+  `createProposedTransactions(proposal, account, seed)` when the seed is not the account's (also for a Ledger or
+  Keystone account, which records the hardware wallet's seed), the account records no derivation from a seed (a
+  view-only account), a post-quantum coin of the proposal has no key the seed derives, or the post-quantum signer
+  fails. None of them carries the seed. `SlipstreamSynchronizer` and its `Broadcaster` throw the same typed
+  exceptions.
 - `TransactionEncoderException.PqMigration*Exception` for the typed failures of a PQ migration proposal.
 - `WalletAddress.PqTransparent` wraps an encoded post-quantum transparent address (not validated yet).
 - `RustLayerException.SingleUseAddressGapLimitReachedException`: `Synchronizer.getSingleUseTransparentAddress` throws
@@ -95,6 +113,14 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   at least 57 zatoshis, and cannot be made from a Ledger or Keystone account yet
   (https://github.com/zcash/librustzcash/issues/3540). The interface default returns `false` so other
   implementations keep compiling.
+- `Synchronizer.canReceiveMemo(address)`: `true` when a payment to `address` can carry a memo, by the rule
+  librustzcash applies when it refuses one (`ZcashAddress::can_receive_memo`): a Sapling address, or a unified address
+  for the synchronizer's network with a Sapling or an Orchard receiver. A unified address whose receivers are all
+  transparent, post-quantum or of an unknown type cannot, so a revision 2 transparent-only `tu…` address is refused a
+  memo although `isPqTransparentAddress` returns `false` for it; decide whether to offer a memo with this check. It is
+  a pure check of the address and does not throw for text that is not an address for the network (it returns
+  `false`). `SdkSynchronizer` and `SlipstreamSynchronizer` answer from the Rust backend, `PqMockSynchronizer` asks the
+  synchronizer it wraps, and the interface default returns `true` so other implementations keep compiling.
 - `MigrationPlanStaleException`: committing a previewed Orchard to Ironwood migration plan that no longer matches the
   wallet's notes, the fee in effect at the commit height (as across the ZIP 2009 fee reduction) or the build height
   throws it from `submitNoteSplit`, `signAndStoreMigrationSchedule`, `createUnsignedNoteSplitPczt`,
@@ -205,6 +231,38 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   which is more than transactions pay now. Use `Zip317.marginalFee(network, targetHeight)`.
 
 ### Changed
+- **Breaking: `Synchronizer.createProposedTransactions` and `Broadcaster.createProposedTransactions` take the account
+  and the wallet's seed instead of a `UnifiedSpendingKey`:** `createProposedTransactions(proposal, account, seed:
+  FirstClassByteArray, ovkPolicy, sizeBound)`. The overload taking a `UnifiedSpendingKey` is removed, so this breaks
+  source and binary compatibility for callers and for implementers of either interface. The SDK derives the account's
+  spending key from the seed at the ZIP 32 account index the wallet records for `account`, and signs the account's
+  post-quantum (ZIP 333) transparent coins with keys derived from the same seed (librustzcash
+  `SpendingKeys::with_pq_signer`, https://github.com/zcash/librustzcash/pull/3673). Pass the seed the account was
+  derived from; it is copied for the call and the copy is wiped afterwards, and it never reaches a log or an
+  exception. Do not log it either: `FirstClassByteArray.toString()` prints every byte as hex. A hardware-wallet
+  (Ledger, Keystone) or view-only account has no seed, so it keeps building its transactions through a PCZT. The
+  incubator's `Synchronizer.send(spendingKey, account, send)` takes the seed the same way:
+  `send(seed, account, send)`.
+- Payments proposed by `SdkSynchronizer` and `SlipstreamSynchronizer` for an account derived from the wallet's seed
+  may now spend the account's post-quantum transparent coins after its shielded funds
+  (`TransparentSpendPolicy::any_account_pq_receiver`), so `supportsPqSpending` is `true` for both. A proposal for a
+  hardware-wallet or view-only account never selects them. `proposeSendMax` still spends shielded funds only.
+  librustzcash now provisions the post-quantum receivers itself, and registers the spending key of each: when an
+  account is created from the seed, and whenever the wallet database is opened with the seed, on every network
+  (`SdkSynchronizer` and `SlipstreamSynchronizer` open it with the seed whenever their setup carries one), which also
+  registers the key of a stored receiver that has none, such as the receiver at index 0 an earlier build stored; a
+  failure there is logged and never stops the wallet opening. librustzcash requests no post-quantum history below
+  NU8, and the PQ address and the move stay unavailable until NU8 is active. `provisionPqReceivers` runs the
+  same provisioning on demand, including the key of the receiver at index 0 that a wallet provisioned by an earlier
+  build of this SDK holds without it; until then those coins are not selected, so call it once after the update, for
+  example when the wallet is unlocked, if the wallet is not opened with the seed. It derives nothing when
+  nothing is missing, so calling it on every unlock is cheap. `createProposedTransactions(proposal, account, seed)`
+  no longer registers a missing key; it signs with every key the wallet registered for the account.
+  `proposeSendMax` and shielding never include post-quantum funds.
+- `SdkSynchronizer` and `SlipstreamSynchronizer` now fill `TransactionOverview.pqTransparentReceived` from
+  librustzcash's `v_transactions.pq_received`: the value of the post-quantum transparent coins the transaction paid to
+  the account's own post-quantum receivers, so a move to post-quantum is no longer reported as an ordinary shielded
+  send. It is `null` for a transaction that paid none. Before, only `PqMockSynchronizer` filled it.
 - `TransactionPool` has a new `PQ_TRANSPARENT` value, so an exhaustive `when` over it needs a branch.
 - `RustLayerException` has new subclasses, `SingleUseAddressGapLimitReachedException`,
   `QuantumSafeConditionsException` and `ProvisionPqReceiversException`, so an exhaustive `when` over it stops
@@ -215,36 +273,61 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `pqTransparentSpendable` and `pqTransparentPending`,** the post-quantum transparent value the engine reports apart
   from `unshielded`. They have no defaults, so code that constructs one must pass both; this breaks source and binary
   compatibility for it.
-- The Rust backend builds on the unreleased librustzcash NU8 generation (librustzcash `46dd0a78`:
+- The Rust backend builds on the unreleased librustzcash NU8 generation (librustzcash `6727ff87`, the head of the
+  `nu8-optimistic` integration branch:
   `zcash_protocol` 0.12.0, `zcash_keys` 0.18.0, `zcash_primitives` 0.32.0, `zcash_transparent` 0.13.0,
-  `zcash_address` 0.15.0, `zcash_client_backend` 0.25.0, `zcash_client_sqlite` 0.23.0, on the released `orchard`
-  0.17.0, `sapling-crypto` 0.10.0 and `zcash_script` 0.7.0), with
-  `zodl-slipstream` 0.8.0 (zodl-inc/slipstream-internal `e99a72a1`), `pczt_ledger`
-  (zodl-inc/pczt-ledger `e5b54b12`, the merge of pull request #34) and `zcash_voting` (zodl-inc/zcash_voting `bc0ab48c`) taken by
-  `[patch.crates-io]` git revisions. `voting-circuits` and `voting-crypto-deps` (zodl-inc/voting-circuits `80a4a5dd`)
-  and `zakura-wallet-lib` (zodl-inc/zakura-wallet-libraries `a6ed84b8`) come from git the same way. This state must
+  `zcash_address` 0.15.0, `zcash_client_backend` 0.25.0, `zcash_client_sqlite` 0.23.0, `zip321` 0.11.0, on the
+  released `orchard` 0.17.0, `sapling-crypto` 0.10.0 and `zcash_script` 0.7.1), with
+  `zodl-slipstream` 0.8.0, `pczt_ledger` and `zcash_voting` taken by `[patch.crates-io]` git revisions that
+  compile against `6727ff87`. `voting-circuits`, `voting-crypto-deps` and `zakura-wallet-lib` come from git the same way.
+  `zcash_client_sqlite` is built with its `pq-transparent` feature. This state must
   not be released. The pinned crates now carry ZIP 333 post-quantum transparent key derivation, which
   `provisionPqReceivers` uses. The move also brings:
   - Four wallet database migrations from upstream, `address_reservation_expiry`, `transparent_utxo_queue_backfill`,
     `pq_external_addresses` (the addresses table admits post-quantum receivers) and `pq_transparent_coins` (the
     transparent outputs table admits post-quantum coins), run on the first open. Like the earlier one they are
     irreversible: older builds can no longer open a database a build with them has opened.
-  - The wallet stores the coins paid to the account's post-quantum transparent receivers, and upstream counts them in
-    the account's unshielded balance. `SdkSynchronizer` and `SlipstreamSynchronizer` now report them in
-    `AccountBalance.pqTransparent` and leave them out of `AccountBalance.unshielded`, so each coin counts once, as
-    transparent and spendable funds, and never as funds to shield: `proposeShielding` shields only the funds at P2PKH
-    and P2SH receivers. An unconfirmed post-quantum coin counts as `pqTransparent.spendable` as soon as the wallet sees
-    it; `pqTransparent.pending` holds only value an in-flight proposal locks, and `SlipstreamSynchronizer` moves the
-    spendable part to pending while the chain tip is stale, as it does for the shielded pools. The wallet cannot spend
-    post-quantum coins yet (https://github.com/zcash/librustzcash/issues/3540), so a send that needs them fails.
-  - Fetching UTXOs and the transactions of an address from lightwalletd covers only P2PKH and P2SH receivers: a
-    post-quantum receiver has no address lightwalletd can be queried with, so the wallet's requests for one are
-    dropped, as upstream's own sync does.
+  - The wallet stores the coins paid to the account's post-quantum transparent receivers.
+    `SdkSynchronizer` and `SlipstreamSynchronizer` report them in `AccountBalance.pqTransparent` and leave them out of
+    `AccountBalance.unshielded`, so each coin counts once, as transparent and spendable funds, and never as funds to
+    shield: `proposeShielding` shields only the funds at P2PKH and P2SH receivers. The figures are librustzcash's, read
+    as a payment selects coins: a post-quantum coin counts as `pqTransparent.spendable` once it has the default
+    policy's 10 untrusted confirmations, no proposal locks it and the wallet holds the spending key of its receiver;
+    every other post-quantum coin counts as `pqTransparent.pending`. `SlipstreamSynchronizer`
+    moves the spendable part to pending while the chain tip is stale, as it does for the shielded pools. A post-quantum coin
+    below the marginal fee is in neither. Proposals for sends (`proposeTransfer`, `proposeSendMax`,
+    `proposeFulfillingPaymentUri`) do not spend post-quantum coins, so a send that needs them fails with insufficient
+    funds.
+  - UTXO fetches from lightwalletd cover only P2PKH and P2SH receivers. The history of a post-quantum receiver is
+    looked up with lightwalletd's `GetTaddressTransactions`, which is sent the Revision 2 unified address that holds
+    only that receiver (https://github.com/zcash/librustzcash/pull/3669), so the wallet finds the coins paid to it.
+    Each lookup covers the unchecked blocks from NU8 activation, or from where the receiver was last checked, to the
+    chain tip, as librustzcash requests them (https://github.com/zcash/librustzcash/pull/3735); nothing is asked below
+    NU8 or on a network without it. Each lookup covers at most 121 blocks of that range and is recorded before the
+    next one starts; a sync cycle goes on with the receiver's next pending range until its history reaches the tip,
+    a lookup fails, or 500 lookups ran, and the next cycle resumes from there. A response is bounded as Slipstream bounds it: no transaction larger than a
+    block, at most one full block of bytes for each block of the range, each transaction counted as at least 20
+    bytes, and at most 12,100 transactions for a range of more than one block (a single block has no count limit). A
+    response past the count limit is dropped as it arrives and the first half of the range is asked for instead,
+    until a response fits; a response past a byte limit is a failed lookup that records nothing. The response is stored in block order, a funding transaction before its spends in
+    the same block, and only then is the range recorded as checked, so the next sync cycle asks for the blocks after
+    it. The server learns each receiver it is asked about. A
+    server that cannot answer a post-quantum lookup, such as one without post-quantum support, records nothing and
+    does not fail the sync; the same range is asked again in the next cycle. The SDK's lightwalletd bindings do not
+    have `LightdInfo.pqTransparentSupport` yet, so the SDK does not ask the server first. `SlipstreamSynchronizer`
+    does not look up post-quantum history yet.
   - Single-use (swap) transparent addresses: a reservation never expires, because the deposit comes from outside the
     wallet, and a paid address frees its place in the gap only after its payment has 100 confirmations.
   - The same 100-confirmation rule applies to the ephemeral addresses of TEX sends, whose gap limit is 10. An 11th
     TEX payment within about 100 blocks of the first now fails where it used to succeed once the earlier ones were
     mined.
+  - From NU7 librustzcash refuses a transaction over a ZIP 218 shielded action limit of a block. Proposing one fails
+    with `TransactionEncoderException.ProposalTooLargeException`, as a transaction too large for a block does; creating
+    the transactions or a PCZT from one keeps its generic exception, with the reason that
+    `proposalTooLargeReason()` finds attached. librustzcash also checks the limits, and the block size, when
+    proposing a send-max or a move to the PQ address, so `proposeSendMax`, `proposePqMigration` and `getPqMoveFee`
+    throw `ProposalTooLargeException` for one over a limit too, rather than failing only when its transaction is
+    created.
   - Unified addresses whose only receiver is post-quantum: after NU8 a send and a Send Max to one are paid in a
     version 7 transaction. Before NU8 both fail with
     `TransactionEncoderException.ProposalUnsupportedRecipientException`. A payment below
@@ -253,6 +336,10 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `PcztException.CreatePcztFromProposalException`, whose message says a PCZT cannot pay a post-quantum receiver
     yet. There is no typed exception or public accessor for this case; the message is the only signal. Hardware
     wallets cannot carry post-quantum receivers until librustzcash's PCZT format can.
+  - The PCZT signer now takes the wallet's network and refuses a PCZT for another network, or one with an output
+    whose recorded `user_address` is not an address of that network. Applying a Keystone batch signature
+    (`OrchardMigrationSdk.applyKeystoneBatchSignatures`), the Ledger signing session and the shielded-voting
+    delegation signature check it; the Keystone batch passes the synchronizer's network.
   - librustzcash now validates a PCZT when it reads it, and its PCZT roles refuse an invalid one. Every SDK call that
     takes PCZT bytes (`redactPcztForSigner`, `pcztRequiresSaplingProofs`, `addProofsToPczt`,
     `createTransactionFromPczt`, the PCZT transaction id, the Keystone batch and the Ledger signing session) fails
@@ -261,8 +348,8 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - NU8 activates in the Rust layer on mainnet at height 3,685,000 and on testnet at 4,726,000, so transactions
     targeting those heights or later are built for the NU8 consensus branch (`0x42E13092`).
     `ZcashNetwork.nu8ActivationHeight` reads those heights from the Rust layer, so the post-quantum migration entry
-    points see NU8 as active from them; on mainnet `Synchronizer.getQuantumSafeConditions` still reports the network
-    as not supported. A running Orchard to Ironwood migration whose transactions were built for NU7 is interrupted at
+    points see NU8 as active from them. Mainnet is not gated separately: from the NU8 height the post-quantum
+    address, the move and the post-quantum history lookup are available on mainnet as on testnet. A running Orchard to Ironwood migration whose transactions were built for NU7 is interrupted at
     the NU8 height on mainnet too (`MigrationAdvanceStep.InterruptedByNetworkUpgrade`), as it already was on testnet.
   - From NU8, ZIP 317 Revision 3 weighs transparent inputs differently: a legacy input counts 160 bytes per logical
     action instead of 150, a P2PKH input in a version 7 transaction is charged as 151 bytes, and a post-quantum input
@@ -319,9 +406,9 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   device I/O, with the new `LedgerException.UserAddressRefused`, when an output records an address the user entered
   (as `createPcztFromProposal` records the address of each payment) that is not a Zcash address for the network, or
   does not contain the receiver the output pays.
-- The Ledger engine (`pczt_ledger`) comes from zodl-inc/pczt-ledger `e5b54b12`, the merge of pull request #34
-  (https://github.com/zodl-inc/pczt-ledger/pull/34): the firmware pin at Zcash app 3.12.0, built against the same
-  librustzcash revision (`46dd0a78`) as the rest of the backend, with the refusal of unreviewed zero-valued outputs.
+- The Ledger engine (`pczt_ledger`) comes from zodl-inc/pczt-ledger `b3830a47`, the merge of pull request #34
+  (https://github.com/zodl-inc/pczt-ledger/pull/34) moved to librustzcash `766afb2b`: the firmware pin at Zcash app
+  3.12.0, built against the same librustzcash revision (`766afb2b`) as the rest of the backend, with the refusal of unreviewed zero-valued outputs.
   This revision is not released. With it,
   `Synchronizer.signPcztWithLedger` refuses with `LedgerException.TransactionNotSignable`, before any device I/O:
   - a transaction that moves value into the Orchard pool under NU6.3, NU7 or NU8, which close the pool to deposits;

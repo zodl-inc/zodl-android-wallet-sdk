@@ -36,7 +36,7 @@ use crate::{
     send_max::tests::{
         NOTE_VALUE, OUTSIDE_TRANSPARENT, Received, TestWallet, nu8_network, outside_orchard,
         outside_orchard_key, outside_pq_receiver, outside_sapling, post_quantum_only,
-        post_quantum_only_recipient, wallet_with,
+        post_quantum_only_recipient, transparent_only_r2, wallet_with,
     },
     size_bound::TransactionSizeBound,
     system_rng,
@@ -148,6 +148,22 @@ fn addresses_without_a_post_quantum_receiver_are_paid_otherwise() {
             "{kind}"
         );
     }
+}
+
+/// A revision 2 unified address with only a transparent receiver shares the `tutest1` prefix of
+/// a post-quantum-only one, but has no post-quantum receiver to pay.
+#[test]
+fn a_transparent_only_revision_2_address_is_paid_otherwise() {
+    let address = transparent_only_r2(NetworkType::Test);
+    assert!(
+        address.starts_with("tutest1"),
+        "a transparent-including revision 2 address: {address}"
+    );
+
+    assert_eq!(
+        recipient_route(&TEST_NETWORK, &address),
+        RecipientRoute::Other
+    );
 }
 
 #[test]

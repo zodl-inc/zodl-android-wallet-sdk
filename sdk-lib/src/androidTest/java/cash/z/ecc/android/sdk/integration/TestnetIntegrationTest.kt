@@ -11,6 +11,7 @@ import cash.z.ecc.android.sdk.fixture.AccountCreateSetupFixture
 import cash.z.ecc.android.sdk.fixture.AccountFixture
 import cash.z.ecc.android.sdk.internal.Twig
 import cash.z.ecc.android.sdk.model.BlockHeight
+import cash.z.ecc.android.sdk.model.FirstClassByteArray
 import cash.z.ecc.android.sdk.model.Zatoshi
 import cash.z.ecc.android.sdk.model.ZcashNetwork
 import cash.z.ecc.android.sdk.test.ScopedTest
@@ -109,12 +110,6 @@ class TestnetIntegrationTest : ScopedTest() {
 
     private suspend fun sendFunds(): Boolean {
         val account = AccountFixture.new()
-        val spendingKey =
-            DerivationTool.getInstance().deriveUnifiedSpendingKey(
-                seed,
-                synchronizer.network,
-                account.hdAccountIndex!!
-            )
         log("sending to address")
         synchronizer.createProposedTransactions(
             synchronizer.proposeTransfer(
@@ -123,7 +118,8 @@ class TestnetIntegrationTest : ScopedTest() {
                 Zatoshi(10_000L),
                 "first mainnet tx from the SDK"
             ),
-            spendingKey
+            account,
+            FirstClassByteArray(seed)
         )
         return true
     }

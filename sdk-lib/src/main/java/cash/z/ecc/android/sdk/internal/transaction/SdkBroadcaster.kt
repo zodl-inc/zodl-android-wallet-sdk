@@ -1,14 +1,15 @@
 package cash.z.ecc.android.sdk.internal.transaction
 
 import cash.z.ecc.android.sdk.Broadcaster
+import cash.z.ecc.android.sdk.model.Account
 import cash.z.ecc.android.sdk.model.CreatedTransaction
+import cash.z.ecc.android.sdk.model.FirstClassByteArray
 import cash.z.ecc.android.sdk.model.OvkPolicy
 import cash.z.ecc.android.sdk.model.Pczt
 import cash.z.ecc.android.sdk.model.Proposal
 import cash.z.ecc.android.sdk.model.SdkFlags
 import cash.z.ecc.android.sdk.model.TransactionSizeBound
 import cash.z.ecc.android.sdk.model.TransactionSubmitResult
-import cash.z.ecc.android.sdk.model.UnifiedSpendingKey
 import cash.z.ecc.android.sdk.model.ZcashNetwork
 import cash.z.ecc.android.sdk.util.WalletClientFactory
 import co.electriccoin.lightwallet.client.model.LightWalletEndpoint
@@ -25,13 +26,14 @@ internal class SdkBroadcaster(
 ) : Broadcaster {
     override suspend fun createProposedTransactions(
         proposal: Proposal,
-        usk: UnifiedSpendingKey,
+        account: Account,
+        seed: FirstClassByteArray,
         ovkPolicy: OvkPolicy,
         sizeBound: TransactionSizeBound
     ): List<CreatedTransaction> =
         pendingSubmitPlanStore.createAndMarkAwaitingSubmitPlan(isMigration = isMigrationProposal(proposal)) {
             txManager
-                .createProposedTransactions(proposal, usk, ovkPolicy, sizeBound)
+                .createProposedTransactions(proposal, account, seed, ovkPolicy, sizeBound)
                 .map { it.toCreatedTransaction() }
         }
 
@@ -60,9 +62,11 @@ internal class SdkBroadcaster(
 
     // Legacy Synchronizer APIs route through the same plan-store machinery as the public
     // Broadcaster so the sync-loop's resubmit step skips in-flight submits.
+    @Suppress("LongParameterList")
     internal suspend fun createAndSubmitProposedTransactions(
         proposal: Proposal,
-        usk: UnifiedSpendingKey,
+        account: Account,
+        seed: FirstClassByteArray,
         endpoint: LightWalletEndpoint,
         ovkPolicy: OvkPolicy = OvkPolicy.Sender,
         sizeBound: TransactionSizeBound = TransactionSizeBound.CONSENSUS
@@ -70,7 +74,7 @@ internal class SdkBroadcaster(
         pendingSubmitPlanStore
             .createAndMarkAwaitingSubmitPlan(isMigration = isMigrationProposal(proposal)) {
                 txManager
-                    .createProposedTransactions(proposal, usk, ovkPolicy, sizeBound)
+                    .createProposedTransactions(proposal, account, seed, ovkPolicy, sizeBound)
                     .map { it.toCreatedTransaction() }
             }.createSubmitResultFlow { transaction ->
                 recordingEndpointAfterSubmit(transaction, endpoint)

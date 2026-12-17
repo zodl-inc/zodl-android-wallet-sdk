@@ -162,7 +162,8 @@ class FakeRustBackend(
 
     override suspend fun createProposedTransactions(
         proposal: ProposalUnsafe,
-        unifiedSpendingKey: ByteArray,
+        accountUuid: ByteArray,
+        seed: ByteArray,
         discardOvk: Boolean,
         sizeBound: LongArray?
     ): List<ByteArray> {
@@ -270,6 +271,9 @@ class FakeRustBackend(
     override fun isPqTransparentAddr(addr: String): Boolean =
         error("Intentionally not implemented in mocked FakeRustBackend implementation.")
 
+    override fun canReceiveMemo(addr: String): Boolean =
+        error("Intentionally not implemented in mocked FakeRustBackend implementation.")
+
     override suspend fun getCurrentAddress(accountUuid: ByteArray): String {
         error("Intentionally not implemented yet.")
     }
@@ -290,6 +294,20 @@ class FakeRustBackend(
     }
 
     override suspend fun getPqTransparentAddress(accountUuid: ByteArray): String? {
+        error("Intentionally not implemented in mocked FakeRustBackend implementation.")
+    }
+
+    override suspend fun proposePqMove(
+        accountUuid: ByteArray,
+        draws: LongArray
+    ): ProposalUnsafe {
+        error("Intentionally not implemented in mocked FakeRustBackend implementation.")
+    }
+
+    override suspend fun getPqMoveFee(
+        accountUuid: ByteArray,
+        draws: LongArray
+    ): Long {
         error("Intentionally not implemented in mocked FakeRustBackend implementation.")
     }
 
@@ -337,6 +355,21 @@ class FakeRustBackend(
     }
 
     override suspend fun transactionDataRequests(): List<JniTransactionDataRequest> {
+        error("Intentionally not implemented yet.")
+    }
+
+    override suspend fun orderTransactionsForStorage(
+        txs: List<ByteArray>,
+        minedHeights: LongArray
+    ): IntArray {
+        error("Intentionally not implemented yet.")
+    }
+
+    override suspend fun notifyPqHistoryChecked(
+        lookupAddress: String,
+        startHeight: Long,
+        endHeight: Long
+    ): Boolean {
         error("Intentionally not implemented yet.")
     }
 

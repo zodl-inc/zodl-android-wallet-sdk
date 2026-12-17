@@ -51,7 +51,7 @@ data class SlipstreamAccountBalance(
      * (zero-conf shieldable). Leaves out the post-quantum transparent value.
      */
     val unshielded: Long,
-    /** Value at the account's post-quantum transparent receivers that the wallet counts as spendable. */
+    /** Value at the account's post-quantum transparent receivers that librustzcash counts as spendable. */
     val pqTransparentSpendable: Long,
     /** Value at the account's post-quantum transparent receivers that is not spendable yet. */
     val pqTransparentPending: Long

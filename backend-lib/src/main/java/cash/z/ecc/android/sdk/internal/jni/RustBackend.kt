@@ -238,6 +238,34 @@ class RustBackend private constructor(
             )
         }
 
+    override suspend fun proposePqMove(
+        accountUuid: ByteArray,
+        draws: LongArray
+    ): ProposalUnsafe =
+        withContext(SdkDispatchers.DATABASE_IO) {
+            ProposalUnsafe.parse(
+                proposePqMove(
+                    dataDbFile.absolutePath,
+                    accountUuid,
+                    draws,
+                    networkId = networkId
+                )
+            )
+        }
+
+    override suspend fun getPqMoveFee(
+        accountUuid: ByteArray,
+        draws: LongArray
+    ): Long =
+        withContext(SdkDispatchers.DATABASE_IO) {
+            getPqMoveFee(
+                dataDbFile.absolutePath,
+                accountUuid,
+                draws,
+                networkId = networkId
+            )
+        }
+
     override suspend fun getNextAvailableAddress(
         accountUuid: ByteArray,
         receiverFlags: Int
@@ -480,6 +508,26 @@ class RustBackend private constructor(
             ).asList()
         }
 
+    override suspend fun orderTransactionsForStorage(
+        txs: List<ByteArray>,
+        minedHeights: LongArray
+    ): IntArray = orderTransactionsForStorage(txs.toTypedArray(), minedHeights)
+
+    override suspend fun notifyPqHistoryChecked(
+        lookupAddress: String,
+        startHeight: Long,
+        endHeight: Long
+    ): Boolean =
+        withContext(SdkDispatchers.DATABASE_IO) {
+            notifyPqHistoryChecked(
+                dataDbFile.absolutePath,
+                lookupAddress,
+                startHeight,
+                endHeight,
+                networkId = networkId
+            )
+        }
+
     override suspend fun fixWitnesses() =
         withContext(SdkDispatchers.DATABASE_IO) {
             fixWitnesses(
@@ -592,7 +640,8 @@ class RustBackend private constructor(
 
     override suspend fun createProposedTransactions(
         proposal: ProposalUnsafe,
-        unifiedSpendingKey: ByteArray,
+        accountUuid: ByteArray,
+        seed: ByteArray,
         discardOvk: Boolean,
         sizeBound: LongArray?
     ): List<ByteArray> =
@@ -600,7 +649,8 @@ class RustBackend private constructor(
             createProposedTransactions(
                 dataDbFile.absolutePath,
                 proposal.toByteArray(),
-                unifiedSpendingKey,
+                accountUuid,
+                seed,
                 spendParamsPath = saplingSpendFile.absolutePath,
                 outputParamsPath = saplingOutputFile.absolutePath,
                 discardOvk = discardOvk,
@@ -712,6 +762,8 @@ class RustBackend private constructor(
     override fun isValidTexAddr(addr: String) = isValidTexAddress(addr, networkId = networkId)
 
     override fun isPqTransparentAddr(addr: String) = isPqTransparentAddress(addr, networkId = networkId)
+
+    override fun canReceiveMemo(addr: String) = canReceiveMemo(addr, networkId = networkId)
 
     override fun getBranchIdForHeight(height: Long): Long = consensusBranchIdForHeight(height, networkId)
 
@@ -929,6 +981,22 @@ class RustBackend private constructor(
         ): String?
 
         @JvmStatic
+        private external fun proposePqMove(
+            dbDataPath: String,
+            accountUuid: ByteArray,
+            draws: LongArray,
+            networkId: Int
+        ): ByteArray
+
+        @JvmStatic
+        private external fun getPqMoveFee(
+            dbDataPath: String,
+            accountUuid: ByteArray,
+            draws: LongArray,
+            networkId: Int
+        ): Long
+
+        @JvmStatic
         private external fun getNextAvailableAddress(
             dbDataPath: String,
             accountUuid: ByteArray,
@@ -1013,6 +1081,12 @@ class RustBackend private constructor(
 
         @JvmStatic
         private external fun isPqTransparentAddress(
+            addr: String,
+            networkId: Int
+        ): Boolean
+
+        @JvmStatic
+        private external fun canReceiveMemo(
             addr: String,
             networkId: Int
         ): Boolean
@@ -1136,6 +1210,21 @@ class RustBackend private constructor(
         ): Array<JniTransactionDataRequest>
 
         @JvmStatic
+        private external fun orderTransactionsForStorage(
+            txs: Array<ByteArray>,
+            minedHeights: LongArray
+        ): IntArray
+
+        @JvmStatic
+        private external fun notifyPqHistoryChecked(
+            dbDataPath: String,
+            lookupAddress: String,
+            startHeight: Long,
+            endHeight: Long,
+            networkId: Int
+        ): Boolean
+
+        @JvmStatic
         private external fun fixWitnesses(
             dbDataPath: String,
             networkId: Int
@@ -1232,7 +1321,8 @@ class RustBackend private constructor(
         private external fun createProposedTransactions(
             dbDataPath: String,
             proposal: ByteArray,
-            usk: ByteArray,
+            accountUuid: ByteArray,
+            seed: ByteArray,
             spendParamsPath: String,
             outputParamsPath: String,
             discardOvk: Boolean,

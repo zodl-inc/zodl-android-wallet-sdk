@@ -1,6 +1,8 @@
 package cash.z.ecc.android.sdk.internal
 
 import cash.z.ecc.android.sdk.exception.TransactionEncoderException
+import cash.z.ecc.android.sdk.internal.model.JniPqMoveDraws
+import cash.z.ecc.android.sdk.model.AccountBalance
 import cash.z.ecc.android.sdk.model.PqDraw
 import cash.z.ecc.android.sdk.model.TransactionPool
 import cash.z.ecc.android.sdk.model.Zatoshi
@@ -48,3 +50,48 @@ private fun resolveDraw(
 
 private fun invalidSource(pool: TransactionPool): Nothing =
     throw TransactionEncoderException.PqMigrationInvalidSourceException(pool)
+
+/**
+ * The spendable balance of [pool] in this balance, the most [cash.z.ecc.android.sdk.Synchronizer.proposePqMigration]
+ * may draw from it. [TransactionPool.PQ_TRANSPARENT] is never a source, so it has nothing to draw.
+ *
+ * @param unshieldedSpendable the confirmed, unlocked and mature part of [AccountBalance.unshielded], the only
+ * transparent coins the move selects
+ */
+internal fun AccountBalance.pqMoveSpendable(
+    pool: TransactionPool,
+    unshieldedSpendable: Zatoshi
+): Zatoshi =
+    when (pool) {
+        TransactionPool.TRANSPARENT -> unshieldedSpendable
+        TransactionPool.SAPLING -> sapling.available
+        TransactionPool.ORCHARD -> orchard.available
+        TransactionPool.IRONWOOD -> ironwood.available
+        TransactionPool.PQ_TRANSPARENT -> Zatoshi(0)
+    }
+
+/**
+ * Encodes [sources] as the draws the backend's `proposePqMove` and `getPqMoveFee` take (see [JniPqMoveDraws]).
+ *
+ * @throws TransactionEncoderException.PqMigrationInvalidSourceException for [TransactionPool.PQ_TRANSPARENT], which
+ * [validatePqSources] refuses before any call reaches here
+ */
+internal fun Map<TransactionPool, PqDraw>.toJniPqMoveDraws(): LongArray {
+    val draws = LongArray(JniPqMoveDraws.COUNT) { JniPqMoveDraws.OMITTED }
+    forEach { (pool, draw) ->
+        val index =
+            when (pool) {
+                TransactionPool.TRANSPARENT -> JniPqMoveDraws.TRANSPARENT
+                TransactionPool.SAPLING -> JniPqMoveDraws.SAPLING
+                TransactionPool.ORCHARD -> JniPqMoveDraws.ORCHARD
+                TransactionPool.IRONWOOD -> JniPqMoveDraws.IRONWOOD
+                TransactionPool.PQ_TRANSPARENT -> invalidSource(pool)
+            }
+        draws[index] =
+            when (draw) {
+                PqDraw.All -> JniPqMoveDraws.ALL
+                is PqDraw.Amount -> draw.value.value
+            }
+    }
+    return draws
+}

@@ -44,6 +44,25 @@ fn an_oversized_transaction_is_classified_as_too_large() {
     );
 }
 
+/// From NU7 upstream refuses a transaction over a ZIP 218 shielded action limit; no block could
+/// hold it, so the SDK reports it as the typed "too large" rejection.
+#[test]
+fn a_transaction_over_a_zip_218_action_limit_is_classified_as_too_large() {
+    let over_limit = || {
+        let exceeded = zcash_protocol::zip218::ShieldedCounts::new(0, 0, 331, 0, 0)
+            .check_transaction_limits()
+            .expect_err("331 Orchard actions exceed the ZIP 218 limit");
+        ProposalError::ShieldedActionLimitExceeded(exceeded)
+    };
+    let error: BackendError = DataApiError::Proposal(over_limit());
+
+    assert_eq!(classify(error), ProposalRejection::TransactionTooLarge);
+    assert_eq!(
+        classify_proposal_error(over_limit()),
+        ProposalRejection::TransactionTooLarge
+    );
+}
+
 #[test]
 fn an_unpayable_recipient_is_classified_as_unsupported() {
     let st = funded_wallet(Received::Orchard);

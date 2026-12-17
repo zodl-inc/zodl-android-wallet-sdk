@@ -6,6 +6,7 @@ import cash.z.ecc.android.sdk.ext.masked
 import cash.z.ecc.android.sdk.internal.SaplingParamFetcher
 import cash.z.ecc.android.sdk.internal.Twig
 import cash.z.ecc.android.sdk.internal.TypesafeBackend
+import cash.z.ecc.android.sdk.internal.ext.asSeedSpendException
 import cash.z.ecc.android.sdk.internal.ext.toProposalException
 import cash.z.ecc.android.sdk.internal.jni.ProposalAnchorNotFoundException
 import cash.z.ecc.android.sdk.internal.model.EncodedTransaction
@@ -13,13 +14,13 @@ import cash.z.ecc.android.sdk.internal.repository.DerivedDataRepository
 import cash.z.ecc.android.sdk.model.Account
 import cash.z.ecc.android.sdk.model.AccountUuid
 import cash.z.ecc.android.sdk.model.BlockHeight
+import cash.z.ecc.android.sdk.model.FirstClassByteArray
 import cash.z.ecc.android.sdk.model.MemoContent
 import cash.z.ecc.android.sdk.model.OvkPolicy
 import cash.z.ecc.android.sdk.model.Pczt
 import cash.z.ecc.android.sdk.model.Proposal
 import cash.z.ecc.android.sdk.model.RecipientAddress
 import cash.z.ecc.android.sdk.model.TransactionSizeBound
-import cash.z.ecc.android.sdk.model.UnifiedSpendingKey
 import cash.z.ecc.android.sdk.model.Zatoshi
 import kotlin.coroutines.cancellation.CancellationException
 
@@ -203,12 +204,17 @@ internal class TransactionEncoderImpl(
      */
     @Throws(
         TransactionEncoderException.AnchorNotFoundException::class,
+        TransactionEncoderException.SeedMismatchException::class,
+        TransactionEncoderException.AccountNotSeedDerivedException::class,
+        TransactionEncoderException.PqSpendingKeyUnavailableException::class,
+        TransactionEncoderException.PqSigningFailedException::class,
         TransactionEncoderException.TransactionNotCreatedException::class,
         TransactionEncoderException.TransactionNotFoundException::class,
     )
     override suspend fun createProposedTransactions(
         proposal: Proposal,
-        usk: UnifiedSpendingKey,
+        account: Account,
+        seed: FirstClassByteArray,
         ovkPolicy: OvkPolicy,
         sizeBound: TransactionSizeBound
     ): List<EncodedTransaction> {
@@ -222,7 +228,7 @@ internal class TransactionEncoderImpl(
                     saplingParamFetcher.forceDownload()
                     Twig.debug { "params exist! attempting to send..." }
                 }
-                backend.createProposedTransactions(proposal, usk, ovkPolicy, sizeBound)
+                backend.createProposedTransactions(proposal, account, seed, ovkPolicy, sizeBound)
             }.onFailure {
                 Twig.error(it) { "Caught exception while creating transaction." }
             }.onSuccess { result ->
@@ -230,6 +236,7 @@ internal class TransactionEncoderImpl(
             }.getOrElse {
                 if (it is CancellationException) throw it
                 throw it.asAnchorNotFoundException()
+                    ?: it.asSeedSpendException()
                     ?: TransactionEncoderException.TransactionNotCreatedException(it)
             }
 

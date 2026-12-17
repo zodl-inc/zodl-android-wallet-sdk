@@ -3,6 +3,7 @@ package cash.z.ecc.android.sdk.internal.model
 import cash.z.ecc.android.sdk.model.AccountBalance
 import cash.z.ecc.android.sdk.model.AccountUuid
 import cash.z.ecc.android.sdk.model.BlockHeight
+import cash.z.ecc.android.sdk.model.Zatoshi
 
 internal data class WalletSummary(
     val accountBalances: Map<AccountUuid, AccountBalance>,
@@ -12,7 +13,12 @@ internal data class WalletSummary(
     val recoveryProgress: RecoveryProgress?,
     val nextSaplingSubtreeIndex: UInt,
     val nextOrchardSubtreeIndex: UInt,
-    val nextIronwoodSubtreeIndex: UInt
+    val nextIronwoodSubtreeIndex: UInt,
+    /**
+     * The confirmed, unlocked and mature part of each account's [AccountBalance.unshielded], the most a post-quantum
+     * move can draw from the transparent pool.
+     */
+    val unshieldedSpendable: Map<AccountUuid, Zatoshi> = emptyMap()
 ) {
     companion object {
         fun new(jni: JniWalletSummary): WalletSummary =
@@ -28,7 +34,12 @@ internal data class WalletSummary(
                 recoveryProgress = RecoveryProgress.new(jni),
                 nextSaplingSubtreeIndex = jni.nextSaplingSubtreeIndex.toUInt(),
                 nextOrchardSubtreeIndex = jni.nextOrchardSubtreeIndex.toUInt(),
-                nextIronwoodSubtreeIndex = jni.nextIronwoodSubtreeIndex.toUInt()
+                nextIronwoodSubtreeIndex = jni.nextIronwoodSubtreeIndex.toUInt(),
+                unshieldedSpendable =
+                    jni.accountBalances.associateBy(
+                        { AccountUuid.new(it.accountUuid) },
+                        { Zatoshi(it.unshieldedSpendable) }
+                    )
             )
     }
 }

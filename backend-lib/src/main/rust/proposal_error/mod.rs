@@ -35,7 +35,8 @@ pub(crate) enum ProposalRejection {
         required: Zatoshis,
     },
     /// The transaction would exceed the maximum size of a block, because it spends too many
-    /// notes.
+    /// notes, or, from NU7, a ZIP 218 shielded action limit of a block
+    /// (`ProposalError::ShieldedActionLimitExceeded`).
     TransactionTooLarge,
     /// A transaction of the proposal exceeds a count limit of the
     /// [`crate::size_bound::TransactionSizeBound`] the caller asked for, below consensus.
@@ -177,6 +178,9 @@ where
 pub(crate) fn classify_proposal_error(error: ProposalError) -> ProposalRejection {
     match error {
         ProposalError::TransactionTooLarge { .. } => ProposalRejection::TransactionTooLarge,
+        // ZIP 218 caps the shielded actions of a block, so no block can hold such a
+        // transaction either.
+        ProposalError::ShieldedActionLimitExceeded(_) => ProposalRejection::TransactionTooLarge,
         ProposalError::Zip321(error) => classify_zip321_error(error),
         // A post-quantum receiver is payable only by a version 7 transaction, and upstream raises
         // this once NU8 is active for a proposal pinned to another version. The wallet never pins

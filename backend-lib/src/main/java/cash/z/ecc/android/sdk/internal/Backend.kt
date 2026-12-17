@@ -86,17 +86,25 @@ interface Backend {
     ): ProposalUnsafe
 
     /**
-     * Creates and stores the transactions of [proposal].
+     * Creates and stores the transactions of [proposal], made for the account [accountUuid], with the keys [seed]
+     * derives for that account: its spending key at the account's ZIP 32 index, and the post-quantum keys (ZIP 333)
+     * of the post-quantum transparent coins the proposal spends. [seed] must be the seed the account was derived
+     * from; the native side erases its copy before it returns and never logs it.
      *
      * @param discardOvk when `true`, the transactions are created with no outgoing viewing key,
      * so their outputs cannot be recovered by anyone holding the account's keys. Otherwise the
      * account's own OVK is used.
      * @param sizeBound the transaction size bound the proposal must stay within, as
      * `TransactionSizeBound`'s backend encoding: `null` for consensus alone.
+     *
+     * @throws cash.z.ecc.android.sdk.internal.jni.SeedSpendException when [seed] is not the account's, the account
+     * records no seed derivation, or a post-quantum input cannot be signed
+     * @throws RuntimeException as a common indicator of any other failure
      */
     suspend fun createProposedTransactions(
         proposal: ProposalUnsafe,
-        unifiedSpendingKey: ByteArray,
+        accountUuid: ByteArray,
+        seed: ByteArray,
         discardOvk: Boolean = false,
         sizeBound: LongArray? = null
     ): List<ByteArray>
@@ -295,6 +303,16 @@ interface Backend {
     @Throws(RuntimeException::class)
     fun isPqTransparentAddr(addr: String): Boolean
 
+    /**
+     * Returns `true` when [addr] is an address for this backend's network that can receive a memo, by core's
+     * `ZcashAddress::can_receive_memo`: a Sapling address, or a unified address with a Sapling or an Orchard receiver.
+     * Text that is not an address for the network returns `false` instead of throwing.
+     *
+     * @throws RuntimeException as a common indicator of the operation failure
+     */
+    @Throws(RuntimeException::class)
+    fun canReceiveMemo(addr: String): Boolean
+
     @Throws(RuntimeException::class)
     suspend fun getCurrentAddress(accountUuid: ByteArray): String
 
@@ -308,8 +326,8 @@ interface Backend {
 
     /**
      * Returns the conditions for the move to a post-quantum (Quantum Safe) address to be available for the account:
-     * whether it is derived from the wallet's seed, whether NU8 is active at the block after the wallet's chain tip,
-     * and whether the network is not mainnet.
+     * whether it is derived from the wallet's seed, and whether NU8 is active at the block after the wallet's chain
+     * tip.
      *
      * @throws RuntimeException when the account is not in the wallet, or the wallet cannot be read
      */
@@ -342,6 +360,37 @@ interface Backend {
      */
     @Throws(RuntimeException::class)
     suspend fun getPqTransparentAddress(accountUuid: ByteArray): String?
+
+    /**
+     * Proposes moving funds of the account to its own post-quantum address in one transaction, the fee taken from
+     * the payment. [draws] holds one draw per source pool as [cash.z.ecc.android.sdk.internal.model.JniPqMoveDraws]
+     * describes.
+     *
+     * @throws cash.z.ecc.android.sdk.internal.jni.PqMoveRejectedException when the move is refused for one of its
+     * reasons
+     * @throws RuntimeException when the account is not in the wallet, [draws] are malformed, or the wallet cannot be
+     * read
+     */
+    @Throws(RuntimeException::class)
+    suspend fun proposePqMove(
+        accountUuid: ByteArray,
+        draws: LongArray
+    ): ProposalUnsafe
+
+    /**
+     * Returns the fee in zatoshis that [proposePqMove] would charge for the same arguments, also when that fee would
+     * leave nothing to arrive.
+     *
+     * @throws cash.z.ecc.android.sdk.internal.jni.PqMoveRejectedException when the move is refused for one of its
+     * reasons
+     * @throws RuntimeException when the account is not in the wallet, [draws] are malformed, or the wallet cannot be
+     * read
+     */
+    @Throws(RuntimeException::class)
+    suspend fun getPqMoveFee(
+        accountUuid: ByteArray,
+        draws: LongArray
+    ): Long
 
     @Throws(RuntimeException::class)
     suspend fun getNextAvailableAddress(
@@ -493,6 +542,33 @@ interface Backend {
      */
     @Throws(RuntimeException::class)
     suspend fun transactionDataRequests(): List<JniTransactionDataRequest>
+
+    /**
+     * The positions of [txs], mined at [minedHeights] (`-1` for a transaction in the mempool), in the order a
+     * post-quantum history response must be stored in: by increasing height, and within one block each transaction
+     * after the transactions whose outputs it spends.
+     *
+     * @throws RuntimeException if the two arrays differ in length, a height is invalid, or a transaction does not parse
+     */
+    @Throws(RuntimeException::class)
+    suspend fun orderTransactionsForStorage(
+        txs: List<ByteArray>,
+        minedHeights: LongArray
+    ): IntArray
+
+    /**
+     * Records that the post-quantum history request for [lookupAddress] over the blocks from [startHeight] up to but
+     * excluding [endHeight] has been evaluated, with its whole response stored in [orderTransactionsForStorage] order.
+     *
+     * @return whether the request was still pending and its progress recorded
+     * @throws RuntimeException as a common indicator of the operation failure
+     */
+    @Throws(RuntimeException::class)
+    suspend fun notifyPqHistoryChecked(
+        lookupAddress: String,
+        startHeight: Long,
+        endHeight: Long
+    ): Boolean
 
     /**
      * This function calls `check_witnesses` and `queue_rescans` from the underlying librustzcash internally. This

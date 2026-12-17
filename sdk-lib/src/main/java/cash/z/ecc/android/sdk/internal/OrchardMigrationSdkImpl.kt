@@ -576,6 +576,7 @@ internal class OrchardMigrationSdkImpl(
         gatedLoggedRead("applyKeystoneBatchSignatures") {
             migrationBackend
                 .applyKeystoneBatchSignatures(
+                    network,
                     splitUnsignedPczt?.toByteArray(),
                     transferUnsignedPczts.map(Pczt::toByteArray).toTypedArray(),
                     batchSignResponse,

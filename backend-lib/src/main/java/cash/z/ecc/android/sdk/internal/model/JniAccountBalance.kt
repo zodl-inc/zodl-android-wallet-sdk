@@ -35,10 +35,13 @@ import cash.z.ecc.android.sdk.internal.jni.JNI_ACCOUNT_UUID_BYTES_SIZE
  *        including unconfirmed funds, that must be shielded before use. It leaves out the
  *        funds at the account's post-quantum transparent receivers, which the two
  *        `pqTransparent` values report.
+ * @param unshieldedSpendable The part of [unshieldedBalance] that is confirmed, unlocked and
+ *        mature, which a post-quantum move can spend.
  * @param pqTransparentSpendable The value at the account's post-quantum transparent
- *        receivers that the wallet counts as spendable.
- * @param pqTransparentPending The value at the account's post-quantum transparent
- *        receivers that is not spendable yet.
+ *        receivers that a payment can select: unlocked coins with the untrusted confirmations
+ *        of the policy, at a receiver whose spending key the wallet holds.
+ * @param pqTransparentPending The rest of the value at the account's post-quantum transparent
+ *        receivers, which is not spendable yet.
  * @throws IllegalArgumentException if the values are inconsistent.
  */
 @Keep
@@ -58,6 +61,7 @@ class JniAccountBalance(
     val ironwoodValuePending: Long,
     val ironwoodLockedBalance: Long,
     val unshieldedBalance: Long,
+    val unshieldedSpendable: Long,
     val pqTransparentSpendable: Long,
     val pqTransparentPending: Long,
 ) {
@@ -103,6 +107,9 @@ class JniAccountBalance(
         }
         require(unshieldedBalance >= MIN_INCLUSIVE) {
             "Unshielded balance $unshieldedBalance must by equal or above $MIN_INCLUSIVE"
+        }
+        require(unshieldedSpendable >= MIN_INCLUSIVE) {
+            "Unshielded spendable $unshieldedSpendable must by equal or above $MIN_INCLUSIVE"
         }
         require(pqTransparentSpendable >= MIN_INCLUSIVE) {
             "PQ transparent spendable $pqTransparentSpendable must by equal or above $MIN_INCLUSIVE"

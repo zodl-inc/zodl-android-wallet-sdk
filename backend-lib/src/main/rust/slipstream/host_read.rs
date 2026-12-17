@@ -34,7 +34,7 @@ const JNI_RAW_TX: &str = "com/zodl/slipstream/model/SlipstreamRawTransaction";
 const JNI_TX_OUTPUT_ROW: &str = "com/zodl/slipstream/model/SlipstreamTxOutputRow";
 const JNI_RESUBMISSION_ROW: &str = "com/zodl/slipstream/model/SlipstreamResubmissionRow";
 
-const TX_ROW_CTOR: &str = "([BLjava/lang/Long;Ljava/lang/Long;Ljava/lang/Long;[BJJJLjava/lang/Long;ZIIILjava/lang/Long;ZLjava/lang/Long;IILjava/lang/Long;Ljava/lang/Long;)V";
+const TX_ROW_CTOR: &str = "([BLjava/lang/Long;Ljava/lang/Long;Ljava/lang/Long;[BJJJLjava/lang/Long;ZIIILjava/lang/Long;ZLjava/lang/Long;IILjava/lang/Long;Ljava/lang/Long;J)V";
 const RAW_TX_CTOR: &str = "([BJ)V";
 const TX_OUTPUT_ROW_CTOR: &str = "([BIILjava/lang/String;[B)V";
 const RESUBMISSION_ROW_CTOR: &str = "([B[B)V";
@@ -69,6 +69,10 @@ struct TxRow {
     /// `v_transactions.trust_status` (`transactions.trust_status`): `Some(1)` when the wallet
     /// explicitly trusts the transaction (ZIP 315); NULL is preserved through the boundary.
     trust_status: Option<i64>,
+    /// `v_transactions.pq_received`: the gross value, in zatoshis, of the account's post-quantum
+    /// transparent coins this transaction created, that is what it paid to the account's own PQ
+    /// receivers; 0 when it paid none. Appended after `trust_status`.
+    pq_received: i64,
 }
 
 impl TxRow {
@@ -94,6 +98,7 @@ impl TxRow {
             spent_note_count: row.get::<_, Option<i32>>(17)?.unwrap_or(0),
             pool_crossing_value: row.get(18)?,
             trust_status: row.get(19)?,
+            pq_received: row.get(20)?,
         })
     }
 }
@@ -188,6 +193,7 @@ fn tx_row_object<'local>(env: &mut JNIEnv<'local>, row: &TxRow) -> anyhow::Resul
             JValue::Int(row.spent_note_count),
             JValue::Object(&pool_crossing_value),
             JValue::Object(&trust_status),
+            JValue::Long(row.pq_received),
         ],
     )?)
 }
@@ -266,7 +272,8 @@ const PENDING_MIGRATION_TX_SOURCE_SQL: &str = "(\
     SELECT account_uuid, mined_height, txid, tx_index, expiry_height, raw, \
            account_balance_delta, total_spent, total_received, fee_paid, has_change, \
            sent_note_count, received_note_count, memo_count, block_time, is_shielding, \
-           expired_unmined, zip318_kind, spent_note_count, pool_crossing_value, trust_status \
+           expired_unmined, zip318_kind, spent_note_count, pool_crossing_value, trust_status, \
+           pq_received \
       FROM v_transactions \
      UNION ALL \
     SELECT vmt.account_uuid AS account_uuid, NULL AS mined_height, vmt.txid AS txid, \
@@ -279,7 +286,8 @@ const PENDING_MIGRATION_TX_SOURCE_SQL: &str = "(\
            (vmt.expiry_height BETWEEN 1 AND (SELECT MAX(blocks.height) FROM blocks)) \
                AS expired_unmined, \
            vmt.zip318_kind AS zip318_kind, vmt.spent_note_count AS spent_note_count, \
-           vmt.pool_crossing_value AS pool_crossing_value, NULL AS trust_status \
+           vmt.pool_crossing_value AS pool_crossing_value, NULL AS trust_status, \
+           0 AS pq_received \
       FROM v_migration_transactions vmt \
      WHERE vmt.state = 'proved')";
 
@@ -375,11 +383,10 @@ mod list_transactions_sql_tests {
     #[test]
     fn zip318_kind_and_pending_migrations_flags_are_independent() {
         let sql = list_transactions_sql(false, false, false, true);
-        assert!(
-            sql.contains(
-                ", 0, tx.spent_note_count, tx.pool_crossing_value, tx.trust_status FROM ("
-            )
-        );
+        assert!(sql.contains(
+            ", 0, tx.spent_note_count, tx.pool_crossing_value, tx.trust_status, \
+                 tx.pq_received FROM ("
+        ));
         assert!(sql.contains("FROM v_migration_transactions vmt"));
         assert!(sql.contains("WHERE vmt.state = 'proved'"));
     }
@@ -392,7 +399,8 @@ mod list_transactions_sql_tests {
              tx.account_balance_delta, tx.total_spent, tx.total_received, tx.fee_paid, \
              tx.has_change, tx.sent_note_count, tx.received_note_count, tx.memo_count, \
              tx.block_time, tx.is_shielding, tx.expired_unmined, tx.zip318_kind, \
-             tx.spent_note_count, tx.pool_crossing_value, tx.trust_status FROM ("
+             tx.spent_note_count, tx.pool_crossing_value, tx.trust_status, tx.pq_received \
+             FROM ("
         ));
         assert!(sql.contains("FROM v_migration_transactions vmt"));
         assert!(sql.contains("WHERE vmt.state = 'proved'"));
@@ -461,6 +469,37 @@ mod list_transactions_execution_tests {
         assert_eq!(pending.trust_status, None);
         assert_eq!(pending.spent_note_count, 2);
         assert_eq!(pending.pool_crossing_value, Some(100_000));
+        assert_eq!(pending.pq_received, 0);
+    }
+
+    #[test]
+    fn pq_received_is_carried_for_a_move_to_the_accounts_own_pq_receiver() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE VIEW v_transactions AS
+             SELECT X'aa' AS txid, 100 AS mined_height, 0 AS expiry_height, 1 AS tx_index,
+                    NULL AS raw, -10_000 AS account_balance_delta, 60_000 AS total_spent,
+                    50_000 AS total_received, 10_000 AS fee_paid, 0 AS has_change,
+                    0 AS sent_note_count, 0 AS received_note_count, 0 AS memo_count,
+                    1_700_000_000 AS block_time, 0 AS is_shielding, 0 AS expired_unmined,
+                    0 AS zip318_kind, X'cc' AS account_uuid, 1 AS spent_note_count,
+                    NULL AS pool_crossing_value, 1 AS trust_status, 50_000 AS pq_received
+             UNION ALL
+             SELECT X'bb', 99, 0, 0, NULL, -20_000, 20_000, 0, 10_000, 0, 1, 0, 0,
+                    1_699_999_000, 0, 0, 0, X'cc', 1, NULL, 1, 0;",
+        )
+        .unwrap();
+        let sql = list_transactions_sql(false, false, true, false);
+        let mut stmt = conn.prepare(&sql).unwrap();
+        let rows: Vec<TxRow> = stmt
+            .query_map([], |row| Ok(TxRow::from_row(row).unwrap()))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        let pq_move = rows.iter().find(|r| r.tx_id == vec![0xaa]).unwrap();
+        assert_eq!(pq_move.pq_received, 50_000);
+        let ordinary = rows.iter().find(|r| r.tx_id == vec![0xbb]).unwrap();
+        assert_eq!(ordinary.pq_received, 0);
     }
 
     #[test]
@@ -474,7 +513,7 @@ mod list_transactions_execution_tests {
                     0 AS sent_note_count, 1 AS received_note_count, 0 AS memo_count,
                     1_700_000_000 AS block_time, 0 AS is_shielding, 0 AS expired_unmined,
                     0 AS zip318_kind, X'cc' AS account_uuid, NULL AS spent_note_count,
-                    NULL AS pool_crossing_value, NULL AS trust_status;",
+                    NULL AS pool_crossing_value, NULL AS trust_status, 0 AS pq_received;",
         )
         .unwrap();
         let sql = list_transactions_sql(false, false, true, false);
@@ -502,7 +541,7 @@ mod list_transactions_execution_tests {
                     1 AS sent_note_count, 0 AS received_note_count, 0 AS memo_count,
                     1_700_000_000 AS block_time, 0 AS is_shielding, 0 AS expired_unmined,
                     3 AS zip318_kind, X'cc' AS account_uuid, 1 AS spent_note_count,
-                    NULL AS pool_crossing_value, 1 AS trust_status;
+                    NULL AS pool_crossing_value, 1 AS trust_status, 0 AS pq_received;
              CREATE TABLE blocks (height INTEGER PRIMARY KEY);
              INSERT INTO blocks (height) VALUES (500);
              CREATE TABLE v_migration_transactions_fixture (
@@ -553,7 +592,7 @@ mod list_transactions_execution_tests {
                     1 AS sent_note_count, 0 AS received_note_count, 0 AS memo_count,
                     1_700_000_000 AS block_time, 0 AS is_shielding, 0 AS expired_unmined,
                     3 AS zip318_kind, X'cc' AS account_uuid, 1 AS spent_note_count,
-                    NULL AS pool_crossing_value, 1 AS trust_status;
+                    NULL AS pool_crossing_value, 1 AS trust_status, 0 AS pq_received;
              CREATE TABLE blocks (height INTEGER PRIMARY KEY);
              INSERT INTO blocks (height) VALUES (500);
              CREATE TABLE v_migration_transactions_fixture (
@@ -684,7 +723,8 @@ fn list_transactions_sql(
          tx.account_balance_delta, tx.total_spent, tx.total_received, tx.fee_paid, \
          tx.has_change, tx.sent_note_count, tx.received_note_count, tx.memo_count, \
          tx.block_time, tx.is_shielding, tx.expired_unmined, {zip318_kind_projection}, \
-         tx.spent_note_count, tx.pool_crossing_value, tx.trust_status FROM {table_name} AS tx",
+         tx.spent_note_count, tx.pool_crossing_value, tx.trust_status, tx.pq_received \
+         FROM {table_name} AS tx",
     );
     if is_recovering {
         sql.push_str(&format!(

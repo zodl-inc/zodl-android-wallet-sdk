@@ -4,8 +4,11 @@ package com.zodl.slipstream.internal.spend
 
 import cash.z.ecc.android.sdk.Broadcaster
 import cash.z.ecc.android.sdk.internal.Backend
+import cash.z.ecc.android.sdk.internal.ext.asSeedSpendException
 import cash.z.ecc.android.sdk.internal.ext.clearContents
+import cash.z.ecc.android.sdk.internal.jni.SeedSpendException
 import cash.z.ecc.android.sdk.internal.transaction.submitTransaction
+import cash.z.ecc.android.sdk.model.Account
 import cash.z.ecc.android.sdk.model.CreatedTransaction
 import cash.z.ecc.android.sdk.model.FirstClassByteArray
 import cash.z.ecc.android.sdk.model.OvkPolicy
@@ -14,7 +17,6 @@ import cash.z.ecc.android.sdk.model.Proposal
 import cash.z.ecc.android.sdk.model.SdkFlags
 import cash.z.ecc.android.sdk.model.TransactionSizeBound
 import cash.z.ecc.android.sdk.model.TransactionSubmitResult
-import cash.z.ecc.android.sdk.model.UnifiedSpendingKey
 import cash.z.ecc.android.sdk.model.ZcashNetwork
 import cash.z.ecc.android.sdk.model.toBackendEncoding
 import cash.z.ecc.android.sdk.util.WalletClientFactory
@@ -69,22 +71,26 @@ internal class SlipstreamBroadcaster(
      */
     override suspend fun createProposedTransactions(
         proposal: Proposal,
-        usk: UnifiedSpendingKey,
+        account: Account,
+        seed: FirstClassByteArray,
         ovkPolicy: OvkPolicy,
         sizeBound: TransactionSizeBound
     ): List<CreatedTransaction> {
         ensureSaplingParamsFor(backend, proposal, ensureSaplingParams)
-        val uskBytes = usk.copyBytes()
+        val seedBytes = seed.byteArray.copyOf()
         val txIds =
             try {
                 backend.createProposedTransactions(
                     proposal.toUnsafe(),
-                    uskBytes,
+                    account.accountUuid.value,
+                    seedBytes,
                     discardOvk = ovkPolicy == OvkPolicy.Discard,
                     sizeBound = sizeBound.toBackendEncoding()
                 )
+            } catch (e: SeedSpendException) {
+                throw e.asSeedSpendException() ?: e
             } finally {
-                uskBytes.clearContents()
+                seedBytes.clearContents()
             }
         val isMigration = planStore.migrationMarks.isMigrationProposal(proposal)
         val created =

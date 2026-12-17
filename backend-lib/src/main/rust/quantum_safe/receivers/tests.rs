@@ -1,9 +1,12 @@
-//! Tests for [`super::provision_pq_receivers`] and [`super::pq_address`].
+//! Tests for [`super::provision_pq_receivers`] and [`super::pq_address`], and for the
+//! provisioning librustzcash does on its own that they rely on.
 //!
 //! The wallets are `zcash_client_backend`'s synthetic test wallets on a network where NU8 is
-//! active, with one account derived from the test seed.
+//! active, with one account derived from the test seed, which librustzcash provisions when it
+//! creates the account.
 
 use secrecy::{ExposeSecret, SecretVec};
+use transparent::bundle::pq::{Scheme, bonsai::KeyMode};
 use zcash_client_backend::{
     data_api::{
         AccountBirthday, AccountPurpose, WalletTest,
@@ -12,13 +15,17 @@ use zcash_client_backend::{
     wallet::OvkPolicy,
 };
 use zcash_client_sqlite::AccountUuid;
-use zcash_keys::address::Address;
+use zcash_keys::{
+    address::Address,
+    keys::transparent::pq::{PqKeyOrigin, SeedPqSigner, pq_receiver},
+};
 use zcash_protocol::consensus::{Network, NetworkType};
+use zip32::Scope;
 
 use super::*;
 use crate::{
     proving::NoSaplingProver,
-    quantum_safe::tests::{network_with_nu8_at, scanned_wallet},
+    quantum_safe::tests::{AsMainnet, network_with_nu8_at, scanned_wallet},
     send_max::tests::{
         NOTE_VALUE, Received, TestWallet, nu8_network, propose_max_to, unscanned_wallet,
         wallet_with,
@@ -66,49 +73,140 @@ fn derived_receiver(st: &TestWallet, index: u32) -> zcash_address::unified::PqP2
     pq_receiver(&signer.public_key(&origin).unwrap())
 }
 
-/// The ZIP 32 index of the test account and the receivers its wallet requests, read as
-/// [`provision_pq_receivers`] reads them before deriving.
-fn pending(st: &TestWallet) -> (zip32::AccountId, PqReceiverRequest<AccountUuid>) {
-    pending_request(
-        st.wallet().db(),
+/// Whether the key of index zero of `account` is registered.
+fn key_registered_for(st: &mut TestWallet, account: AccountUuid) -> Option<bool> {
+    st.wallet_mut()
+        .db_mut()
+        .transactionally_with_extension(|_, ext| index_zero_key_registered(ext, account))
+        .unwrap()
+}
+
+/// Whether the key of index zero of the test account is registered.
+fn key_registered(st: &mut TestWallet) -> Option<bool> {
+    let account = seed_account(st);
+    key_registered_for(st, account)
+}
+
+/// Drops the registered key of the receiver at index zero, as a wallet provisioned before the SDK
+/// registered that key holds the receiver.
+fn drop_index_zero_key(st: &mut TestWallet) {
+    let changed = st
+        .wallet()
+        .conn()
+        .execute(
+            "UPDATE addresses SET pq_public_key = NULL, pq_key_mode = NULL
+             WHERE pq_key_index = 0",
+            [],
+        )
+        .unwrap();
+    assert_eq!(
+        changed, 1,
+        "the test wallet holds one post-quantum receiver"
+    );
+}
+
+/// Imports account 1 of the test seed from its viewing key, with the seed derivation recorded, so
+/// that no seed reaches the wallet when the account is added and its receivers are not stored.
+fn import_account_without_receivers(st: &mut TestWallet) -> AccountUuid {
+    let seed = test_seed(st);
+    let account_index = zip32::AccountId::try_from(1).unwrap();
+    let ufvk = zcash_keys::keys::UnifiedSpendingKey::from_seed(
         &nu8_network(),
-        seed_account(st),
-        &test_seed(st),
+        seed.expose_secret(),
+        account_index,
     )
     .unwrap()
-    .expect("a fresh account lacks its receivers")
+    .to_unified_full_viewing_key();
+    let fingerprint = zip32::fingerprint::SeedFingerprint::from_seed(seed.expose_secret()).unwrap();
+    let birthday: AccountBirthday = st.test_account().unwrap().birthday().clone();
+    st.wallet_mut()
+        .import_account_ufvk(
+            "without receivers",
+            &ufvk,
+            &birthday,
+            AccountPurpose::Spending {
+                derivation: Some(zcash_client_backend::data_api::Zip32Derivation::new(
+                    fingerprint,
+                    account_index,
+                )),
+            },
+            None,
+        )
+        .unwrap()
+        .id()
 }
 
-/// The receivers of the test account at every index of `indices`, derived from the test seed.
-fn derived_for(st: &TestWallet, indices: &RangeInclusive<PqKeyIndex>) -> DerivedReceivers {
-    let network = nu8_network();
-    let deriver = Deriver::new(test_seed(st), &network, zip32::AccountId::ZERO).unwrap();
-    let mut derived = DerivedReceivers::new();
-    deriver.derive_missing(indices, &mut derived).unwrap();
-    derived
+/// librustzcash stores the receivers of an account it creates from the seed, and registers their
+/// keys, so a seed account is provisioned before the SDK asks for anything.
+#[test]
+fn upstream_provisions_a_new_seed_account() {
+    let mut st = scanned_wallet();
+
+    assert!(!missing_receivers(&st));
+    assert_eq!(key_registered(&mut st), Some(true));
+    assert_eq!(
+        address(&mut st).unwrap().and_then(|a| a.pq_p2sh().cloned()),
+        Some(derived_receiver(&st, 0))
+    );
 }
 
-/// Runs the storing transaction of [`provision_pq_receivers`] with the receivers in `derived`.
-fn store(st: &mut TestWallet, derived: &mut DerivedReceivers) -> Result<(), PqReceiversError> {
-    let account = seed_account(st);
-    let network = nu8_network();
-    let deriver = Deriver::new(test_seed(st), &network, zip32::AccountId::ZERO).unwrap();
-    store_derived(
-        st.wallet_mut().db_mut(),
-        &network,
-        account,
-        &deriver,
-        derived,
-    )
+/// Opening the wallet with the seed, as the SDK's `initDataDb` does whenever its setup carries the
+/// seed, stores the receivers of every account of that seed that lacks them and registers their
+/// keys.
+#[test]
+fn opening_the_wallet_with_the_seed_provisions_the_accounts_of_the_seed() {
+    let mut st = scanned_wallet();
+    let account = import_account_without_receivers(&mut st);
+    assert!(
+        st.wallet()
+            .pq_p2sh_receiver_request(account)
+            .unwrap()
+            .is_some(),
+        "precondition: the imported account lacks its receivers"
+    );
+
+    let seed = test_seed(&st);
+    init_wallet_db(st.wallet_mut().db_mut(), Some(seed)).unwrap();
+
+    assert_eq!(
+        st.wallet().pq_p2sh_receiver_request(account).unwrap(),
+        None,
+        "the receivers are stored"
+    );
+    assert_eq!(key_registered_for(&mut st, account), Some(true));
+}
+
+/// librustzcash registers the key of a stored receiver that has none (zcash/librustzcash#3734).
+#[test]
+fn provisioning_registers_the_key_of_receivers_stored_without_it() {
+    let mut st = scanned_wallet();
+    drop_index_zero_key(&mut st);
+    assert!(!missing_receivers(&st));
+    assert_eq!(key_registered(&mut st), Some(false));
+
+    provision(&mut st).unwrap();
+
+    assert_eq!(key_registered(&mut st), Some(true));
+}
+
+/// Opening the wallet with the seed registers the key of index zero that a wallet from an earlier
+/// SDK build holds its receiver without, so it heals without the app calling
+/// `provisionPqReceivers`.
+#[test]
+fn opening_the_wallet_with_the_seed_registers_a_missing_key_of_index_zero() {
+    let mut st = scanned_wallet();
+    drop_index_zero_key(&mut st);
+    assert_eq!(key_registered(&mut st), Some(false));
+
+    let seed = test_seed(&st);
+    provision_on_open(st.wallet_mut().db_mut(), seed).unwrap();
+
+    assert_eq!(key_registered(&mut st), Some(true));
 }
 
 #[test]
 fn a_provisioned_account_gets_a_post_quantum_only_address_from_its_seed() {
     let mut st = scanned_wallet();
-    assert!(
-        missing_receivers(&st),
-        "a fresh account lacks its receivers"
-    );
 
     provision(&mut st).unwrap();
     assert!(!missing_receivers(&st));
@@ -149,22 +247,6 @@ fn provisioning_again_is_harmless() {
 }
 
 #[test]
-fn an_unprovisioned_account_has_no_address_and_issues_none() {
-    let mut st = scanned_wallet();
-
-    assert_eq!(address(&mut st).unwrap(), None);
-    assert_eq!(
-        st.wallet()
-            .get_last_generated_address_matching(
-                seed_account(&st),
-                UnifiedAddressRequest::PQ_P2SH_ONLY
-            )
-            .unwrap(),
-        None
-    );
-}
-
-#[test]
 fn another_seed_is_refused_and_stores_nothing() {
     let mut st = scanned_wallet();
     let account = seed_account(&st);
@@ -179,8 +261,6 @@ fn another_seed_is_refused_and_stores_nothing() {
 
     assert!(matches!(error, PqReceiversError::SeedMismatch), "{error:?}");
     assert_eq!(error.unavailable(), None);
-    assert!(missing_receivers(&st));
-    assert_eq!(address(&mut st).unwrap(), None);
 }
 
 #[test]
@@ -238,7 +318,6 @@ fn nothing_is_provisioned_before_nu8() {
         "{error:?}"
     );
     assert_eq!(error.unavailable(), Some(Unavailable::UpgradeInactive));
-    assert!(missing_receivers(&st));
 
     let error = pq_address(
         st.wallet_mut().db_mut(),
@@ -265,7 +344,28 @@ fn nothing_is_provisioned_on_a_wallet_that_has_not_scanned() {
 }
 
 #[test]
-fn nothing_is_provisioned_on_mainnet() {
+fn on_mainnet_the_account_is_provisioned_and_gets_its_address_once_nu8_is_active() {
+    let mut st = scanned_wallet();
+    let account = seed_account(&st);
+    let seed = test_seed(&st);
+    let tip = st
+        .wallet()
+        .chain_height()
+        .unwrap()
+        .expect("a scanned wallet has a tip");
+    let mainnet = AsMainnet(network_with_nu8_at(Some(tip)));
+
+    provision_pq_receivers(st.wallet_mut().db_mut(), &mainnet, account, seed).unwrap();
+    assert!(!missing_receivers(&st));
+
+    let address = pq_address(st.wallet_mut().db_mut(), &mainnet, account)
+        .unwrap()
+        .expect("a provisioned account has an address");
+    assert_eq!(address.pq_p2sh(), Some(&derived_receiver(&st, 0)));
+}
+
+#[test]
+fn on_mainnet_nothing_is_provisioned_below_nu8() {
     let mut st = scanned_wallet();
     let account = seed_account(&st);
     let seed = test_seed(&st);
@@ -278,15 +378,14 @@ fn nothing_is_provisioned_on_mainnet() {
     )
     .unwrap_err();
     assert!(
-        matches!(error, PqReceiversError::UnsupportedNetwork),
+        matches!(error, PqReceiversError::UpgradeInactive),
         "{error:?}"
     );
-    assert_eq!(error.unavailable(), Some(Unavailable::UnsupportedNetwork));
-    assert!(missing_receivers(&st));
+    assert_eq!(error.unavailable(), Some(Unavailable::UpgradeInactive));
 
     let error = pq_address(st.wallet_mut().db_mut(), &Network::MainNetwork, account).unwrap_err();
     assert!(
-        matches!(error, PqReceiversError::UnsupportedNetwork),
+        matches!(error, PqReceiversError::UpgradeInactive),
         "{error:?}"
     );
 }
@@ -311,77 +410,13 @@ fn an_unknown_account_is_an_error() {
     );
 }
 
+/// A payment to the account's own post-quantum address builds with the account's spending key
+/// alone (a post-quantum output needs no post-quantum key), and once mined the wallet keeps the
+/// paid value as its own post-quantum coin (zcash/librustzcash#3649, #3668): the account balance
+/// still holds it, in the post-quantum part the SDK reports as `AccountBalance.pqTransparent`, and
+/// the wallet's history of the transaction counts it as received.
 #[test]
-fn receivers_stored_by_another_call_in_between_are_harmless() {
-    let mut st = scanned_wallet();
-    let (_, request) = pending(&st);
-    let mut derived = derived_for(&st, request.indices());
-    provision(&mut st).unwrap();
-    let first = address(&mut st).unwrap().unwrap();
-
-    store(&mut st, &mut derived).unwrap();
-
-    assert!(!missing_receivers(&st));
-    assert_eq!(address(&mut st).unwrap(), Some(first));
-}
-
-/// The request gains key indices when a scan widens the watch window between the derivation and
-/// the store. The test wallet requests one index, so nothing derived beforehand stands in for a
-/// request that gained every index.
-#[test]
-fn receivers_the_request_gained_in_between_are_derived_in_the_store() {
-    let mut st = scanned_wallet();
-    let mut derived = DerivedReceivers::new();
-
-    store(&mut st, &mut derived).unwrap();
-
-    assert!(!missing_receivers(&st));
-    assert_eq!(
-        address(&mut st).unwrap().unwrap().pq_p2sh(),
-        Some(&derived_receiver(&st, 0)),
-        "the receiver the store derived itself is the one ZIP 333 derives"
-    );
-}
-
-#[test]
-fn conditions_that_stop_holding_before_the_store_store_nothing() {
-    let mut st = scanned_wallet();
-    let account = seed_account(&st);
-    let (_, request) = pending(&st);
-    let mut derived = derived_for(&st, request.indices());
-    let network = network_with_nu8_at(None);
-    let deriver = Deriver::new(test_seed(&st), &network, zip32::AccountId::ZERO).unwrap();
-
-    let error = store_derived(
-        st.wallet_mut().db_mut(),
-        &network,
-        account,
-        &deriver,
-        &mut derived,
-    )
-    .unwrap_err();
-
-    assert!(
-        matches!(error, PqReceiversError::UpgradeInactive),
-        "{error:?}"
-    );
-    assert_eq!(pending(&st).1, request, "nothing is stored");
-}
-
-/// UPSTREAM(lrz): post-quantum wallet coins (zcash/librustzcash#3614). The move to the account's
-/// own post-quantum address builds, but the wallet records its output only as a payment to an
-/// outside address: once mined, the moved value is gone from the account's balance. This is why
-/// the Kotlin SDK keeps the move unavailable. When this test fails because the wallet records the
-/// moved value as its own, upstream tracks post-quantum coins and the move can be reconsidered.
-///
-/// The test checks both the balance and that the wallet's history of the move counts no output
-/// the wallet owns, because `AccountBalance::total` need not include a post-quantum balance once
-/// upstream adds one. (`WalletRead::get_received_outputs` is no such check: it lists every output
-/// of the transaction, the payment included.)
-/// Revisit both checks on every bump of the librustzcash pin: a new balance field or another way
-/// of recording the output can make this test pass although the wallet tracks the moved value.
-#[test]
-fn a_move_to_the_own_post_quantum_address_leaves_the_balance_until_upstream_tracks_pq_coins() {
+fn a_payment_to_the_own_post_quantum_address_stays_in_the_balance() {
     let mut st = wallet_with(nu8_network(), &[Received::Orchard(NOTE_VALUE)]);
     provision(&mut st).unwrap();
     let address = address(&mut st).unwrap().unwrap();
@@ -410,7 +445,7 @@ fn a_move_to_the_own_post_quantum_address_leaves_the_balance_until_upstream_trac
         &proposal,
         None,
     )
-    .expect("a seed account builds the move without any post-quantum key");
+    .expect("a seed account builds the payment without any post-quantum key");
     let txid = *txids.first();
 
     let tx = st.wallet().get_transaction(txid).unwrap().unwrap();
@@ -419,7 +454,7 @@ fn a_move_to_the_own_post_quantum_address_leaves_the_balance_until_upstream_trac
     assert_eq!(
         outputs[0].commitment().as_bytes(),
         address.pq_p2sh().unwrap().commitment(),
-        "the move pays the account's own post-quantum receiver"
+        "the payment pays the account's own post-quantum receiver"
     );
 
     let (height, _) = st.generate_next_block_including(txid);
@@ -432,19 +467,23 @@ fn a_move_to_the_own_post_quantum_address_leaves_the_balance_until_upstream_trac
         .account_balances()
         .get(&seed_account(&st))
         .expect("the account has a balance");
+    let paid = outputs[0].value();
     assert_eq!(
-        balance.total(),
-        zcash_protocol::value::Zatoshis::ZERO,
-        "the moved value is not in the account's balance"
+        crate::pq_balance::PqTransparentBalance::of(balance)
+            .unwrap()
+            .spendable(),
+        paid,
+        "the paid value is the account's post-quantum balance"
     );
+    assert_eq!(balance.total(), paid, "and all of the account's balance");
     let history = st.wallet().get_tx_history().unwrap();
     let summary = history
         .iter()
         .find(|summary| summary.txid() == txid)
-        .expect("the move is in the wallet's history");
+        .expect("the payment is in the wallet's history");
     assert_eq!(
-        (summary.received_note_count(), summary.total_received()),
-        (0, zcash_protocol::value::Zatoshis::ZERO),
-        "the wallet owns no output of the move"
+        summary.total_received(),
+        paid,
+        "the wallet owns the post-quantum output"
     );
 }

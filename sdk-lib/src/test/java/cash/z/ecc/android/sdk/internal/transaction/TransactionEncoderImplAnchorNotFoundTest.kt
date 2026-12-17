@@ -7,13 +7,14 @@ import cash.z.ecc.android.sdk.internal.SaplingParamFetcher
 import cash.z.ecc.android.sdk.internal.TypesafeBackend
 import cash.z.ecc.android.sdk.internal.jni.ProposalAnchorNotFoundException
 import cash.z.ecc.android.sdk.internal.jni.ProposalRejectedException
+import cash.z.ecc.android.sdk.internal.jni.SeedSpendException
 import cash.z.ecc.android.sdk.internal.repository.DerivedDataRepository
 import cash.z.ecc.android.sdk.model.Account
 import cash.z.ecc.android.sdk.model.AccountUuid
 import cash.z.ecc.android.sdk.model.BlockHeight
+import cash.z.ecc.android.sdk.model.FirstClassByteArray
 import cash.z.ecc.android.sdk.model.Pczt
 import cash.z.ecc.android.sdk.model.Proposal
-import cash.z.ecc.android.sdk.model.UnifiedSpendingKey
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
@@ -21,6 +22,7 @@ import org.mockito.Mockito.mock
 import org.mockito.Mockito.`when`
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 
@@ -40,7 +42,7 @@ import kotlin.test.assertSame
  */
 class TransactionEncoderImplAnchorNotFoundTest {
     private val proposal: Proposal = mock(Proposal::class.java)
-    private val usk: UnifiedSpendingKey = mock(UnifiedSpendingKey::class.java)
+    private val seed = FirstClassByteArray(ByteArray(SEED_SIZE))
     private val accountUuid = AccountUuid.new(ByteArray(ACCOUNT_UUID_SIZE))
     private val account = Account.new(accountUuid)
 
@@ -59,11 +61,11 @@ class TransactionEncoderImplAnchorNotFoundTest {
         runBlocking {
             val backend = mock(TypesafeBackend::class.java)
             `when`(backend.proposalRequiresSaplingProofs(proposal)).thenReturn(false)
-            `when`(backend.createProposedTransactions(proposal, usk)).thenThrow(anchorNotFound)
+            `when`(backend.createProposedTransactions(proposal, account, seed)).thenThrow(anchorNotFound)
 
             val exception =
                 assertFailsWith<TransactionEncoderException.AnchorNotFoundException> {
-                    encoder(backend).createProposedTransactions(proposal, usk)
+                    encoder(backend).createProposedTransactions(proposal, account, seed)
                 }
 
             assertEquals(BlockHeight.new(ANCHOR_HEIGHT), exception.anchorHeight)
@@ -75,14 +77,77 @@ class TransactionEncoderImplAnchorNotFoundTest {
         runBlocking {
             val backend = mock(TypesafeBackend::class.java)
             `when`(backend.proposalRequiresSaplingProofs(proposal)).thenReturn(false)
-            `when`(backend.createProposedTransactions(proposal, usk)).thenThrow(unrelated)
+            `when`(backend.createProposedTransactions(proposal, account, seed)).thenThrow(unrelated)
 
             val exception =
                 assertFailsWith<TransactionEncoderException.TransactionNotCreatedException> {
-                    encoder(backend).createProposedTransactions(proposal, usk)
+                    encoder(backend).createProposedTransactions(proposal, account, seed)
                 }
 
             assertSame(unrelated, exception.rootCause)
+        }
+
+    @Test
+    fun createProposedTransactionsMapsEachSeedSpendReasonToItsTypedException() =
+        runBlocking {
+            val expected =
+                mapOf(
+                    SeedSpendException.SEED_MISMATCH to TransactionEncoderException.SeedMismatchException::class,
+                    SeedSpendException.NO_SEED_DERIVATION to
+                        TransactionEncoderException.AccountNotSeedDerivedException::class,
+                    SeedSpendException.PQ_KEY_UNAVAILABLE to
+                        TransactionEncoderException.PqSpendingKeyUnavailableException::class,
+                    SeedSpendException.PQ_SIGNING_FAILED to TransactionEncoderException.PqSigningFailedException::class
+                )
+            expected.forEach { (reason, type) ->
+                val failure = SeedSpendException(reason, "refused: $reason")
+                val backend = mock(TypesafeBackend::class.java)
+                `when`(backend.proposalRequiresSaplingProofs(proposal)).thenReturn(false)
+                `when`(backend.createProposedTransactions(proposal, account, seed)).thenThrow(failure)
+
+                val exception =
+                    runCatching { encoder(backend).createProposedTransactions(proposal, account, seed) }
+                        .exceptionOrNull()
+
+                assertEquals(type, exception?.let { it::class }, reason)
+                assertSame(failure, exception?.cause, reason)
+            }
+        }
+
+    @Test
+    fun aSeedSpendReasonThisSdkDoesNotKnowStaysTheGenericWrapper() =
+        runBlocking {
+            val failure = SeedSpendException("a_later_reason", "refused")
+            val backend = mock(TypesafeBackend::class.java)
+            `when`(backend.proposalRequiresSaplingProofs(proposal)).thenReturn(false)
+            `when`(backend.createProposedTransactions(proposal, account, seed)).thenThrow(failure)
+
+            val exception =
+                assertFailsWith<TransactionEncoderException.TransactionNotCreatedException> {
+                    encoder(backend).createProposedTransactions(proposal, account, seed)
+                }
+
+            assertSame(failure, exception.rootCause)
+        }
+
+    @Test
+    fun theTypedSeedSpendExceptionsNeverShowTheSeed() =
+        runBlocking {
+            val secret = FirstClassByteArray(ByteArray(SEED_SIZE) { 0x5A })
+            val failure = SeedSpendException(SeedSpendException.SEED_MISMATCH, "refused")
+            val backend = mock(TypesafeBackend::class.java)
+            `when`(backend.proposalRequiresSaplingProofs(proposal)).thenReturn(false)
+            `when`(backend.createProposedTransactions(proposal, account, secret)).thenThrow(failure)
+
+            val exception =
+                assertFailsWith<TransactionEncoderException.SeedMismatchException> {
+                    encoder(backend).createProposedTransactions(proposal, account, secret)
+                }
+
+            val hex = secret.byteArray.joinToString("") { "%02x".format(it) }
+            listOf(exception.toString(), exception.message.orEmpty(), exception.stackTraceToString()).forEach {
+                assertFalse(it.contains(hex, ignoreCase = true))
+            }
         }
 
     @Test
@@ -129,10 +194,10 @@ class TransactionEncoderImplAnchorNotFoundTest {
         runBlocking {
             val backend = mock(TypesafeBackend::class.java)
             `when`(backend.proposalRequiresSaplingProofs(proposal)).thenReturn(false)
-            `when`(backend.createProposedTransactions(proposal, usk)).thenThrow(tooLarge)
+            `when`(backend.createProposedTransactions(proposal, account, seed)).thenThrow(tooLarge)
 
             val exception =
-                runCatching { encoder(backend).createProposedTransactions(proposal, usk) }.exceptionOrNull()
+                runCatching { encoder(backend).createProposedTransactions(proposal, account, seed) }.exceptionOrNull()
 
             assertEquals(
                 TransactionEncoderException.TransactionNotCreatedException::class,
@@ -186,6 +251,7 @@ class TransactionEncoderImplAnchorNotFoundTest {
 
     private companion object {
         const val ACCOUNT_UUID_SIZE = 16
+        const val SEED_SIZE = 32
         const val ANCHOR_HEIGHT = 2_800_000L
         const val TOO_LARGE_TEXT =
             "Error while creating transactions: The proposed transaction is too large to fit in a block"

@@ -2,13 +2,13 @@
 //!
 //! The wallets are `zcash_client_backend`'s synthetic test wallets. The wallet database and the
 //! parameters the conditions are judged on are separate arguments, so one wallet is judged under
-//! several networks: mainnet parameters for the network rule, and parameters that activate NU8
-//! at chosen heights around the wallet's chain tip for the upgrade rule.
+//! several networks: parameters that activate NU8 at chosen heights around the wallet's chain tip
+//! for the upgrade rule, and mainnet parameters to show that mainnet follows the same rule.
 
 use zcash_client_backend::data_api::{AccountBirthday, AccountPurpose, WalletWrite as _};
 use zcash_client_sqlite::AccountUuid;
 use zcash_protocol::{
-    consensus::{BlockHeight, Network, NetworkUpgrade},
+    consensus::{BlockHeight, Network, NetworkType, NetworkUpgrade},
     local_consensus::LocalNetwork,
 };
 
@@ -34,7 +34,7 @@ fn chain_tip(st: &TestWallet) -> BlockHeight {
 /// Parameters that are NU8 from `nu8`, and otherwise those of [`nu8_network`]. A network's upgrades
 /// activate in order, so when `nu8` is below the NU7 height of [`nu8_network`], Blossom through NU7
 /// activate at `nu8` as well; the conditions read only the NU8 height.
-pub(super) fn network_with_nu8_at(nu8: Option<BlockHeight>) -> LocalNetwork {
+pub(crate) fn network_with_nu8_at(nu8: Option<BlockHeight>) -> LocalNetwork {
     let base = nu8_network();
     let height = |upgrade| {
         base.activation_height(upgrade)
@@ -53,6 +53,21 @@ pub(super) fn network_with_nu8_at(nu8: Option<BlockHeight>) -> LocalNetwork {
         steps.push((NetworkUpgrade::Nu8, nu8));
     }
     LocalNetwork::new(&steps).expect("the activation heights are in activation order")
+}
+
+/// Parameters that report mainnet as their network type, with the activation heights of the
+/// wrapped parameters, so that a test wallet's chain tip can be judged as mainnet at or after NU8.
+#[derive(Clone)]
+pub(crate) struct AsMainnet<P>(pub(crate) P);
+
+impl<P: Parameters> Parameters for AsMainnet<P> {
+    fn network_type(&self) -> NetworkType {
+        NetworkType::Main
+    }
+
+    fn activation_height(&self, nu: NetworkUpgrade) -> Option<BlockHeight> {
+        self.0.activation_height(nu)
+    }
 }
 
 #[test]
@@ -133,29 +148,39 @@ fn the_upgrade_is_judged_at_the_block_after_the_chain_tip() {
 }
 
 #[test]
-fn mainnet_is_not_a_supported_network() {
+fn on_mainnet_both_conditions_hold_once_nu8_is_active() {
     let st = scanned_wallet();
-    let conditions =
-        quantum_safe_conditions(st.wallet(), &Network::MainNetwork, seed_account(&st)).unwrap();
-    assert_eq!(conditions.network_support, NetworkSupport::Unsupported);
+    let mainnet = AsMainnet(network_with_nu8_at(Some(chain_tip(&st))));
+    assert_eq!(
+        quantum_safe_conditions(st.wallet(), &mainnet, seed_account(&st)).unwrap(),
+        QuantumSafeConditions {
+            account_origin: AccountOrigin::Seed,
+            nu8_status: Nu8Status::Active,
+        }
+    );
 }
 
 #[test]
-fn testnet_and_regtest_are_supported_networks() {
+fn on_mainnet_the_upgrade_is_not_active_below_nu8() {
     let st = scanned_wallet();
     let account = seed_account(&st);
     assert_eq!(
-        quantum_safe_conditions(st.wallet(), &Network::TestNetwork, account)
+        quantum_safe_conditions(st.wallet(), &Network::MainNetwork, account)
             .unwrap()
-            .network_support,
-        NetworkSupport::Supported
+            .nu8_status,
+        Nu8Status::Inactive,
+        "the test wallet's chain tip is far below mainnet's NU8 height"
     );
     assert_eq!(
-        quantum_safe_conditions(st.wallet(), &nu8_network(), account)
-            .unwrap()
-            .network_support,
-        NetworkSupport::Supported,
-        "a local network is a regtest network"
+        quantum_safe_conditions(
+            st.wallet(),
+            &AsMainnet(network_with_nu8_at(Some(chain_tip(&st) + 2))),
+            account,
+        )
+        .unwrap()
+        .nu8_status,
+        Nu8Status::Inactive,
+        "activating one block after the next is not active on mainnet either"
     );
 }
 

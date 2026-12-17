@@ -454,6 +454,13 @@ class SlipstreamSynchronizer internal constructor(
 
     override val broadcaster: Broadcaster get() = broadcasterImpl
 
+    /**
+     * `true`, as in `SdkSynchronizer`: the shared backend proposes payments of a software account with the spend
+     * policy that spends its PQ transparent coins after its shielded funds, and [createProposedTransactions] signs
+     * them with the seed.
+     */
+    override val supportsPqSpending: Boolean = true
+
     override val rejectedTransactions: Flow<Map<TransactionId, SubmitRejection>>
         get() = planStore?.rejectedTransactions ?: flowOf(emptyMap())
 
@@ -1306,13 +1313,14 @@ class SlipstreamSynchronizer internal constructor(
 
     override suspend fun createProposedTransactions(
         proposal: Proposal,
-        usk: UnifiedSpendingKey,
+        account: Account,
+        seed: FirstClassByteArray,
         ovkPolicy: OvkPolicy,
         sizeBound: TransactionSizeBound
     ): Flow<TransactionSubmitResult> {
         awaitReady()
         return spendService
-            .createProposedTransactions(proposal, usk, ovkPolicy, sizeBound)
+            .createProposedTransactions(proposal, account, seed, ovkPolicy, sizeBound)
             .recordingOutcomes()
     }
 
@@ -1392,6 +1400,8 @@ class SlipstreamSynchronizer internal constructor(
     override suspend fun isValidTexAddr(address: String): Boolean = backend.isValidTexAddr(address)
 
     override suspend fun isPqTransparentAddress(address: String): Boolean = backend.isPqTransparentAddr(address)
+
+    override suspend fun canReceiveMemo(address: String): Boolean = backend.canReceiveMemo(address)
 
     /** R49: composition of R45-R48 in their exact order, `AddressType.Invalid` on failure (ports `SdkSynchronizer.kt`'s `validateAddress`). */
     override suspend fun validateAddress(address: String): AddressType =

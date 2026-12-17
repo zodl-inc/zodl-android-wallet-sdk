@@ -25,10 +25,13 @@ import cash.z.ecc.android.sdk.model.FirstClassByteArray
 import cash.z.ecc.android.sdk.model.MemoContent
 import cash.z.ecc.android.sdk.model.OvkPolicy
 import cash.z.ecc.android.sdk.model.Pczt
+import cash.z.ecc.android.sdk.model.PqDraw
 import cash.z.ecc.android.sdk.model.Proposal
 import cash.z.ecc.android.sdk.model.QuantumSafeConditions
+import cash.z.ecc.android.sdk.model.RawTransaction
 import cash.z.ecc.android.sdk.model.RecipientAddress
 import cash.z.ecc.android.sdk.model.SingleUseTransparentAddress
+import cash.z.ecc.android.sdk.model.TransactionPool
 import cash.z.ecc.android.sdk.model.TransactionSizeBound
 import cash.z.ecc.android.sdk.model.UnifiedAddressRequest
 import cash.z.ecc.android.sdk.model.UnifiedFullViewingKey
@@ -100,9 +103,14 @@ internal interface TypesafeBackend {
         sizeBound: TransactionSizeBound = TransactionSizeBound.CONSENSUS
     ): Proposal
 
+    /**
+     * See [cash.z.ecc.android.sdk.internal.Backend.createProposedTransactions]. The backend gets a copy of [seed],
+     * which is wiped once it returns.
+     */
     suspend fun createProposedTransactions(
         proposal: Proposal,
-        usk: UnifiedSpendingKey,
+        account: Account,
+        seed: FirstClassByteArray,
         ovkPolicy: OvkPolicy = OvkPolicy.Sender,
         sizeBound: TransactionSizeBound = TransactionSizeBound.CONSENSUS
     ): List<FirstClassByteArray>
@@ -204,6 +212,18 @@ internal interface TypesafeBackend {
 
     /** See [cash.z.ecc.android.sdk.internal.Backend.getPqTransparentAddress]. */
     suspend fun getPqTransparentAddress(accountUuid: AccountUuid): String?
+
+    /** See [cash.z.ecc.android.sdk.internal.Backend.proposePqMove]. */
+    suspend fun proposePqMove(
+        accountUuid: AccountUuid,
+        sources: Map<TransactionPool, PqDraw>
+    ): Proposal
+
+    /** See [cash.z.ecc.android.sdk.internal.Backend.getPqMoveFee]. */
+    suspend fun getPqMoveFee(
+        accountUuid: AccountUuid,
+        sources: Map<TransactionPool, PqDraw>
+    ): Zatoshi
 
     @Throws(RustLayerException.GetAddressException::class)
     suspend fun getNextAvailableAddress(
@@ -336,6 +356,25 @@ internal interface TypesafeBackend {
     suspend fun transactionDataRequests(): List<TransactionDataRequest>
 
     /**
+     * [transactions] in the order a post-quantum history response must be stored in; see
+     * [Backend.orderTransactionsForStorage].
+     *
+     * @throws RuntimeException as a common indicator of the operation failure
+     */
+    @Throws(RuntimeException::class)
+    suspend fun orderForStorage(transactions: List<RawTransaction>): List<RawTransaction>
+
+    /**
+     * Records that the post-quantum [request] has been evaluated and its whole response stored; see
+     * [Backend.notifyPqHistoryChecked].
+     *
+     * @return whether the request was still pending and its progress recorded
+     * @throws RuntimeException as a common indicator of the operation failure
+     */
+    @Throws(RuntimeException::class)
+    suspend fun notifyPqHistoryChecked(request: TransactionDataRequest.TransactionsInvolvingAddress): Boolean
+
+    /**
      * This function calls `check_witnesses` and `queue_rescans` from the underlying librustzcash internally. This
      * method is intended for repairing wallets that broke due to bugs in `shardtree`.
      *
@@ -413,6 +452,14 @@ internal interface TypesafeBackend {
      */
     @Throws(RuntimeException::class)
     fun isPqTransparentAddr(addr: String): Boolean
+
+    /**
+     * See [Backend.canReceiveMemo].
+     *
+     * @throws RuntimeException as a common indicator of the operation failure
+     */
+    @Throws(RuntimeException::class)
+    fun canReceiveMemo(addr: String): Boolean
 
     suspend fun deleteAccount(accountUuid: AccountUuid): Boolean
 

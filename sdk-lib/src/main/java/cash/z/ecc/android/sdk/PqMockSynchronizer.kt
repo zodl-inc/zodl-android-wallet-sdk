@@ -3,6 +3,7 @@ package cash.z.ecc.android.sdk
 import cash.z.ecc.android.sdk.exception.TransactionEncoderException
 import cash.z.ecc.android.sdk.internal.model.ProposalUnsafe
 import cash.z.ecc.android.sdk.internal.nextBlockTargetHeight
+import cash.z.ecc.android.sdk.internal.pqMoveSpendable
 import cash.z.ecc.android.sdk.internal.validatePqSources
 import cash.z.ecc.android.sdk.model.Account
 import cash.z.ecc.android.sdk.model.AccountBalance
@@ -22,7 +23,6 @@ import cash.z.ecc.android.sdk.model.TransactionPool
 import cash.z.ecc.android.sdk.model.TransactionSizeBound
 import cash.z.ecc.android.sdk.model.TransactionState
 import cash.z.ecc.android.sdk.model.TransactionSubmitResult
-import cash.z.ecc.android.sdk.model.UnifiedSpendingKey
 import cash.z.ecc.android.sdk.model.WalletBalance
 import cash.z.ecc.android.sdk.model.Zatoshi
 import cash.z.ecc.android.sdk.model.ZcashNetwork
@@ -55,11 +55,9 @@ import java.util.concurrent.atomic.AtomicInteger
  * `pqTransparent.pending` and become `pqTransparent.spendable` after [confirmationDelayMillis]. Nothing reaches the
  * chain.
  *
- * On mainnet, where the move is not supported, the mock fakes nothing: it answers like `SdkSynchronizer` does while
- * the move is not available. [getPqTransparentAddress] returns `null`, [proposePqMigration], [getPqMoveFee] and
- * [provisionPqReceivers] throw [TransactionEncoderException.PqMigrationNotActiveException], and no demo transparent
- * balance is added. Only [getQuantumSafeConditions] keeps its fake `isUpgradeActive`, and it reports the network as
- * not supported.
+ * On mainnet, where real funds move, the mock fakes nothing: [getQuantumSafeConditions], [getPqTransparentAddress],
+ * [proposePqMigration], [getPqMoveFee] and [provisionPqReceivers] are answered by [inner], so the move is available
+ * there exactly when [inner] offers it, from NU8 on, and no demo transparent balance is added.
  *
  * The mock recognises its proposals by object identity, because [Proposal] has no `equals`/`hashCode`: callers must
  * pass back the same instance [proposePqMigration] returned.
@@ -88,7 +86,7 @@ class PqMockSynchronizer(
     /**
      * When set, an account whose real transparent balance is below it shows this much instead, so a tester with only
      * shielded funds still sees the Transparent row of Select Funds. The extra amount is as fake as the PQ address,
-     * and like it is never shown on mainnet.
+     * and is never shown on mainnet, where the mock fakes nothing.
      */
     private val demoTransparent: Zatoshi? = null
 ) : Synchronizer by inner {
@@ -188,34 +186,33 @@ class PqMockSynchronizer(
      * RUST-PQ(address): core returns the account's real PQ address here (see `SdkSynchronizer`).
      * Expected: a `tu...` unified address with only the PQ P2SH receiver. The mock returns [inner]'s address when it
      * has one, and the fixed mock address otherwise. Only the address passes through: proposing and submitting stay
-     * faked even then. On mainnet it returns `null`, like `SdkSynchronizer` while the move is not available.
+     * faked even then. On mainnet it returns [inner]'s answer alone.
      */
     override suspend fun getPqTransparentAddress(account: Account): String? =
         if (isMainnet()) {
-            null
+            inner.getPqTransparentAddress(account)
         } else {
             inner.getPqTransparentAddress(account) ?: pqAddress
         }
 
-    /** The move is not supported on mainnet, so there the mock fakes none of it. */
+    /** Real funds move on mainnet, so there the mock fakes none of the move and passes it to [inner]. */
     private fun isMainnet() = inner.network.isMainnet()
 
     /**
      * RUST-PQ(mock): fakes only [QuantumSafeConditions.isUpgradeActive], which is always `true`.
      * [QuantumSafeConditions.isSeedAccount] is [inner]'s answer, so a hardware-wallet or view-only account is not
-     * movable here either, and [QuantumSafeConditions.isNetworkSupported] follows [inner]'s network: on mainnet it is
-     * `false`.
+     * movable here either. On mainnet the conditions are [inner]'s, unchanged.
      *
      * When [inner] cannot answer (an account its wallet does not know, a wallet it cannot read, a synchronizer that is
      * not ready or that has no conditions at all), the account is reported as not derived from the seed, so the mock
      * never offers the move for an account the wallet did not confirm. Cancellation is not caught.
      */
     override suspend fun getQuantumSafeConditions(account: Account): QuantumSafeConditions =
-        QuantumSafeConditions(
-            isSeedAccount = isSeedAccount(account),
-            isUpgradeActive = true,
-            isNetworkSupported = !inner.network.isMainnet()
-        )
+        if (isMainnet()) {
+            inner.getQuantumSafeConditions(account)
+        } else {
+            QuantumSafeConditions(isSeedAccount = isSeedAccount(account), isUpgradeActive = true)
+        }
 
     @Suppress("TooGenericExceptionCaught")
     private suspend fun isSeedAccount(account: Account): Boolean =
@@ -229,14 +226,13 @@ class PqMockSynchronizer(
 
     /**
      * RUST-PQ(mock), RUST-PQ(provision): succeeds without storing anything, however often it is called; the mock's
-     * address needs no receivers. [seed] is not read. On mainnet it throws
-     * [TransactionEncoderException.PqMigrationNotActiveException], like `SdkSynchronizer`.
+     * address needs no receivers. [seed] is not read. On mainnet [inner] provisions.
      */
     override suspend fun provisionPqReceivers(
         account: Account,
         seed: FirstClassByteArray
     ) {
-        if (isMainnet()) throw TransactionEncoderException.PqMigrationNotActiveException
+        if (isMainnet()) inner.provisionPqReceivers(account, seed)
     }
 
     /**
@@ -251,13 +247,13 @@ class PqMockSynchronizer(
      * A new proposal means the account gave up retrying its failed moves, so the transactions of those and their
      * proposals are forgotten: they can no longer be submitted and turn a failed move into a moved one.
      *
-     * On mainnet [getPqTransparentAddress] resolves no address, so this throws
-     * [TransactionEncoderException.PqMigrationNotActiveException] like `SdkSynchronizer` and mints nothing.
+     * On mainnet [inner] proposes the move, and the mock mints nothing.
      */
     override suspend fun proposePqMigration(
         account: Account,
         sources: Map<TransactionPool, PqDraw>
     ): Proposal {
+        if (isMainnet()) return inner.proposePqMigration(account, sources)
         val (address, drawn, fee) = priceMove(account, sources)
         val total = drawn.values.sumOf { it.value }
         if (total <= fee.value) throw TransactionEncoderException.PqMigrationAmountBelowFeeException
@@ -277,12 +273,17 @@ class PqMockSynchronizer(
 
     /**
      * RUST-PQ(move-fee): core prices the move here (see `SdkSynchronizer`). The mock answers [priceMove]'s fee, the one
-     * [proposePqMigration] charges, also for amounts below it.
+     * [proposePqMigration] charges, also for amounts below it. On mainnet [inner] prices the move.
      */
     override suspend fun getPqMoveFee(
         account: Account,
         sources: Map<TransactionPool, PqDraw>
-    ): Zatoshi = priceMove(account, sources).fee
+    ): Zatoshi =
+        if (isMainnet()) {
+            inner.getPqMoveFee(account, sources)
+        } else {
+            priceMove(account, sources).fee
+        }
 
     /**
      * Prices a move of [sources] for [account], for [proposePqMigration] and [getPqMoveFee] alike.
@@ -292,7 +293,7 @@ class PqMockSynchronizer(
      * [nextBlockTargetHeight] of [inner]'s chain tip. Whether the fee leaves anything to arrive is the caller's
      * question.
      *
-     * @throws TransactionEncoderException.PqMigrationNotActiveException when there is no address, as on mainnet
+     * @throws TransactionEncoderException.PqMigrationNotActiveException when there is no address
      * @throws TransactionEncoderException.ProposalSyncRequiredException while the balances are not known
      */
     private suspend fun priceMove(
@@ -306,7 +307,7 @@ class PqMockSynchronizer(
                 ?: throw TransactionEncoderException.ProposalSyncRequiredException(
                     IllegalStateException("Balances are not known yet")
                 )
-        val drawn = validatePqSources(sources) { spendableOf(balance, it) }
+        val drawn = validatePqSources(sources) { balance.pqMoveSpendable(it, balance.unshielded) }
         val fee = moveFee(inner.network, nextBlockTargetHeight(inner.networkHeight.value, inner.network))
         return PricedMove(address, drawn, fee)
     }
@@ -323,12 +324,13 @@ class PqMockSynchronizer(
 
     override suspend fun createProposedTransactions(
         proposal: Proposal,
-        usk: UnifiedSpendingKey,
+        account: Account,
+        seed: FirstClassByteArray,
         ovkPolicy: OvkPolicy,
         sizeBound: TransactionSizeBound
     ): Flow<TransactionSubmitResult> {
         if (!minted.containsKey(proposal)) {
-            return inner.createProposedTransactions(proposal, usk, ovkPolicy, sizeBound)
+            return inner.createProposedTransactions(proposal, account, seed, ovkPolicy, sizeBound)
         }
         return flow { emit(submitMock(createMock(proposal).single())) }
     }
@@ -381,14 +383,15 @@ class PqMockSynchronizer(
     private inner class MockBroadcaster : Broadcaster {
         override suspend fun createProposedTransactions(
             proposal: Proposal,
-            usk: UnifiedSpendingKey,
+            account: Account,
+            seed: FirstClassByteArray,
             ovkPolicy: OvkPolicy,
             sizeBound: TransactionSizeBound
         ): List<CreatedTransaction> =
             if (minted.containsKey(proposal)) {
                 createMock(proposal)
             } else {
-                inner.broadcaster.createProposedTransactions(proposal, usk, ovkPolicy, sizeBound)
+                inner.broadcaster.createProposedTransactions(proposal, account, seed, ovkPolicy, sizeBound)
             }
 
         override suspend fun createTransactionFromPczt(
@@ -549,17 +552,6 @@ class PqMockSynchronizer(
     ): Byte = if (index < Int.SIZE_BYTES) (counter shr (index * BITS_PER_BYTE)).toByte() else MOCK_TX_FILL
 
     private fun Zatoshi.toZecString() = BigDecimal(value).movePointLeft(ZEC_DECIMALS).toPlainString()
-
-    private fun spendableOf(
-        balance: AccountBalance,
-        pool: TransactionPool
-    ) = when (pool) {
-        TransactionPool.TRANSPARENT -> balance.unshielded
-        TransactionPool.SAPLING -> balance.sapling.available
-        TransactionPool.ORCHARD -> balance.orchard.available
-        TransactionPool.IRONWOOD -> balance.ironwood.available
-        TransactionPool.PQ_TRANSPARENT -> Zatoshi(0)
-    }
 
     private fun sourceOf(pool: TransactionPool) =
         when (pool) {

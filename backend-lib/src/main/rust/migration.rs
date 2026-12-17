@@ -4463,15 +4463,18 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_
 >(
     mut env: JNIEnv<'local>,
     _: JClass<'local>,
+    network_id: jint,
     split_unsigned: JByteArray<'local>,
     transfer_unsigned: JObjectArray<'local>,
     batch_sign_response: JByteArray<'local>,
 ) -> jobject {
     let res = catch_unwind(&mut env, |env| {
+        let network = crate::parse_network(network_id)?;
         let split_unsigned = crate::utils::java_nullable_bytes_to_rust(env, &split_unsigned)?;
         let transfer_unsigned = decode_byte_array_list(env, &transfer_unsigned)?;
         let batch_sign_response = crate::utils::java_bytes_to_rust(env, &batch_sign_response)?;
         let (split_signed, transfers_signed) = crate::migration_keystone::apply_batch_signatures(
+            network.network_type(),
             split_unsigned.as_deref(),
             &transfer_unsigned,
             &batch_sign_response,
@@ -4860,8 +4863,13 @@ mod live_wallet_signing_tests {
         let ask = orchard::keys::SpendAuthorizingKey::from(usk.orchard().expect("an Orchard key"));
         let unsigned_pczt =
             pczt::Pczt::parse(&unsigned_split_bytes).expect("parse unsigned split pczt");
-        let signed_pczt = zcash_pool_migration::build::sign_pczt(system_rng(), unsigned_pczt, &ask)
-            .expect("sign split pczt out-of-process");
+        let signed_pczt = zcash_pool_migration::build::sign_pczt(
+            system_rng(),
+            unsigned_pczt,
+            network.network_type(),
+            &ask,
+        )
+        .expect("sign split pczt out-of-process");
         let signed_bytes = signed_pczt
             .serialize()
             .expect("serialize signed split pczt");

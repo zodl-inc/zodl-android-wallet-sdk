@@ -613,17 +613,18 @@ class GiftCardRedeemer private constructor(
                 }
 
             if (isCloseDetached) throw GiftCardException.Closed()
+            currentCoroutineContext().ensureActive()
             val seed = cardSeed()
-            val usk =
+            val redemption =
                 try {
-                    wallets.deriveSpendingKey(seed, network)
+                    withContext(NonCancellable) {
+                        completeClaim(cardWallet.broadcaster, proposal, account, seed, destination)
+                    }
                 } finally {
                     seed.fill(0)
                 }
-            if (isCloseDetached) throw GiftCardException.Closed()
             currentCoroutineContext().ensureActive()
-            withContext(NonCancellable) { completeClaim(cardWallet.broadcaster, proposal, usk, destination) }
-                .also { currentCoroutineContext().ensureActive() }
+            redemption
         }
     }
 
@@ -643,17 +644,24 @@ class GiftCardRedeemer private constructor(
      * Creates the transactions of [proposal], submits them and records the accepted ones in
      * [destination]: the part of [redeem] that runs to the end once it has started, which [redeem]
      * runs uncancellably. A cancellation thrown while submitting is rethrown once the transactions
-     * the server accepted before it have been recorded.
+     * the server accepted before it have been recorded. The card's [seed], which derives the card account's keys, is
+     * wiped once the transactions are created.
      *
      * @throws GiftCardException.RedemptionIncomplete if nothing was created.
      */
     private suspend fun completeClaim(
         broadcaster: Broadcaster,
         proposal: Proposal,
-        usk: UnifiedSpendingKey,
+        account: Account,
+        seed: ByteArray,
         destination: Synchronizer?
     ): Redemption {
-        val created = broadcaster.createProposedTransactions(proposal, usk, OvkPolicy.Discard)
+        val created =
+            try {
+                broadcaster.createProposedTransactions(proposal, account, FirstClassByteArray(seed), OvkPolicy.Discard)
+            } finally {
+                seed.fill(0)
+            }
         if (created.isEmpty()) throw GiftCardException.RedemptionIncomplete()
         val results = mutableListOf<TransactionSubmitResult>()
         val interruption =
@@ -1271,8 +1279,8 @@ class GiftCardRedeemer private constructor(
 }
 
 /**
- * What [GiftCardRedeemer] needs from the device: the temporary card wallet and the derivation of
- * its spending key. [Default] uses [Synchronizer] and [DerivationTool]; unit tests replace it.
+ * What [GiftCardRedeemer] needs from the device: the temporary card wallet. [Default] uses
+ * [Synchronizer]; unit tests replace it.
  */
 internal interface GiftCardWallets {
     /**
@@ -1328,12 +1336,6 @@ internal interface GiftCardWallets {
         synchronizer: Synchronizer,
         network: ZcashNetwork
     ): Zatoshi
-
-    /** Derives the card wallet's spending key from the card's [seed]. */
-    suspend fun deriveSpendingKey(
-        seed: ByteArray,
-        network: ZcashNetwork
-    ): UnifiedSpendingKey
 
     object Default : GiftCardWallets {
         override suspend fun erase(
@@ -1395,16 +1397,6 @@ internal interface GiftCardWallets {
             synchronizer: Synchronizer,
             network: ZcashNetwork
         ): Zatoshi = Zip317.minimumFee(network, nextBlockTargetHeight(synchronizer.networkHeight.value, network))
-
-        override suspend fun deriveSpendingKey(
-            seed: ByteArray,
-            network: ZcashNetwork
-        ): UnifiedSpendingKey =
-            DerivationTool.getInstance().deriveUnifiedSpendingKey(
-                seed = seed,
-                network = network,
-                accountIndex = Zip32AccountIndex.new(0)
-            )
     }
 }
 

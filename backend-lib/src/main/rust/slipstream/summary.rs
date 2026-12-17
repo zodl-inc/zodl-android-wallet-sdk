@@ -51,9 +51,7 @@ use zcash_protocol::consensus::Network;
 use zcash_protocol::value::ZatBalance;
 
 use super::JniSlipstreamHandle;
-use crate::pq_balance::{
-    PqTransparentBalance, PqTransparentBalances, pq_transparent_balances, unshielded_excluding_pq,
-};
+use crate::pq_balance::PqTransparentBalance;
 
 const JNI_POOL_BALANCE: &str = "com/zodl/slipstream/model/SlipstreamPoolBalance";
 const JNI_ACCOUNT_BALANCE: &str = "com/zodl/slipstream/model/SlipstreamAccountBalance";
@@ -73,15 +71,7 @@ pub(crate) struct SummaryCacheEntry {
     captured_at: Instant,
     ranges_completed: u64,
     state: u8,
-    summary: WalkedSummary,
-}
-
-/// One walk of the wallet: the upstream summary, and the post-quantum part of its unshielded
-/// balances read with the same policy (see [`crate::pq_balance`]).
-#[derive(Clone)]
-pub(crate) struct WalkedSummary {
     summary: WalletSummary<AccountUuid>,
-    pq_balances: PqTransparentBalances,
 }
 
 /// [E-1] Idle refresh TTL — matches the iOS/macOS reference idle/error refetch cadence.
@@ -188,10 +178,6 @@ pub(crate) fn wallet_summary_object<'local>(
             entry.summary
         }
     };
-    let WalkedSummary {
-        summary,
-        pq_balances,
-    } = summary;
 
     // Phase resolution keyed on the engine's `is_recovering` (its fail-safe latch already
     // applied — terminal states force NOT-recovering).
@@ -263,13 +249,10 @@ pub(crate) fn wallet_summary_object<'local>(
                 zat(balance.ironwood_balance().value_pending_spendability()),
                 zat(balance.ironwood_balance().locked_value()),
             )?;
-            // The post-quantum coins are part of upstream's unshielded total; they are reported
-            // on their own and left out of it, so that each coin counts once and none is offered
-            // for shielding.
-            let pq = pq_balances
-                .get(account_uuid)
-                .unwrap_or(&PqTransparentBalance::ZERO);
-            let unshielded = zat(unshielded_excluding_pq(balance, pq));
+            // Upstream reports the post-quantum coins on their own, outside the unshielded
+            // balance, so each coin counts once and none is offered for shielding.
+            let pq = PqTransparentBalance::of(balance)?;
+            let unshielded = zat(balance.unshielded_balance().total());
             account_balance(
                 env,
                 uuid_bytes,
@@ -358,21 +341,12 @@ fn walk_summary(
     trusted: u32,
     untrusted: u32,
     allow_zero_conf_shielding: bool,
-) -> anyhow::Result<Option<WalkedSummary>> {
+) -> anyhow::Result<Option<WalletSummary<AccountUuid>>> {
     let policy = build_policy(trusted, untrusted, allow_zero_conf_shielding)?;
     let db = WalletDb::for_path(db_path, network, SystemClock, rng)
         .map_err(|e| anyhow!("open wallet db: {e}"))?;
-    let Some(summary) = db
-        .get_wallet_summary(policy)
-        .map_err(|e| anyhow!("get_wallet_summary: {e}"))?
-    else {
-        return Ok(None);
-    };
-    let pq_balances = pq_transparent_balances(&db, &summary, policy)?;
-    Ok(Some(WalkedSummary {
-        summary,
-        pq_balances,
-    }))
+    db.get_wallet_summary(policy)
+        .map_err(|e| anyhow!("get_wallet_summary: {e}"))
 }
 
 /// A signed zatoshi i64 from any balance component (mirrors backend-lib:

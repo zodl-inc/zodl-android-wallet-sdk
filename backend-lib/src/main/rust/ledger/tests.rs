@@ -55,6 +55,7 @@ use zcash_client_sqlite::{
     testing::{BlockCache, db::TestDbFactory},
 };
 use zcash_keys::{
+    address::TransparentReceiver,
     encoding::AddressCodec as _,
     keys::transparent::{NonHardenedChildIndex, TransparentKeyScope},
 };
@@ -1484,7 +1485,7 @@ fn shielding_pczt_into(wallet: &mut LedgerWallet, pool: ShieldedPool) -> Pczt {
             &GreedyInputSelector::new(),
             &single_output_change_strategy(StandardFeeRule::Zip317, None, pool),
             Zatoshis::const_from_u64(10_000),
-            &[taddr],
+            &[TransparentReceiver::from(taddr)],
             wallet.account,
             ConfirmationsPolicy::MIN,
             CoinbaseFilter::AllTransparentOutputs,
@@ -1529,6 +1530,10 @@ struct SoftwareDevice {
     identity_key: secp256k1::PublicKey,
     version: (u8, u8, u8),
     usk: UnifiedSpendingKey,
+    /// The network the pczt `Signer` checks the PCZT against: testnet, the network of the
+    /// PCZT's coin type and of the user addresses [`user_addresses_on_testnet`] records. The
+    /// test chain itself is a Regtest `LocalNetwork`.
+    network: NetworkType,
     shaped: Pczt,
     /// Exchange index answered with this status word and no data.
     fail_at: Option<(usize, StatusWord)>,
@@ -1555,7 +1560,7 @@ impl SoftwareDevice {
             }
             x if x == Ins::PcztSignOrchard.code() => {
                 let index = usize::from(p2);
-                let mut signer = Signer::new(self.shaped.clone()).expect("a signer");
+                let mut signer = Signer::new(self.shaped.clone(), self.network).expect("a signer");
                 signer
                     .sign_orchard(
                         crate::system_rng(),
@@ -1573,7 +1578,7 @@ impl SoftwareDevice {
                 let index = usize::from(p2);
                 // The device signs with the key at the input's derivation path and nothing else.
                 let (scope, address_index) = input_scope_and_index(&self.shaped, index);
-                let signer = Signer::new(self.shaped.clone()).expect("a signer");
+                let signer = Signer::new(self.shaped.clone(), self.network).expect("a signer");
                 let sighash = signer.transparent_sighash(index).expect("a sighash");
                 // `derive_secret_key` returns a key of `zcash_transparent`'s own secp256k1, a
                 // newer major version than this test's `secp256k1` dev-dependency, so its 32
@@ -1627,11 +1632,12 @@ fn input_scope_and_index(
     found.expect("a BIP 44 path")
 }
 
-fn software_device(usk: &UnifiedSpendingKey, shaped: Pczt) -> SoftwareDevice {
+fn software_device(wallet: &LedgerWallet, shaped: Pczt) -> SoftwareDevice {
     SoftwareDevice {
         identity_key: device_public_key(),
         version: MIN_LEDGER_APP_VERSION,
-        usk: usk.clone(),
+        usk: wallet.usk.clone(),
+        network: TEST_NETWORK.network_type(),
         shaped,
         fail_at: None,
         exchanges: 0,
@@ -1689,7 +1695,7 @@ fn a_ledger_account_signs_an_orchard_transfer_that_combines_with_the_proven_pczt
     )
     .expect("the session builds from the wallet");
     assert!(prepared.total_commands > 2);
-    let mut device = software_device(&wallet.usk, prepared.session.shaped_pczt().clone());
+    let mut device = software_device(&wallet, prepared.session.shaped_pczt().clone());
 
     let statuses = drive(&mut prepared, &mut device).expect("the ceremony completes");
     assert_eq!(statuses.last(), Some(&SessionStatus::Complete));
@@ -1733,7 +1739,7 @@ fn a_ledger_account_signs_a_shielding_transaction() {
         prepared.session.plan().stream().transparent_inputs().len(),
         1
     );
-    let mut device = software_device(&wallet.usk, prepared.session.shaped_pczt().clone());
+    let mut device = software_device(&wallet, prepared.session.shaped_pczt().clone());
     drive(&mut prepared, &mut device).expect("the ceremony completes");
     let outcome = prepared.session.finish().expect("the signature applies");
     assert_eq!(outcome.transparent_sigs().len(), 1);
@@ -1964,7 +1970,7 @@ fn a_different_device_is_refused_before_the_transaction_is_streamed() {
         request(&wallet, &bytes, &identity, &firmware),
     )
     .expect("session");
-    let mut device = software_device(&wallet.usk, prepared.session.shaped_pczt().clone());
+    let mut device = software_device(&wallet, prepared.session.shaped_pczt().clone());
     device.identity_key = secp256k1::PublicKey::from_secret_key(
         &secp256k1::Secp256k1::signing_only(),
         &secp256k1::SecretKey::from_slice(&[0x42; 32]).expect("key"),
@@ -1991,7 +1997,7 @@ fn a_rejected_review_is_restartable_and_a_refused_frame_is_resent() {
         request(&wallet, &bytes, &identity, &firmware),
     )
     .expect("session");
-    let mut device = software_device(&wallet.usk, prepared.session.shaped_pczt().clone());
+    let mut device = software_device(&wallet, prepared.session.shaped_pczt().clone());
     device.fail_at = Some((2, StatusWord::CmdNotAccepted));
     let statuses = drive(&mut prepared, &mut device).expect("the ceremony completes");
     assert!(statuses.contains(&SessionStatus::RetrySameApdu));
@@ -2008,7 +2014,7 @@ fn a_rejected_review_is_restartable_and_a_refused_frame_is_resent() {
         - prepared.session.plan().ironwood_real_spends().len()
         - prepared.session.plan().stream().transparent_inputs().len()
         - 1;
-    let mut device = software_device(&wallet.usk, prepared.session.shaped_pczt().clone());
+    let mut device = software_device(&wallet, prepared.session.shaped_pczt().clone());
     device.fail_at = Some((review, StatusWord::Deny));
     let err = drive(&mut prepared, &mut device).expect_err("rejected");
     assert_eq!(err.kind, Kind::UserRejected);
@@ -2066,7 +2072,7 @@ fn proven_and_ledger_signed_pczts_extract_to_a_stored_transaction() {
         request(&wallet, &bytes, &identity, &firmware),
     )
     .expect("session");
-    let mut device = software_device(&wallet.usk, prepared.session.shaped_pczt().clone());
+    let mut device = software_device(&wallet, prepared.session.shaped_pczt().clone());
     drive(&mut prepared, &mut device).expect("the ceremony completes");
     let signed =
         Pczt::parse(prepared.session.finish().expect("finish").pczt_with_sigs()).expect("parses");
@@ -2396,7 +2402,7 @@ fn an_account_check_does_not_announce_the_review() {
         },
     )
     .expect("the session builds");
-    let mut device = software_device(&wallet.usk, prepared.session.shaped_pczt().clone());
+    let mut device = software_device(&wallet, prepared.session.shaped_pczt().clone());
 
     // (pending action, announces review) for every command handed out.
     let mut seen = Vec::new();
@@ -2473,7 +2479,7 @@ fn app_3_12_0_signs_a_shielding_transaction_built_for_nu8() {
         request(&wallet, &bytes, &identity, &firmware),
     )
     .unwrap_or_else(|e| panic!("{:?} {:?}", e.kind, e.reason));
-    let mut device = software_device(&wallet.usk, prepared.session.shaped_pczt().clone());
+    let mut device = software_device(&wallet, prepared.session.shaped_pczt().clone());
     drive(&mut prepared, &mut device).expect("the ceremony completes");
     let outcome = prepared.session.finish().expect("the signature applies");
     assert_eq!(outcome.transparent_sigs().len(), 1);
@@ -2508,7 +2514,7 @@ fn an_app_above_3_12_0_signs_for_nu8_under_the_pinned_bounds() {
             request(&wallet, &bytes, &identity, &firmware),
         )
         .unwrap_or_else(|e| panic!("app {version:?}: {:?} {:?}", e.kind, e.reason));
-        let mut device = software_device(&wallet.usk, prepared.session.shaped_pczt().clone());
+        let mut device = software_device(&wallet, prepared.session.shaped_pczt().clone());
         device.version = version;
         drive(&mut prepared, &mut device)
             .unwrap_or_else(|e| panic!("app {version:?}: {:?} {:?}", e.kind, e.reason));
@@ -2556,7 +2562,7 @@ fn an_app_above_3_12_0_signs_a_transfer_whose_memo_the_device_shows_as_a_hash() 
                     e.kind, e.reason
                 )
             });
-            let mut device = software_device(&wallet.usk, prepared.session.shaped_pczt().clone());
+            let mut device = software_device(&wallet, prepared.session.shaped_pczt().clone());
             device.version = version;
             drive(&mut prepared, &mut device).unwrap_or_else(|e| {
                 panic!(

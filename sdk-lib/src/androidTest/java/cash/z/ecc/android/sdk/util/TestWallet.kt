@@ -14,6 +14,7 @@ import cash.z.ecc.android.sdk.internal.deriveUnifiedSpendingKey
 import cash.z.ecc.android.sdk.internal.jni.RustDerivationTool
 import cash.z.ecc.android.sdk.model.Account
 import cash.z.ecc.android.sdk.model.BlockHeight
+import cash.z.ecc.android.sdk.model.FirstClassByteArray
 import cash.z.ecc.android.sdk.model.Zatoshi
 import cash.z.ecc.android.sdk.model.ZcashNetwork
 import co.electriccoin.lightwallet.client.model.LightWalletEndpoint
@@ -61,14 +62,6 @@ class TestWallet(
     private val account = AccountFixture.new()
     private val context = InstrumentationRegistry.getInstrumentation().context
     private val seed: ByteArray = Mnemonics.MnemonicCode(seedPhrase).toSeed()
-    private val spendingKey =
-        runBlocking {
-            RustDerivationTool.new().deriveUnifiedSpendingKey(
-                seed = seed,
-                network = network,
-                accountIndex = AccountFixture.new().hdAccountIndex!!
-            )
-        }
     val synchronizer: SdkSynchronizer =
         Synchronizer.newBlocking(
             alias = alias,
@@ -128,7 +121,8 @@ class TestWallet(
                 amount,
                 memo
             ),
-            spendingKey
+            account,
+            FirstClassByteArray(seed)
         )
         return this
     }
@@ -150,7 +144,8 @@ class TestWallet(
                 synchronizer.proposeShielding(account, Zatoshi(100000))?.let {
                     synchronizer.createProposedTransactions(
                         it,
-                        spendingKey
+                        account,
+                        FirstClassByteArray(seed)
                     )
                 }
             }

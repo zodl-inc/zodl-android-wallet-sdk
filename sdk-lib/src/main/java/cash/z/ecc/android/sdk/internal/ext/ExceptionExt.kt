@@ -6,6 +6,7 @@ import cash.z.ecc.android.sdk.internal.Twig
 import cash.z.ecc.android.sdk.internal.jni.ProposalInsufficientFundsException
 import cash.z.ecc.android.sdk.internal.jni.ProposalRejectedException
 import cash.z.ecc.android.sdk.internal.jni.ProposalSizeBoundException
+import cash.z.ecc.android.sdk.internal.jni.SeedSpendException
 import cash.z.ecc.android.sdk.internal.jni.SingleUseAddressGapLimitReachedException
 
 @Suppress("SwallowedException", "TooGenericExceptionCaught")
@@ -201,4 +202,21 @@ internal fun Throwable.toSingleUseAddressException(): RustLayerException =
         RustLayerException.SingleUseAddressGapLimitReachedException(this)
     } else {
         RustLayerException.GetAddressException(this)
+    }
+
+/**
+ * The typed exception for the [SeedSpendException] the backend threw when it could not build a proposal from the
+ * seed, or `null` for any other failure, including a [SeedSpendException] of a reason this SDK does not know. Every
+ * caller of the backend's `createProposedTransactions` maps its failure with this, so the typed exceptions are the
+ * same whichever synchronizer built the transactions.
+ */
+internal fun Throwable.asSeedSpendException(): TransactionEncoderException? =
+    (this as? SeedSpendException)?.let {
+        when (it.reason) {
+            SeedSpendException.SEED_MISMATCH -> TransactionEncoderException.SeedMismatchException(it)
+            SeedSpendException.NO_SEED_DERIVATION -> TransactionEncoderException.AccountNotSeedDerivedException(it)
+            SeedSpendException.PQ_KEY_UNAVAILABLE -> TransactionEncoderException.PqSpendingKeyUnavailableException(it)
+            SeedSpendException.PQ_SIGNING_FAILED -> TransactionEncoderException.PqSigningFailedException(it)
+            else -> null
+        }
     }

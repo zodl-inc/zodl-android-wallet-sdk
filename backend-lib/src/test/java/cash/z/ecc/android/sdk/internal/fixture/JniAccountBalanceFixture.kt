@@ -21,6 +21,7 @@ object JniAccountBalanceFixture {
     const val IRONWOOD_VALUE_PENDING: Long = 0L
     const val IRONWOOD_LOCKED_BALANCE: Long = 0L
     const val UNSHIELDED_BALANCE: Long = 0L
+    const val UNSHIELDED_SPENDABLE: Long = 0L
     const val PQ_TRANSPARENT_SPENDABLE: Long = 0L
     const val PQ_TRANSPARENT_PENDING: Long = 0L
 
@@ -40,6 +41,7 @@ object JniAccountBalanceFixture {
         ironwoodValuePending: Long = IRONWOOD_VALUE_PENDING,
         ironwoodLockedBalance: Long = IRONWOOD_LOCKED_BALANCE,
         unshieldedBalance: Long = UNSHIELDED_BALANCE,
+        unshieldedSpendable: Long = UNSHIELDED_SPENDABLE,
         pqTransparentSpendable: Long = PQ_TRANSPARENT_SPENDABLE,
         pqTransparentPending: Long = PQ_TRANSPARENT_PENDING,
     ) = JniAccountBalance(
@@ -57,6 +59,7 @@ object JniAccountBalanceFixture {
         ironwoodValuePending = ironwoodValuePending,
         ironwoodLockedBalance = ironwoodLockedBalance,
         unshieldedBalance = unshieldedBalance,
+        unshieldedSpendable = unshieldedSpendable,
         pqTransparentSpendable = pqTransparentSpendable,
         pqTransparentPending = pqTransparentPending,
     )

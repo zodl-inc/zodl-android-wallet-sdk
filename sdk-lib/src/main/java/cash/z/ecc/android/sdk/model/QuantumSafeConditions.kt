@@ -3,7 +3,7 @@ package cash.z.ecc.android.sdk.model
 import cash.z.ecc.android.sdk.internal.model.JniQuantumSafeConditions
 
 /**
- * The three conditions for the move to a post-quantum (Quantum Safe) address to be available for an account, as the
+ * The two conditions for the move to a post-quantum (Quantum Safe) address to be available for an account, as the
  * wallet reports them through `Synchronizer.getQuantumSafeConditions`, which also explains why the move can stay
  * unavailable while every condition holds.
  *
@@ -12,24 +12,21 @@ import cash.z.ecc.android.sdk.internal.model.JniQuantumSafeConditions
  *
  * @param isSeedAccount the account is derived from the wallet's seed, not imported from a viewing key.
  * @param isUpgradeActive NU8 is active at the block after the wallet's chain tip; never for a wallet that has not
- *        scanned.
- * @param isNetworkSupported the network is not mainnet.
+ *        scanned. Mainnet is gated by NU8 alone, like every other network.
  */
 data class QuantumSafeConditions(
     val isSeedAccount: Boolean,
-    val isUpgradeActive: Boolean,
-    val isNetworkSupported: Boolean
+    val isUpgradeActive: Boolean
 ) {
     /** Whether every condition holds. */
     val allHold: Boolean
-        get() = isSeedAccount && isUpgradeActive && isNetworkSupported
+        get() = isSeedAccount && isUpgradeActive
 
     companion object {
         internal fun new(jni: JniQuantumSafeConditions) =
             QuantumSafeConditions(
                 isSeedAccount = jni.isSeedAccount,
-                isUpgradeActive = jni.isUpgradeActive,
-                isNetworkSupported = jni.isNetworkSupported
+                isUpgradeActive = jni.isUpgradeActive
             )
     }
 }

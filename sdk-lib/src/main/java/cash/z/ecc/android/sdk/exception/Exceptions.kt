@@ -695,6 +695,52 @@ sealed class TransactionEncoderException(
             rootCause
         )
 
+    /**
+     * Transactions could not be created because the seed passed for the proposal is not the seed its account was
+     * derived from. Nothing was created. Neither the message nor [rootCause] carries the seed.
+     */
+    data class SeedMismatchException(
+        val rootCause: Throwable
+    ) : TransactionEncoderException(
+            "Transactions could not be created because the seed is not the one the account was derived from",
+            rootCause
+        )
+
+    /**
+     * Transactions could not be created from a seed because the proposal's account records no derivation from a
+     * seed, as a view-only account. Nothing was created. A hardware wallet account builds its transactions through
+     * `Synchronizer.createPcztFromProposal`.
+     */
+    data class AccountNotSeedDerivedException(
+        val rootCause: Throwable
+    ) : TransactionEncoderException(
+            "Transactions could not be created because the account is not derived from a seed",
+            rootCause
+        )
+
+    /**
+     * Transactions could not be created because a post-quantum transparent coin the proposal spends has no key the
+     * seed can sign it with: the wallet holds no spending data for the coin, or its key is not one the seed derives.
+     * Nothing was created.
+     */
+    data class PqSpendingKeyUnavailableException(
+        val rootCause: Throwable
+    ) : TransactionEncoderException(
+            "Transactions could not be created because a post-quantum coin has no key to sign it with",
+            rootCause
+        )
+
+    /**
+     * Transactions could not be created because signing a post-quantum transparent coin the proposal spends failed.
+     * Nothing was created.
+     */
+    data class PqSigningFailedException(
+        val rootCause: Throwable
+    ) : TransactionEncoderException(
+            "Transactions could not be created because signing a post-quantum coin failed",
+            rootCause
+        )
+
     data class ProposalFromUriException(
         val rootCause: Throwable
     ) : TransactionEncoderException(
@@ -726,8 +772,9 @@ sealed class TransactionEncoderException(
 
     /**
      * Signals that a proposal could not be created because its transaction would spend too many
-     * notes to fit in a block, or to stay within the
-     * [cash.z.ecc.android.sdk.model.TransactionSizeBound] the caller passed. A send-max cannot back
+     * notes to fit in a block, would exceed a ZIP 218 shielded action limit of a block (from NU7),
+     * or would not stay within the [cash.z.ecc.android.sdk.model.TransactionSizeBound] the caller
+     * passed. A send-max cannot back
      * off to a smaller amount, so the wallet's notes must first be consolidated (or the amount sent
      * in several transactions).
      *

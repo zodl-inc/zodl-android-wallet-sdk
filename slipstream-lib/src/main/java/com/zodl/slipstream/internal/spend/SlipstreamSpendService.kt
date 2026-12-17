@@ -5,9 +5,11 @@ package com.zodl.slipstream.internal.spend
 import cash.z.ecc.android.sdk.exception.PcztException
 import cash.z.ecc.android.sdk.exception.TransactionEncoderException
 import cash.z.ecc.android.sdk.internal.Backend
+import cash.z.ecc.android.sdk.internal.ext.asSeedSpendException
 import cash.z.ecc.android.sdk.internal.ext.clearContents
 import cash.z.ecc.android.sdk.internal.ext.requireSingleStepForPczt
 import cash.z.ecc.android.sdk.internal.ext.toProposalException
+import cash.z.ecc.android.sdk.internal.jni.SeedSpendException
 import cash.z.ecc.android.sdk.internal.transaction.MigrationTransactionMarks
 import cash.z.ecc.android.sdk.internal.transaction.submitTransaction
 import cash.z.ecc.android.sdk.model.Account
@@ -21,7 +23,6 @@ import cash.z.ecc.android.sdk.model.RecipientAddress
 import cash.z.ecc.android.sdk.model.SdkFlags
 import cash.z.ecc.android.sdk.model.TransactionSizeBound
 import cash.z.ecc.android.sdk.model.TransactionSubmitResult
-import cash.z.ecc.android.sdk.model.UnifiedSpendingKey
 import cash.z.ecc.android.sdk.model.Zatoshi
 import cash.z.ecc.android.sdk.model.ZcashNetwork
 import cash.z.ecc.android.sdk.model.toBackendEncoding
@@ -194,23 +195,27 @@ internal class SlipstreamSpendService(
      */
     fun createProposedTransactions(
         proposal: Proposal,
-        usk: UnifiedSpendingKey,
+        account: Account,
+        seed: FirstClassByteArray,
         ovkPolicy: OvkPolicy = OvkPolicy.Sender,
         sizeBound: TransactionSizeBound = TransactionSizeBound.CONSENSUS
     ): Flow<TransactionSubmitResult> =
         flow {
             ensureSaplingParamsFor(backend, proposal, ensureSaplingParams)
-            val uskBytes = usk.copyBytes()
+            val seedBytes = seed.byteArray.copyOf()
             val txIds =
                 try {
                     backend.createProposedTransactions(
                         proposal.toUnsafe(),
-                        uskBytes,
+                        account.accountUuid.value,
+                        seedBytes,
                         discardOvk = ovkPolicy == OvkPolicy.Discard,
                         sizeBound = sizeBound.toBackendEncoding()
                     )
+                } catch (e: SeedSpendException) {
+                    throw e.asSeedSpendException() ?: e
                 } finally {
-                    uskBytes.clearContents()
+                    seedBytes.clearContents()
                 }
             // Marked here, before any submit: the transactions are already in the wallet database, so a resubmission
             // pass may answer for them while this flow is still submitting, or after the submit threw. A mark made

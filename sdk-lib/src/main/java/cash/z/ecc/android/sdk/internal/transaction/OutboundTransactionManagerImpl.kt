@@ -3,6 +3,7 @@ package cash.z.ecc.android.sdk.internal.transaction
 import cash.z.ecc.android.sdk.internal.model.EncodedTransaction
 import cash.z.ecc.android.sdk.model.Account
 import cash.z.ecc.android.sdk.model.AccountUuid
+import cash.z.ecc.android.sdk.model.FirstClassByteArray
 import cash.z.ecc.android.sdk.model.MemoContent
 import cash.z.ecc.android.sdk.model.OvkPolicy
 import cash.z.ecc.android.sdk.model.Pczt
@@ -11,7 +12,6 @@ import cash.z.ecc.android.sdk.model.RecipientAddress
 import cash.z.ecc.android.sdk.model.SdkFlags
 import cash.z.ecc.android.sdk.model.TransactionSizeBound
 import cash.z.ecc.android.sdk.model.TransactionSubmitResult
-import cash.z.ecc.android.sdk.model.UnifiedSpendingKey
 import cash.z.ecc.android.sdk.model.Zatoshi
 import cash.z.ecc.android.sdk.model.ZcashNetwork
 import co.electriccoin.lightwallet.client.CombinedWalletClient
@@ -81,10 +81,11 @@ internal class OutboundTransactionManagerImpl(
 
     override suspend fun createProposedTransactions(
         proposal: Proposal,
-        usk: UnifiedSpendingKey,
+        account: Account,
+        seed: FirstClassByteArray,
         ovkPolicy: OvkPolicy,
         sizeBound: TransactionSizeBound
-    ): List<EncodedTransaction> = encoder.createProposedTransactions(proposal, usk, ovkPolicy, sizeBound)
+    ): List<EncodedTransaction> = encoder.createProposedTransactions(proposal, account, seed, ovkPolicy, sizeBound)
 
     override suspend fun submit(encodedTransaction: EncodedTransaction): TransactionSubmitResult =
         walletClient.submitTransaction(encodedTransaction.raw, encodedTransaction.txId, sdkFlags, network, walletTip)

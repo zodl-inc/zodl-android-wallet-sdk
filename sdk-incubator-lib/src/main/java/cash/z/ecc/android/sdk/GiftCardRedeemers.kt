@@ -168,9 +168,4 @@ internal class EngineGiftCardWallets(
         synchronizer: Synchronizer,
         network: ZcashNetwork
     ): Zatoshi = GiftCardWallets.Default.minimumFee(synchronizer, network)
-
-    override suspend fun deriveSpendingKey(
-        seed: ByteArray,
-        network: ZcashNetwork
-    ): UnifiedSpendingKey = GiftCardWallets.Default.deriveSpendingKey(seed, network)
 }

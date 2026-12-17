@@ -286,14 +286,15 @@ class GiftCardRedeemerFailureTest {
     @Test
     fun aRedemptionCancelledBeforeItsTransactionIsCreatedCreatesNothing() =
         runTest {
-            val derivation = HeldDerivation()
+            val proposal = HeldProposal()
             val cardWallet = FakeCardWallet(listOf(createdTransaction("claim")))
-            val wallets = FakeWallets(listOf(cardWallet), onDeriveSpendingKey = derivation::hold)
+            val wallets = FakeWallets(listOf(cardWallet))
             val (redeemer, _) = redeemer(cardWallet, wallets = wallets, teardownScope = backgroundScope)
             assertIs<GiftCardRedeemer.Status.Ready>(redeemer.check())
+            cardWallet.onPropose = proposal::hold
 
             val redemption = async { redeemer.redeem(recipient(), destination = FakeDestination()) }
-            derivation.started.await()
+            proposal.started.await()
             redemption.cancel()
 
             assertFailsWith<CancellationException> { redemption.await() }
@@ -477,7 +478,7 @@ class GiftCardRedeemerFailureTest {
         }
 
     /**
-     * A redemption still preparing (here, deriving the card's spending key) when [GiftCardRedeemer.close] stops
+     * A redemption still preparing (here, proposing its transaction) when [GiftCardRedeemer.close] stops
      * waiting for it fails with [GiftCardException.Closed] instead of creating its transaction; the teardown then goes
      * on and releases the card.
      */
@@ -485,20 +486,21 @@ class GiftCardRedeemerFailureTest {
     fun aRedemptionStillPreparingWhenCloseStopsWaitingCreatesNothing() =
         runTest {
             val aliases = GiftCardAliases()
-            val derivation = HeldDerivation()
+            val proposal = HeldProposal()
             val cardWallet = FakeCardWallet(listOf(createdTransaction("claim")))
-            val wallets = FakeWallets(listOf(cardWallet), onDeriveSpendingKey = derivation::hold)
+            val wallets = FakeWallets(listOf(cardWallet))
             val (redeemer, _) =
                 redeemer(cardWallet, wallets = wallets, aliases = aliases, teardownScope = backgroundScope)
             assertIs<GiftCardRedeemer.Status.Ready>(redeemer.check())
+            cardWallet.onPropose = proposal::hold
 
             val redemption = async { runCatching { redeemer.redeem(recipient()) } }
-            derivation.started.await()
+            proposal.started.await()
             val start = currentTime
             redeemer.close()
             assertEquals(GiftCardRedeemer.CLOSE_TIMEOUT.inWholeMilliseconds, currentTime - start)
 
-            derivation.finish()
+            proposal.finish()
 
             assertIs<GiftCardException.Closed>(redemption.await().exceptionOrNull())
             runCurrent()
@@ -516,14 +518,15 @@ class GiftCardRedeemerFailureTest {
     fun aCancelledCloseStopsWaitingWhileTheTeardownGoesOn() =
         runTest {
             val aliases = GiftCardAliases()
-            val derivation = HeldDerivation()
+            val proposal = HeldProposal()
             val cardWallet = FakeCardWallet(listOf(createdTransaction("claim")))
-            val wallets = FakeWallets(listOf(cardWallet), onDeriveSpendingKey = derivation::hold)
+            val wallets = FakeWallets(listOf(cardWallet))
             val (redeemer, _) =
                 redeemer(cardWallet, wallets = wallets, aliases = aliases, teardownScope = backgroundScope)
             assertIs<GiftCardRedeemer.Status.Ready>(redeemer.check())
+            cardWallet.onPropose = proposal::hold
             val redemption = async { runCatching { redeemer.redeem(recipient()) } }
-            derivation.started.await()
+            proposal.started.await()
 
             val start = currentTime
             val close = launch { redeemer.close() }
@@ -533,7 +536,7 @@ class GiftCardRedeemerFailureTest {
 
             assertEquals(start, currentTime)
             assertTrue(close.isCancelled)
-            derivation.finish()
+            proposal.finish()
             assertIs<GiftCardException.Closed>(redemption.await().exceptionOrNull())
             runCurrent()
             assertEquals(0, cardWallet.creations)
@@ -571,13 +574,14 @@ class GiftCardRedeemerFailureTest {
     @Test
     fun closeWaitsForARedemptionStillPreparing() =
         runTest {
-            val derivation = HeldDerivation()
+            val proposal = HeldProposal()
             val cardWallet = FakeCardWallet(listOf(createdTransaction("claim")))
-            val wallets = FakeWallets(listOf(cardWallet), onDeriveSpendingKey = derivation::hold)
+            val wallets = FakeWallets(listOf(cardWallet))
             val (redeemer, _) = redeemer(cardWallet, wallets = wallets, teardownScope = backgroundScope)
             assertIs<GiftCardRedeemer.Status.Ready>(redeemer.check())
+            cardWallet.onPropose = proposal::hold
             val redemption = async { redeemer.redeem(recipient()) }
-            derivation.started.await()
+            proposal.started.await()
 
             val close = async { redeemer.close() }
             advanceTimeBy(10.seconds)
@@ -585,7 +589,7 @@ class GiftCardRedeemerFailureTest {
             assertFalse(close.isCompleted)
             assertFalse(cardWallet.closed)
 
-            derivation.finish()
+            proposal.finish()
 
             assertTrue(redemption.await().isSubmitted)
             close.await()
@@ -600,22 +604,23 @@ class GiftCardRedeemerFailureTest {
     @Test
     fun aTeardownCancelledWithItsScopeIsNotRethrownByClose() =
         runTest {
-            val derivation = HeldDerivation()
+            val proposal = HeldProposal()
             val cardWallet = FakeCardWallet(listOf(createdTransaction("claim")))
-            val wallets = FakeWallets(listOf(cardWallet), onDeriveSpendingKey = derivation::hold)
+            val wallets = FakeWallets(listOf(cardWallet))
             val teardownScope =
                 CoroutineScope(backgroundScope.coroutineContext + Job(backgroundScope.coroutineContext[Job]))
             val (redeemer, _) = redeemer(cardWallet, wallets = wallets, teardownScope = teardownScope)
             assertIs<GiftCardRedeemer.Status.Ready>(redeemer.check())
+            cardWallet.onPropose = proposal::hold
             val redemption = async { runCatching { redeemer.redeem(recipient()) } }
-            derivation.started.await()
+            proposal.started.await()
 
             val close = async { runCatching { redeemer.close() } }
             runCurrent()
             teardownScope.cancel()
 
             assertNull(close.await().exceptionOrNull())
-            derivation.finish()
+            proposal.finish()
             redemption.await()
         }
 
@@ -712,8 +717,8 @@ class GiftCardRedeemerFailureTest {
             assertEquals(listOf(first.raw), destination.recorded.map { FirstClassByteArray(it.first) })
         }
 
-    /** A derivation of the card's spending key that reports when it has [started], then waits until [finish]. */
-    private class HeldDerivation {
+    /** Holds a redemption while it proposes, until [finish]; [started] completes once it is held. */
+    private class HeldProposal {
         val started = CompletableDeferred<Unit>()
         private val finished = CompletableDeferred<Unit>()
 
