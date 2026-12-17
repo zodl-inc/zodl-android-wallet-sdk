@@ -492,9 +492,10 @@ fn seed_not_relevant<E: std::error::Error + 'static>(e: &E) -> bool {
 /// Side effects: the migrations run without the seed first; the seed is given to them only when
 /// one of them requires it (`WalletMigrationError::SeedRequired`), upstream's documented pattern.
 /// With the seed and a migrated database, upstream's `init_wallet_db` also stores the post-quantum
-/// receivers of the seed's accounts and registers their keys, so on a network other than mainnet
-/// this then runs [`quantum_safe::receivers::provision_on_open`]: it provisions the accounts of the
-/// seed and registers the key of index zero a receiver from an earlier SDK build lacks. Its
+/// receivers of the seed's accounts and registers their keys, including the key of a stored
+/// receiver that has none, such as the receiver at index zero an earlier SDK build stored
+/// (zcash/librustzcash#3734). So on a network other than mainnet this then runs
+/// [`quantum_safe::receivers::provision_on_open`], which provisions the accounts of the seed. Its
 /// failure is logged and never stops the wallet opening.
 ///
 /// On mainnet opening the wallet provisions nothing: the seed reaches the migrations only when

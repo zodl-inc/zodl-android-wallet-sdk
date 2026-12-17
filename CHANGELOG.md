@@ -232,13 +232,13 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   librustzcash now provisions the post-quantum receivers itself, and registers the spending key of each: when an
   account is created from the seed, and, except on mainnet, whenever the wallet database is opened with the seed
   (`SdkSynchronizer` and `SlipstreamSynchronizer` open it with the seed whenever their setup carries one), which also
-  registers the key of index 0 a receiver from an earlier build lacks; a failure there is logged and never stops the
-  wallet opening. Opening a mainnet wallet provisions nothing: the migrations get the seed only when one requires it.
+  registers the key of a stored receiver that has none, such as the receiver at index 0 an earlier build stored; a
+  failure there is logged and never stops the wallet opening. Opening a mainnet wallet provisions nothing: the migrations get the seed only when one requires it.
   An account created from the seed still gets its receiver and key at index 0 on mainnet too, but post-quantum history
   is never looked up there, and the PQ address and the move stay unavailable. `provisionPqReceivers` runs the
-  same provisioning on demand, and also registers the key of the receiver at index 0 that a wallet provisioned by an
-  earlier build of this SDK holds without it, which librustzcash does not do; until then those coins are not
-  selected, so call it once after the update, for example when the wallet is unlocked. It derives nothing when
+  same provisioning on demand, including the key of the receiver at index 0 that a wallet provisioned by an earlier
+  build of this SDK holds without it; until then those coins are not selected, so call it once after the update, for
+  example when the wallet is unlocked, if the wallet is not opened with the seed. It derives nothing when
   nothing is missing, so calling it on every unlock is cheap. `createProposedTransactions(proposal, account, seed)`
   no longer registers a missing key; it signs with every key the wallet registered for the account.
   `proposeSendMax` and shielding never include post-quantum funds.

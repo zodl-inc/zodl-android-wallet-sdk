@@ -536,12 +536,12 @@ interface Synchronizer {
      * librustzcash itself stores the receivers, and registers the spending key of each, whenever an account is created
      * from the seed, on every network including mainnet, and the SDK has it do so whenever it opens the wallet with the
      * seed, on every start whose setup carries one, except on mainnet: opening a mainnet wallet provisions nothing. On
-     * those starts the SDK also registers the spending key of the receiver at index 0 that a wallet provisioned by an
-     * earlier SDK build holds without it; until it is registered, proposals never select the PQ coins paid to that
-     * receiver. On mainnet the SDK never looks up the history of a stored post-quantum receiver. This call runs the
-     * same provisioning and registration on demand, so call it once after updating the SDK, for example when the
-     * wallet is unlocked, if the wallet is not opened with the seed. When nothing is missing, the call derives nothing,
-     * so calling it on every unlock is cheap.
+     * those starts librustzcash also registers the spending key of a stored receiver that has none, such as the
+     * receiver at index 0 that a wallet provisioned by an earlier SDK build holds without it; until it is registered,
+     * proposals never select the PQ coins paid to that receiver. On mainnet the SDK never looks up the history of a
+     * stored post-quantum receiver. This call runs the same provisioning and registration on demand, so call it once
+     * after updating the SDK, for example when the wallet is unlocked, if the wallet is not opened with the seed. When
+     * nothing is missing, the call derives nothing, so calling it on every unlock is cheap.
      *
      * The SDK's own synchronizer provisions only while the move is available for [account]
      * ([getQuantumSafeConditions] all hold, and the SDK can build the move); otherwise it throws

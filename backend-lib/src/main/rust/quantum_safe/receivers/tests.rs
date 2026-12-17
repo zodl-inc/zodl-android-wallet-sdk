@@ -6,6 +6,7 @@
 //! creates the account.
 
 use secrecy::{ExposeSecret, SecretVec};
+use transparent::bundle::pq::{Scheme, bonsai::KeyMode};
 use zcash_client_backend::{
     data_api::{
         AccountBirthday, AccountPurpose, WalletTest,
@@ -14,8 +15,12 @@ use zcash_client_backend::{
     wallet::OvkPolicy,
 };
 use zcash_client_sqlite::AccountUuid;
-use zcash_keys::{address::Address, keys::transparent::pq::pq_receiver};
+use zcash_keys::{
+    address::Address,
+    keys::transparent::pq::{PqKeyOrigin, SeedPqSigner, pq_receiver},
+};
 use zcash_protocol::consensus::{Network, NetworkType};
+use zip32::Scope;
 
 use super::*;
 use crate::{
@@ -68,8 +73,7 @@ fn derived_receiver(st: &TestWallet, index: u32) -> zcash_address::unified::PqP2
     pq_receiver(&signer.public_key(&origin).unwrap())
 }
 
-/// Whether the key of index zero of `account` is registered, as [`provision_pq_receivers`] reads
-/// it.
+/// Whether the key of index zero of `account` is registered.
 fn key_registered_for(st: &mut TestWallet, account: AccountUuid) -> Option<bool> {
     st.wallet_mut()
         .db_mut()
@@ -172,6 +176,7 @@ fn opening_the_wallet_with_the_seed_provisions_the_accounts_of_the_seed() {
     assert_eq!(key_registered_for(&mut st, account), Some(true));
 }
 
+/// librustzcash registers the key of a stored receiver that has none (zcash/librustzcash#3734).
 #[test]
 fn provisioning_registers_the_key_of_receivers_stored_without_it() {
     let mut st = scanned_wallet();
