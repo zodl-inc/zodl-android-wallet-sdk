@@ -241,7 +241,7 @@ where
         account,
         sources,
         ConfirmationsPolicy::default(),
-        MaxTransactionSize::BLOCK,
+        MaxTransactionSize::default(),
     )
     .map_err(classify)
 }
@@ -270,7 +270,7 @@ where
         account,
         sources,
         ConfirmationsPolicy::default(),
-        MaxTransactionSize::BLOCK,
+        MaxTransactionSize::default(),
     )
     .map_err(classify)
 }
