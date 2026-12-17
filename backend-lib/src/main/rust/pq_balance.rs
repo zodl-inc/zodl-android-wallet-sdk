@@ -6,8 +6,14 @@
 //! an unlocked coin as spendable once the wallet holds the public key of its receiver
 //! (zcash/librustzcash#3705) and the coin meets the confirmations a payment requires of it under
 //! the summary's policy (zcash/librustzcash#3728, #3742), whatever the policy's zero-confirmation
-//! shielding allowance says. So the spendable value of the summary `getWalletSummary` reads is
-//! the value a payment can select.
+//! shielding allowance says.
+//!
+//! Selection refuses two kinds of coin that the summary still counts as spendable: a coin known
+//! only from the UTXO set, with no stored funding transaction or block index, until it has
+//! `COINBASE_MATURITY_BLOCKS` (100) confirmations, and a coin from a known coinbase transaction
+//! until it is mature (`pq_origin_allows_spend` and `excluding_immature_coinbase_outputs` in
+//! `zcash_client_sqlite`). Such a coin's value is in [`PqTransparentBalance::spendable`] before a
+//! payment can select it.
 //!
 //! An account imported with the seed's derivation recorded gets post-quantum receivers too, and
 //! its coins count as spendable here, although `quantum_safe::pq_spend::spend_policy` never lets
