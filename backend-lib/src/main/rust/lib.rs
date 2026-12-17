@@ -3424,7 +3424,7 @@ where
         request,
         wallet::ConfirmationsPolicy::default(),
         &quantum_safe::pq_spend::spend_policy(account.source()),
-        MaxTransactionSize::BLOCK,
+        MaxTransactionSize::default(),
         None,
         None,
     )
@@ -3485,7 +3485,7 @@ where
         request,
         wallet::ConfirmationsPolicy::default(),
         &quantum_safe::pq_spend::spend_policy(account.source()),
-        MaxTransactionSize::BLOCK,
+        MaxTransactionSize::default(),
         None,
         None,
     )
@@ -3715,7 +3715,7 @@ where
         account_uuid,
         confirmations_policy,
         CoinbaseFilter::AllTransparentOutputs,
-        MaxTransactionSize::BLOCK,
+        MaxTransactionSize::default(),
         None,
     )
     .map_err(|e| rejection_error("Error while shielding transaction", classify(e)))?;

@@ -133,7 +133,7 @@ where
         request.mode,
         send_max_confirmations_policy(),
         &LockedInputPolicy::Exclude,
-        MaxTransactionSize::BLOCK,
+        MaxTransactionSize::default(),
         None,
     )
     .map_err(classify)?;
