@@ -300,9 +300,11 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `SdkSynchronizer` and `SlipstreamSynchronizer` report them in `AccountBalance.pqTransparent` and leave them out of
     `AccountBalance.unshielded`, so each coin counts once, as transparent and spendable funds, and never as funds to
     shield: `proposeShielding` shields only the funds at P2PKH and P2SH receivers. The figures are librustzcash's, read
-    as a payment selects coins: a post-quantum coin counts as `pqTransparent.spendable` once it has the default
-    policy's 10 untrusted confirmations, no proposal locks it and the wallet holds the spending key of its receiver;
-    every other post-quantum coin counts as `pqTransparent.pending`. `SlipstreamSynchronizer`
+    as a payment selects coins: a post-quantum coin counts as `pqTransparent.spendable` once it has the confirmations
+    the default policy requires of it, no proposal locks it and the wallet holds the spending key of its receiver;
+    every other post-quantum coin counts as `pqTransparent.pending`. A Quantum Safe move pays the wallet itself, so
+    the coin it creates is change and becomes spendable at the trusted count (3); only a coin received from someone
+    else waits for the untrusted count (10). `SlipstreamSynchronizer`
     moves the spendable part to pending while the chain tip is stale, as it does for the shielded pools. A post-quantum coin
     below the marginal fee is in neither. Proposals for sends (`proposeTransfer`, `proposeSendMax`,
     `proposeFulfillingPaymentUri`) do not spend post-quantum coins, so a send that needs them fails with insufficient

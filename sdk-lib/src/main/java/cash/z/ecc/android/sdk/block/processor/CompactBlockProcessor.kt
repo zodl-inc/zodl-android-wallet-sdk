@@ -916,10 +916,12 @@ class CompactBlockProcessor internal constructor(
     /**
      * Update the latest balances using the given wallet summary, and transmit this information
      * into the related internal flow.
+     *
+     * Both figures are published as the summary reports them: [AccountBalance.unshielded] is the
+     * account's whole transparent balance, unconfirmed funds included, and [unshieldedSpendable] is
+     * the confirmed, unlocked and mature part of it that a post-quantum move can spend.
      */
     internal suspend fun updateAllBalances(summary: WalletSummary) {
-        // We only allow stored transparent balance to be shielded, and we do so with
-        // a zero-conf transaction, so treat all unshielded balance as available.
         Twig.debug { "Updating balances" }
         unshieldedSpendable.value = summary.unshieldedSpendable
         walletBalances.value = summary.accountBalances
