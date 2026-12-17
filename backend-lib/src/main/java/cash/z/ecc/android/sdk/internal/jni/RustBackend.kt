@@ -825,6 +825,23 @@ class RustBackend private constructor(
         }
 
         /**
+         * Whether the serialized transaction [rawTx] can still be mined in the block at [nextHeight] on the network
+         * [networkId], read and judged by the linked librustzcash: `0` it can, `1` it was built for another consensus
+         * branch than that block's, `2` it has expired by then, or `-1` when it cannot be judged (the bytes are not a
+         * transaction librustzcash can read, or the network is unknown). The transaction's own version decides where
+         * its branch ID and expiry height are, so a v7 transaction is read by its ZIP 248 layout. It needs no wallet,
+         * only the loaded library ([loadLibrary]); without it the call throws.
+         */
+        fun checkTransactionSubmittable(
+            rawTx: ByteArray,
+            nextHeight: Long,
+            networkId: Int
+        ): Int {
+            requireValidHeight(nextHeight, "nextHeight")
+            return transactionSubmittability(rawTx, nextHeight, networkId = networkId)
+        }
+
+        /**
          * The activation height of the network upgrade [upgrade] on the network [networkId], by the consensus rules
          * of the linked librustzcash, or null when the upgrade has no activation height on that network. [upgrade]
          * selects the upgrade by the code `parse_network_upgrade` in the Rust layer reads. It needs no wallet, only
@@ -1376,6 +1393,13 @@ class RustBackend private constructor(
             height: Long,
             networkId: Int
         ): Long
+
+        @JvmStatic
+        private external fun transactionSubmittability(
+            rawTx: ByteArray,
+            nextHeight: Long,
+            networkId: Int
+        ): Int
 
         @JvmStatic
         private external fun activationHeight(

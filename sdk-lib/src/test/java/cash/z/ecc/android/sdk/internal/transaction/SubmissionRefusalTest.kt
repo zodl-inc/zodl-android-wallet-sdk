@@ -1,8 +1,11 @@
 package cash.z.ecc.android.sdk.internal.transaction
 
 import cash.z.ecc.android.sdk.ext.ConsensusBranchId
+import cash.z.ecc.android.sdk.internal.SubmissionRefusal
 import cash.z.ecc.android.sdk.internal.TESTNET_NU8_HEIGHT
-import cash.z.ecc.android.sdk.internal.consensusBranchIdTable
+import cash.z.ecc.android.sdk.internal.fakeRawTransaction
+import cash.z.ecc.android.sdk.internal.fakeSubmittability
+import cash.z.ecc.android.sdk.model.BlockHeight
 import cash.z.ecc.android.sdk.model.BlockSpacing
 import cash.z.ecc.android.sdk.model.FirstClassByteArray
 import cash.z.ecc.android.sdk.model.ZcashNetwork
@@ -13,29 +16,25 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class SubmissionRefusalTest {
     private val nu7 = BlockSpacing.nu7ActivationHeight(ZcashNetwork.Mainnet)!!.value
     private val txId = FirstClassByteArray(ByteArray(32) { it.toByte() })
-    private val mainnetBranches = consensusBranchIdTable(ZcashNetwork.Mainnet)
-    private val testnetBranches = consensusBranchIdTable(ZcashNetwork.Testnet)
+    private val mainnetCheck = fakeSubmittability(ZcashNetwork.Mainnet)
+    private val testnetCheck = fakeSubmittability(ZcashNetwork.Testnet)
 
     private fun rawTx(
         branchId: Long,
         expiry: Long
-    ): FirstClassByteArray {
-        fun le(value: Long) = ByteArray(4) { i -> ((value shr (8 * i)) and 0xFF).toByte() }
-        return FirstClassByteArray(
-            le(0x8000_0005L) + le(0x26A7_270AL) + le(branchId) + le(0L) + le(expiry) + ByteArray(16)
-        )
-    }
+    ): FirstClassByteArray = FirstClassByteArray(fakeRawTransaction(branchId, expiry))
 
     private fun mainnetRefusal(
         tx: FirstClassByteArray,
         serverHeight: Response<BlockHeightUnsafe>,
         walletTip: Long? = null
-    ) = submissionRefusal(tx, txId, serverHeight, walletTip, mainnetBranches)
+    ) = submissionRefusal(tx, txId, serverHeight, walletTip, mainnetCheck)
 
     private fun height(value: Long): Response<BlockHeightUnsafe> = Response.Success(BlockHeightUnsafe(value))
 
@@ -87,15 +86,35 @@ class SubmissionRefusalTest {
     fun submits_a_testnet_nu8_transaction_past_the_nu8_activation() {
         val tip = TESTNET_NU8_HEIGHT + 494
         val tx = rawTx(ConsensusBranchId.NU8.id, tip + 40)
-        assertNull(submissionRefusal(tx, txId, height(tip), branchIdForHeight = testnetBranches))
+        assertNull(submissionRefusal(tx, txId, height(tip), submittability = testnetCheck))
     }
 
     @Test
     fun refuses_a_testnet_nu7_transaction_past_the_nu8_activation() {
         val tip = TESTNET_NU8_HEIGHT + 494
         val tx = rawTx(ConsensusBranchId.NU7.id, tip + 40)
-        val refusal = submissionRefusal(tx, txId, height(tip), branchIdForHeight = testnetBranches)
+        val refusal = submissionRefusal(tx, txId, height(tip), submittability = testnetCheck)
         assertNotNull(refusal)
         assertEquals(SUBMIT_REFUSED_WRONG_BRANCH, refusal.code)
+    }
+
+    @Test
+    fun judges_the_raw_transaction_at_the_block_after_the_higher_height() {
+        val tx = rawTx(ConsensusBranchId.NU7.id, nu7 + 40)
+        var seen: Pair<ByteArray, BlockHeight>? = null
+        val refusal =
+            submissionRefusal(tx, txId, height(nu7 + 5), walletTip = nu7 + 9) { rawTx, next ->
+                seen = rawTx to next
+                SubmissionRefusal.EXPIRED.code
+            }
+        assertSame(tx.byteArray, seen?.first)
+        assertEquals(BlockHeight.new(nu7 + 10), seen?.second)
+        assertEquals(SUBMIT_REFUSED_EXPIRED, refusal?.code)
+    }
+
+    @Test
+    fun submits_a_transaction_the_check_cannot_judge() {
+        val tx = rawTx(ConsensusBranchId.NU7.id, nu7 + 40)
+        assertNull(submissionRefusal(tx, txId, height(nu7 + 5)) { _, _ -> null })
     }
 }

@@ -3,6 +3,7 @@ package cash.z.ecc.android.sdk.internal
 import cash.z.ecc.android.sdk.ext.ConsensusBranchId
 import cash.z.ecc.android.sdk.model.BlockHeight
 import cash.z.ecc.android.sdk.model.ZcashNetwork
+import java.nio.ByteBuffer
 
 /** The NU6.3 activation height on mainnet, as in `zcash_protocol::consensus` at librustzcash d067be10. */
 internal const val MAINNET_NU6_3_HEIGHT = 3_428_143L
@@ -50,6 +51,43 @@ internal fun consensusBranchIdTable(
     }
 }
 
-/** [consensusBranchIdTable] bound to [network], in the shape the submission checks take. */
-internal fun consensusBranchIdTable(network: ZcashNetwork): (BlockHeight) -> Long? =
-    { consensusBranchIdTable(network, it) }
+/** The size of a [fakeRawTransaction]: its branch ID and its expiry height, eight bytes each. */
+private const val FAKE_RAW_TRANSACTION_BYTES = 2 * Long.SIZE_BYTES
+
+/**
+ * A stand-in for a serialized transaction in JVM unit tests, which have no native library to read a real one: it
+ * carries only the [branchId] it was built for and its [expiry] height, for [fakeSubmittability] to read back. It is
+ * not a transaction encoding; the real layouts are tested in backend-lib, against librustzcash.
+ */
+internal fun fakeRawTransaction(
+    branchId: Long,
+    expiry: Long = 0L
+): ByteArray =
+    ByteBuffer
+        .allocate(FAKE_RAW_TRANSACTION_BYTES)
+        .putLong(branchId)
+        .putLong(expiry)
+        .array()
+
+/**
+ * Stands in for the Rust layer's submission check ([transactionSubmittability]) in JVM unit tests: it judges a
+ * [fakeRawTransaction] at the next height by [consensusBranchIdTable] for [network] and by its expiry height, and
+ * gives the code the Rust layer would. Other bytes, like bytes the Rust layer cannot read, and a network the Rust
+ * layer does not know are not judged.
+ */
+internal fun fakeSubmittability(network: ZcashNetwork): SubmittabilityCheck =
+    { rawTx, nextHeight ->
+        val nextBranchId = consensusBranchIdTable(network, nextHeight)
+        if (rawTx.size != FAKE_RAW_TRANSACTION_BYTES || nextBranchId == null) {
+            null
+        } else {
+            val buffer = ByteBuffer.wrap(rawTx)
+            val branchId = buffer.getLong()
+            val expiry = buffer.getLong()
+            when {
+                branchId != nextBranchId -> SubmissionRefusal.WRONG_BRANCH.code
+                expiry != 0L && expiry < nextHeight.value -> SubmissionRefusal.EXPIRED.code
+                else -> 0
+            }
+        }
+    }
