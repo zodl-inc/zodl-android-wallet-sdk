@@ -12,14 +12,15 @@ use transparent::bundle::{
 };
 use zcash_client_backend::{
     data_api::{
-        Account as _, Balance, WalletSummary, WalletWrite as _, wallet::ConfirmationsPolicy,
+        Account as _, Balance, WalletRead as _, WalletSummary, WalletWrite as _,
+        wallet::ConfirmationsPolicy,
     },
     proto::proposal::proposed_input,
     wallet::WalletTransparentOutput,
 };
 use zcash_client_sqlite::AccountUuid;
 use zcash_keys::keys::{UnifiedAddressRequest, transparent::TransparentKeyScope};
-use zcash_protocol::consensus::BlockHeight;
+use zcash_protocol::consensus::{BlockHeight, COINBASE_MATURITY_BLOCKS};
 
 use super::*;
 use crate::send_max::tests::{
@@ -126,11 +127,8 @@ fn summary_under(st: &TestWallet, policy: ConfirmationsPolicy) -> WalletSummary<
 /// The post-quantum part of the test account's balance under `policy`, as `getWalletSummary`
 /// reports it.
 fn pq_under(st: &TestWallet, policy: ConfirmationsPolicy) -> PqTransparentBalance {
-    read_summary(st.wallet(), policy)
+    PqTransparentBalance::of(&summary_under(st, policy).account_balances()[&seed_account(st)])
         .unwrap()
-        .expect("a scanned wallet has a summary")
-        .pq(&seed_account(st))
-        .expect("the summary holds the test account")
 }
 
 /// Proposes paying [`NOTE_VALUE`] plus half of [`PQ_VALUE`] to an address outside the wallet,
@@ -177,21 +175,22 @@ fn a_pq_coin_counts_once_and_outside_the_funds_to_shield() {
     );
 }
 
-/// Under the policy `getWalletSummary` reads the balance with, upstream counts transparent coins
-/// from zero confirmations, but a payment selects one only once it has the policy's untrusted
-/// confirmations. The SDK reports the post-quantum coin as a payment sees it: pending, and no
-/// proposal selects it, until it has them; then spendable, and a proposal selects it.
+/// Under the policy `getWalletSummary` reads the balance with, which allows zero-confirmation
+/// shielding, upstream counts a post-quantum coin as spendable only once it has the
+/// confirmations a payment requires (zcash/librustzcash#3742): pending, and no proposal selects
+/// it, until it has them; then spendable.
+///
+/// The coin here is stored as a fetched UTXO, without its funding transaction. Selection also
+/// requires evidence that such a coin is not a coinbase output, or coinbase maturity
+/// (zcash/librustzcash#3726), which the summary does not check, so a payment selects this coin
+/// only at maturity. The SDK finds its post-quantum coins through the receivers' history, which
+/// stores each funding transaction, so a payment selects them from the confirmations on (see the
+/// `quantum_safe::pq_spend` tests).
 #[test]
-fn a_pq_coin_is_spendable_exactly_when_a_payment_can_select_it() {
+fn a_pq_coin_is_pending_until_it_has_the_confirmations_of_a_payment() {
     let mut st = wallet_with(nu8_network(), &[Received::Orchard(NOTE_VALUE)]);
     receive_pq(&mut st, PQ_VALUE);
     let policy = ConfirmationsPolicy::default();
-    let upstream = *summary(&st).account_balances()[&seed_account(&st)].pq_balance();
-    assert_eq!(
-        upstream.spendable_value(),
-        Zatoshis::const_from_u64(PQ_VALUE),
-        "precondition: upstream counts the unconfirmed coin as spendable under the summary policy"
-    );
 
     assert_eq!(
         pq_under(&st, policy),
@@ -220,7 +219,11 @@ fn a_pq_coin_is_spendable_exactly_when_a_payment_can_select_it() {
         },
         "ten confirmations"
     );
-    propose_beyond_the_note(&mut st).expect("a payment selects the coin with ten confirmations");
+
+    let next = st.latest_cached_block().unwrap().height() + 1;
+    mine_empty_blocks(&mut st, COINBASE_MATURITY_BLOCKS as usize - CONFIRMATIONS);
+    scan_from(&mut st, next);
+    propose_beyond_the_note(&mut st).expect("a payment selects the mature coin");
 }
 
 /// The total reported is the post-quantum total of the summary: spendable and pending add up to
@@ -305,18 +308,17 @@ fn an_account_without_pq_coins_keeps_its_unshielded_total() {
     );
 }
 
-/// Without post-quantum coins the summary is read once, and every split is zero.
+/// Without post-quantum coins every split is zero.
 #[test]
 fn without_pq_coins_the_split_is_all_zero() {
     let mut st = wallet_with(nu8_network(), &[Received::Orchard(NOTE_VALUE)]);
     receive_legacy(&mut st, LEGACY_VALUE);
 
-    let read = read_summary(st.wallet(), ConfirmationsPolicy::default())
-        .unwrap()
-        .expect("a scanned wallet has a summary");
-
-    for account in read.summary().account_balances().keys() {
-        assert_eq!(read.pq(account), Some(PqTransparentBalance::ZERO));
+    for balance in summary(&st).account_balances().values() {
+        assert_eq!(
+            PqTransparentBalance::of(balance).unwrap(),
+            PqTransparentBalance::ZERO
+        );
     }
 }
 

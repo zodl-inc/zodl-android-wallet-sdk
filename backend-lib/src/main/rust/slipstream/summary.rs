@@ -41,6 +41,8 @@ use jni::objects::{JObject, JValue};
 use jni::sys::jobject;
 
 use rand::CryptoRng;
+use zcash_client_backend::data_api::WalletRead;
+use zcash_client_backend::data_api::WalletSummary;
 use zcash_client_backend::data_api::wallet::ConfirmationsPolicy;
 use zcash_client_sqlite::AccountUuid;
 use zcash_client_sqlite::WalletDb;
@@ -49,7 +51,7 @@ use zcash_protocol::consensus::Network;
 use zcash_protocol::value::ZatBalance;
 
 use super::JniSlipstreamHandle;
-use crate::pq_balance::{SummaryWithPq, read_summary};
+use crate::pq_balance::PqTransparentBalance;
 
 const JNI_POOL_BALANCE: &str = "com/zodl/slipstream/model/SlipstreamPoolBalance";
 const JNI_ACCOUNT_BALANCE: &str = "com/zodl/slipstream/model/SlipstreamAccountBalance";
@@ -69,7 +71,7 @@ pub(crate) struct SummaryCacheEntry {
     captured_at: Instant,
     ranges_completed: u64,
     state: u8,
-    summary: SummaryWithPq<AccountUuid>,
+    summary: WalletSummary<AccountUuid>,
 }
 
 /// [E-1] Idle refresh TTL — matches the iOS/macOS reference idle/error refetch cadence.
@@ -190,8 +192,6 @@ pub(crate) fn wallet_summary_object<'local>(
     // NOTE (deferred): this constructs ~5 JNI local refs per account. For many-account
     // wallets a production port should wrap each iteration in `env.with_local_frame` (the
     // array retains each element across the frame pop) to bound the local-reference table.
-    let read = summary;
-    let summary = read.summary();
     let balances: Vec<_> = summary.account_balances().iter().collect();
     let acc_array =
         env.new_object_array(balances.len() as i32, JNI_ACCOUNT_BALANCE, JObject::null())?;
@@ -250,11 +250,8 @@ pub(crate) fn wallet_summary_object<'local>(
                 zat(balance.ironwood_balance().locked_value()),
             )?;
             // Upstream reports the post-quantum coins on their own, outside the unshielded
-            // balance, so each coin counts once and none is offered for shielding. Their
-            // spendable part is what a payment can select (`pq_balance::read_summary`).
-            let pq = read
-                .pq(account_uuid)
-                .ok_or_else(|| anyhow!("No post-quantum balance for an account of the summary"))?;
+            // balance, so each coin counts once and none is offered for shielding.
+            let pq = PqTransparentBalance::of(balance)?;
             let unshielded = zat(balance.unshielded_balance().total());
             account_balance(
                 env,
@@ -332,8 +329,7 @@ fn build_policy(
     }
 }
 
-/// One upstream `get_wallet_summary` walk — the expensive read the E-1 cache rations — with the
-/// post-quantum balances read again under the payment policy (`pq_balance::read_summary`). Opens a
+/// One upstream `get_wallet_summary` walk — the expensive read the E-1 cache rations. Opens a
 /// fresh `WalletDb` over the caller's `rng` (the same `WalletDb::for_path(path, params,
 /// SystemClock, rng)` shape as the published Android SDK) and returns the summary, or `None` for "no balance data yet". Takes
 /// the raw confirmations scalars (all `Copy`) so it is callable both synchronously and from the
@@ -345,11 +341,12 @@ fn walk_summary(
     trusted: u32,
     untrusted: u32,
     allow_zero_conf_shielding: bool,
-) -> anyhow::Result<Option<SummaryWithPq<AccountUuid>>> {
+) -> anyhow::Result<Option<WalletSummary<AccountUuid>>> {
     let policy = build_policy(trusted, untrusted, allow_zero_conf_shielding)?;
     let db = WalletDb::for_path(db_path, network, SystemClock, rng)
         .map_err(|e| anyhow!("open wallet db: {e}"))?;
-    read_summary(&db, policy).map_err(|e| anyhow!("get_wallet_summary: {e}"))
+    db.get_wallet_summary(policy)
+        .map_err(|e| anyhow!("get_wallet_summary: {e}"))
 }
 
 /// A signed zatoshi i64 from any balance component (mirrors backend-lib:

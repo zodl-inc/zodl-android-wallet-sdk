@@ -49,7 +49,7 @@ use zcash_client_backend::{
         Account, AccountBalance, AccountBirthday, AccountPurpose, AccountSource, BirthdayError,
         CoinbaseFilter, InputSource, OutputStatusFilter, SeedRelevance, TransactionDataRequest,
         TransactionStatus, TransactionStatusFilter, TransparentKeyOrigin, WalletCommitmentTrees,
-        WalletRead, WalletWrite, Zip32Derivation,
+        WalletRead, WalletSummary, WalletWrite, Zip32Derivation,
         anchor_retention::AnchorRetentionInterval,
         chain::{CommitmentTreeRoot, ScanSummary, scan_cached_blocks},
         error::{Error as DataApiError, PcztError},
@@ -2517,16 +2517,15 @@ fn encode_account_balance<'a>(
 /// pending.
 fn encode_wallet_summary<'a>(
     env: &mut JNIEnv<'a>,
-    read: pq_balance::SummaryWithPq<AccountUuid>,
+    summary: WalletSummary<AccountUuid>,
 ) -> anyhow::Result<JObject<'a>> {
-    let summary = read.summary();
     let account_balances = summary
         .account_balances()
         .iter()
         .map(|(account_uuid, balance)| {
-            read.pq(account_uuid)
+            pq_balance::PqTransparentBalance::of(balance)
                 .map(|pq| (account_uuid, balance, pq))
-                .ok_or_else(|| anyhow!("No post-quantum balance for an account of the summary"))
+                .map_err(|e| anyhow!("{e}"))
         })
         .collect::<anyhow::Result<Vec<_>>>()?;
 
@@ -2589,10 +2588,11 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_getWallet
         let db_data = wallet_db(system_rng(), env, network, db_data)?;
 
         let confirmations_policy = wallet::ConfirmationsPolicy::default();
-        match pq_balance::read_summary(&db_data, confirmations_policy)
+        match db_data
+            .get_wallet_summary(confirmations_policy)
             .map_err(|e| anyhow!("Error while fetching scan progress: {}", e))?
         {
-            Some(read) => Ok(encode_wallet_summary(env, read)?.into_raw()),
+            Some(summary) => Ok(encode_wallet_summary(env, summary)?.into_raw()),
             None => Ok(ptr::null_mut()),
         }
     });
