@@ -2494,7 +2494,8 @@ fn encode_account_balance<'a>(
     // Upstream reports the post-quantum coins on their own, outside the unshielded balance, so
     // each coin counts once and none is offered for shielding.
     let unshielded = ZatBalance::from(balance.unshielded_balance().total());
-    // The confirmed, unlocked and mature part, which is what a post-quantum move selects.
+    // The part with the confirmations a payment requires, unlocked and mature, which is what a
+    // post-quantum move selects.
     let unshielded_spendable = ZatBalance::from(balance.unshielded_balance().spendable_value());
     let pq_transparent_spendable = ZatBalance::from(pq.spendable());
     let pq_transparent_pending = ZatBalance::from(pq.pending());
@@ -3726,9 +3727,9 @@ where
 /// selects from ([`InputSource::get_spendable_transparent_outputs_for_addresses`] for
 /// [`wallet::SpendPurpose::Shielding`]), which leaves out immature coinbase outputs and, under the
 /// selector's default [`LockedInputPolicy::Exclude`], outputs locked by an in-flight proposal.
-/// Outputs worth no more than the ZIP 317 marginal fee at `target_height` are left out as well,
-/// as the wallet balances leave them out of the spendable value. A receiver without such outputs
-/// is absent from the map.
+/// That upstream query already leaves out outputs worth no more than the ZIP 317 marginal fee at
+/// `target_height`; the local skip of such outputs below is a redundant safeguard and filters
+/// nothing further. A receiver without such outputs is absent from the map.
 fn shieldable_values<DbT, P>(
     db_data: &DbT,
     network: &P,
@@ -3784,6 +3785,14 @@ where
 /// address is drawn from, and only if it is among `receivers` and qualifies. Otherwise every
 /// qualifying non-ephemeral address is drawn from, or, when only ephemeral addresses qualify,
 /// exactly one of them.
+///
+/// The threshold is checked here against each address's gross sum only. Upstream's
+/// `propose_shielding` then applies its own selection limits to the chosen addresses: it caps the
+/// number of transparent inputs one transaction may take, keeping the most valuable outputs, and
+/// drops the inputs the change strategy names as dust, those that cost more to spend than they are
+/// worth, such as small P2SH inputs. Because of them, upstream can draw less from a chosen address
+/// than its sum here, or nothing at all, and when the selected total falls below
+/// `shielding_threshold` it refuses with insufficient funds instead of returning no proposal.
 fn select_shielding_sources(
     receivers: impl IntoIterator<Item = (TransparentAddress, TransparentKeyOrigin, Zatoshis)>,
     shielding_threshold: Zatoshis,
@@ -7356,15 +7365,17 @@ mod tests {
         assert!(sources(&receivers, Some(receiver(9))).is_empty());
     }
 
+    /// The txid of the transaction [`receive_unconfirmed_transparent_funds`] stores.
+    const UNCONFIRMED_TXID: [u8; 32] = [2; 32];
+
     /// Gives `account` a `value_zat` transparent output at its default address's transparent
     /// receiver, in a transaction that is not mined yet and does not expire: an output with no
-    /// confirmations.
+    /// confirmations. The transaction's txid is [`UNCONFIRMED_TXID`].
     fn receive_unconfirmed_transparent_funds(
         st: &mut ProposalTestWallet,
         account: AccountUuid,
         value_zat: u64,
     ) -> TransparentAddress {
-        const TXID: [u8; 32] = [2; 32];
         let address = st
             .wallet()
             .get_last_generated_address_matching(account, UnifiedAddressRequest::AllAvailableKeys)
@@ -7375,7 +7386,7 @@ mod tests {
             .and_then(|receiver| receiver.legacy())
             .expect("the fixture account has a transparent receiver");
         let utxo = WalletTransparentOutput::from_parts(
-            OutPoint::new(TXID, 0),
+            OutPoint::new(UNCONFIRMED_TXID, 0),
             TxOut::new(Zatoshis::const_from_u64(value_zat), taddr.script().into()),
             None,
             Some(account),
@@ -7391,7 +7402,7 @@ mod tests {
             .conn()
             .execute(
                 "UPDATE transactions SET expiry_height = 0 WHERE txid = ?",
-                [TXID.to_vec()],
+                [UNCONFIRMED_TXID.to_vec()],
             )
             .expect("the transaction's expiry updates");
         assert_eq!(updated, 1, "the output's transaction is stored");
@@ -7433,6 +7444,116 @@ mod tests {
 
         let inputs = &proposal.steps[0].inputs;
         assert_eq!(inputs.len(), 1, "the one transparent output is spent");
+    }
+
+    /// Proposes shielding `account`'s transparent funds at the threshold the other shielding
+    /// tests use, from every address.
+    fn propose_shielding_at_threshold(
+        st: &mut ProposalTestWallet,
+        account: AccountUuid,
+    ) -> anyhow::Result<Option<Proposal>> {
+        let network = *st.network();
+        propose_shielding_inner(
+            st.wallet_mut(),
+            &network,
+            account,
+            Zatoshis::const_from_u64(100_000),
+            None,
+            None,
+        )
+    }
+
+    /// The transparent balance at `taddr` that the account's balances report at the shielding
+    /// target height.
+    fn transparent_balance_at(
+        st: &ProposalTestWallet,
+        account: AccountUuid,
+        taddr: TransparentAddress,
+    ) -> zcash_client_backend::data_api::Balance {
+        let target = transparent_target_height(st.wallet()).expect("the tip gives a target");
+        let balances = st
+            .wallet()
+            .get_transparent_balances(account, target, wallet::ConfirmationsPolicy::MIN)
+            .expect("the balances are readable");
+        balances[&TransparentReceiver::from(taddr)].1
+    }
+
+    /// An address whose only funds are an immature coinbase output holds funds the balances
+    /// report, but none that a shielding transaction can spend: the shielding proposal path
+    /// returns no proposal instead of an error.
+    #[test]
+    fn immature_coinbase_alone_gives_no_shielding_proposal() {
+        let (mut st, account) = stably_funded_fixture(None, 100_000_000);
+        let taddr = receive_unconfirmed_transparent_funds(&mut st, account, 150_000);
+        let tip = u32::from(
+            st.wallet()
+                .chain_height()
+                .expect("the chain height is readable")
+                .expect("the fixture has a chain tip"),
+        );
+        let updated = st
+            .wallet()
+            .conn()
+            .execute(
+                "UPDATE transactions
+                 SET mined_height = ?, min_observed_height = ?, tx_index = 0, expiry_height = NULL
+                 WHERE txid = ?",
+                rusqlite::params![tip, tip, UNCONFIRMED_TXID.to_vec()],
+            )
+            .expect("the transaction becomes a coinbase mined at the tip");
+        assert_eq!(updated, 1, "the output's transaction is stored");
+
+        let balance = transparent_balance_at(&st, account, taddr);
+        assert_eq!(
+            balance.total(),
+            Zatoshis::const_from_u64(150_000),
+            "precondition: the balances report the coinbase funds"
+        );
+        assert_eq!(
+            balance.spendable_value(),
+            Zatoshis::ZERO,
+            "precondition: the coinbase output is immature"
+        );
+
+        let proposal = propose_shielding_at_threshold(&mut st, account)
+            .unwrap_or_else(|e| panic!("immature coinbase must not fail the shielding: {e:#}"));
+
+        assert!(
+            proposal.is_none(),
+            "an immature coinbase output is not shielded"
+        );
+    }
+
+    /// An address whose only funds are an output an in-flight proposal locks holds funds the
+    /// balances report, but none that a shielding transaction can spend: the shielding proposal
+    /// path returns no proposal instead of an error.
+    #[test]
+    fn locked_funds_alone_give_no_shielding_proposal() {
+        let (mut st, account) = stably_funded_fixture(None, 100_000_000);
+        let taddr = receive_unconfirmed_transparent_funds(&mut st, account, 150_000);
+        let updated = st
+            .wallet()
+            .conn()
+            .execute(
+                "UPDATE transparent_received_outputs
+                 SET lock_expiry_height = ?, lock_owner = X'01'
+                 WHERE transaction_id = (SELECT id_tx FROM transactions WHERE txid = ?)",
+                rusqlite::params![u32::MAX >> 1, UNCONFIRMED_TXID.to_vec()],
+            )
+            .expect("the output locks");
+        assert_eq!(updated, 1, "the output is stored");
+
+        let balance = transparent_balance_at(&st, account, taddr);
+        assert_eq!(
+            balance.locked_value(),
+            Zatoshis::const_from_u64(150_000),
+            "precondition: the balances report the output as locked"
+        );
+
+        let proposal = propose_shielding_at_threshold(&mut st, account)
+            .unwrap_or_else(|e| panic!("locked funds must not fail the shielding: {e:#}"));
+
+        assert!(proposal.is_none(), "a locked output is not shielded");
     }
 
     /// A transaction the wallet never stored, such as one `decrypt_and_store_transaction` skipped

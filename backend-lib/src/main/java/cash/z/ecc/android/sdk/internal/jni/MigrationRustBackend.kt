@@ -350,7 +350,8 @@ class MigrationRustBackend private constructor() {
      * `Proposal.fromByteArray`/`ProposalUnsafe.parse` path.
      *
      * @throws ProposalRejectedException with reason [ProposalRejectedException.TRANSACTION_TOO_LARGE]
-     * if the sweep would not fit in a block
+     * if the sweep would spend too many notes to fit in a block, or, from NU7, exceed a ZIP 218
+     * shielded action limit of a block
      * @throws RuntimeException for any other failure
      */
     @Throws(RuntimeException::class)

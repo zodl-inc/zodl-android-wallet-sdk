@@ -917,9 +917,14 @@ class CompactBlockProcessor internal constructor(
      * Update the latest balances using the given wallet summary, and transmit this information
      * into the related internal flow.
      *
-     * Both figures are published as the summary reports them: [AccountBalance.unshielded] is the
-     * account's whole transparent balance, unconfirmed funds included, and [unshieldedSpendable] is
-     * the confirmed, unlocked and mature part of it that a post-quantum move can spend.
+     * Both figures are published as the summary reports them. [AccountBalance.unshielded] is the
+     * account's legacy (P2PKH and P2SH) transparent balance, unconfirmed, locked and immature funds
+     * included. It excludes post-quantum coins, which the summary reports on their own, and the
+     * value the summary classifies as uneconomic: legacy outputs that share the same confirmation,
+     * lock, maturity and change status, when their summed value is no more than the ZIP 317
+     * marginal fee. [unshieldedSpendable] is the part of it that has the confirmations a payment
+     * requires, is unlocked and, for coinbase outputs, has reached maturity; it is what a
+     * post-quantum move can spend.
      */
     internal suspend fun updateAllBalances(summary: WalletSummary) {
         Twig.debug { "Updating balances" }

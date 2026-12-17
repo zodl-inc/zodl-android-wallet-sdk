@@ -1533,12 +1533,15 @@ class SdkSynchronizer private constructor(
     ): Proposal = txManager.proposeTransfer(account, recipient, amount, memo, sizeBound)
 
     /**
-     * @throws TransactionEncoderException.ProposalTooLargeException if the migration would not fit
-     * in a block
+     * @throws TransactionEncoderException.InsufficientFundsException if the account cannot cover the
+     * migration together with the required fee
+     * @throws TransactionEncoderException.ProposalTooLargeException if the migration would spend too
+     * many notes to fit in a block, or, from NU7, exceed a ZIP 218 shielded action limit of a block
      * @throws TransactionEncoderException.ProposalFromParametersException in case the proposal
      * creation failed
      */
     @Throws(
+        TransactionEncoderException.InsufficientFundsException::class,
         TransactionEncoderException.ProposalTooLargeException::class,
         TransactionEncoderException.ProposalFromParametersException::class
     )
