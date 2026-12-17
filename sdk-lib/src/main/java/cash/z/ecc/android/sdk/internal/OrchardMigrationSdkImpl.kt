@@ -41,9 +41,11 @@ import cash.z.ecc.android.sdk.TransferAttemptOutcome
 import cash.z.ecc.android.sdk.TransferProposal
 import cash.z.ecc.android.sdk.TransferResult
 import cash.z.ecc.android.sdk.UnsignedPreparationPczt
+import cash.z.ecc.android.sdk.exception.proposalTooLargeReason
 import cash.z.ecc.android.sdk.internal.db.DatabaseCoordinator
 import cash.z.ecc.android.sdk.internal.ext.clearContents
 import cash.z.ecc.android.sdk.internal.ext.toHexReversed
+import cash.z.ecc.android.sdk.internal.jni.ProposalRejectedException
 import cash.z.ecc.android.sdk.internal.jni.RustBackend
 import cash.z.ecc.android.sdk.internal.model.LazyTorClient
 import cash.z.ecc.android.sdk.internal.model.TorClient
@@ -617,10 +619,26 @@ internal class OrchardMigrationSdkImpl(
         loggedRead("proposeImmediateMigration") {
             val dbDataPath = dbDataPath()
             val account = account ?: noAccountAvailable()
-            Proposal.fromByteArray(migrationBackend.proposeImmediateSendMax(dbDataPath, network, account)).also {
+            Proposal.fromByteArray(proposeImmediateSendMax(dbDataPath, account)).also {
                 // The transactions created from it are never reported as rejected (see MigrationTransactionMarks).
                 markMigration { markProposal(it) }
             }
+        }
+
+    /**
+     * The backend's immediate sweep proposal for [account]. A sweep too large for a block, rejected by the backend as
+     * [ProposalRejectedException.TRANSACTION_TOO_LARGE], is thrown as
+     * [cash.z.ecc.android.sdk.exception.TransactionEncoderException.ProposalTooLargeException]; every other failure is
+     * thrown as the backend reports it.
+     */
+    private suspend fun proposeImmediateSendMax(
+        dbDataPath: String,
+        account: AccountUuid
+    ): ByteArray =
+        try {
+            migrationBackend.proposeImmediateSendMax(dbDataPath, network, account)
+        } catch (e: ProposalRejectedException) {
+            throw e.proposalTooLargeReason() ?: e
         }
 
     override suspend fun signAndStoreMigrationSchedule(schedule: MigrationSchedule, usk: UnifiedSpendingKey) =

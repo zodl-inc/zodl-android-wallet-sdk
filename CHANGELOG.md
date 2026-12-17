@@ -235,6 +235,12 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`MaxTransactionSize::default()`, ZIP 273) when proposed, not only by the block size. A proposal the mempool would
   refuse is now rejected as too large before the user confirms. The PQ move also lets librustzcash reselect its sources
   within that limit. The Orchard to Ironwood migration keeps the block size.
+- An Orchard to Ironwood migration sweep that would not fit in a block, because it spends too many notes or, from NU7,
+  exceeds a ZIP 218 shielded action limit, is now reported as `TransactionEncoderException.ProposalTooLargeException`,
+  as an ordinary send is: by `Synchronizer.proposeOrchardToIronwoodMigration` (`SdkSynchronizer` and
+  `SlipstreamSynchronizer`) instead of `ProposalFromParametersException`, and by
+  `OrchardMigrationSdk.proposeImmediateMigration` instead of the backend's untyped exception. Every other failure of
+  either sweep is reported as before.
 - Builds on the librustzcash crates published on crates.io (zcash_client_backend 0.26.0, zcash_client_sqlite 0.24.0);
   the native library no longer patches any librustzcash crate from a git revision. pczt 0.11.0, zcash_pool_migration
   0.3.0, zcash_primitives 0.32.1, zcash_keys 0.18.1, zcash_protocol 0.12.1, zcash_transparent 0.13.1 and

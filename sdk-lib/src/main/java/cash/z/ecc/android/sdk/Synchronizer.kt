@@ -719,6 +719,8 @@ interface Synchronizer {
      *
      * @throws TransactionEncoderException.InsufficientFundsException if the account cannot cover the
      * migration together with the required fee
+     * @throws TransactionEncoderException.ProposalTooLargeException if the migration would spend too
+     * many notes to fit in a block, or, from NU7, exceed a ZIP 218 shielded action limit of a block
      * @throws TransactionEncoderException.ProposalFromParametersException if NU6.3 is not
      * active, if any Orchard note is not yet spendable, or if the proposal cannot be created
      */

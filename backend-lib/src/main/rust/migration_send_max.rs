@@ -28,6 +28,8 @@ use zcash_protocol::{
     memo::MemoBytes,
 };
 
+use crate::proposal_error::too_large_rejection;
+
 type MigrationProposal<NoteRef> = Proposal<StandardFeeRule, NoteRef>;
 
 /// Proposes migrating the account's Orchard balance into the Ironwood pool.
@@ -57,6 +59,10 @@ type MigrationProposal<NoteRef> = Proposal<StandardFeeRule, NoteRef>;
 /// value is the account's entire Orchard balance, which any observer can read
 /// off the chain. Splitting a crossing into less-identifying denominations is
 /// a separate mechanism; this deliberately does not attempt it.
+///
+/// A sweep that no block could hold, over the block's size or a ZIP 218 shielded action limit, fails
+/// with [`crate::proposal_error::ProposalRejection::TransactionTooLarge`], which the JNI entry point
+/// throws as the typed "too large" rejection. Every other failure is this function's own text.
 ///
 /// Generic over the wallet and network only so tests can drive it with a synthetic wallet; the
 /// JNI layer calls it with its `WalletDb` and `Network`.
@@ -148,5 +154,8 @@ where
         MaxTransactionSize::BLOCK,
         lock_inputs,
     )
-    .map_err(|e| anyhow!("Error creating the migration proposal: {}", e))
+    .map_err(|e| match too_large_rejection(&e) {
+        Some(rejection) => rejection.into(),
+        None => anyhow!("Error creating the migration proposal: {}", e),
+    })
 }

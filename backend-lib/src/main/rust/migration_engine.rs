@@ -396,6 +396,11 @@ where
 /// revision 0, the same encoding the ordinary migration proposal gives its recipient. The wallet
 /// stores the address, and the app shows it in history.
 ///
+/// A sweep that no block could hold, over the block's size or a ZIP 218 shielded action limit,
+/// fails with [`crate::proposal_error::ProposalRejection::TransactionTooLarge`], which the JNI
+/// entry point throws as the typed "too large" rejection. Every other failure is this function's
+/// own text.
+///
 /// Generic over the wallet and network only so tests can drive it with a synthetic wallet; the
 /// JNI layer calls it with `migration::Wallet` and `Network`.
 pub fn propose_immediate_send_max<DbT, P>(
@@ -437,7 +442,10 @@ where
         MaxTransactionSize::BLOCK,
         None, // no note locking for the immediate sweep itself
     )
-    .map_err(|e| anyhow::anyhow!("Error proposing immediate send-max: {:?}", e))
+    .map_err(|e| match crate::proposal_error::too_large_rejection(&e) {
+        Some(rejection) => rejection.into(),
+        None => anyhow::anyhow!("Error proposing immediate send-max: {:?}", e),
+    })
 }
 
 #[cfg(test)]

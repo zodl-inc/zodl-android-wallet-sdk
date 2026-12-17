@@ -1533,10 +1533,15 @@ class SdkSynchronizer private constructor(
     ): Proposal = txManager.proposeTransfer(account, recipient, amount, memo, sizeBound)
 
     /**
+     * @throws TransactionEncoderException.ProposalTooLargeException if the migration would not fit
+     * in a block
      * @throws TransactionEncoderException.ProposalFromParametersException in case the proposal
      * creation failed
      */
-    @Throws(TransactionEncoderException.ProposalFromParametersException::class)
+    @Throws(
+        TransactionEncoderException.ProposalTooLargeException::class,
+        TransactionEncoderException.ProposalFromParametersException::class
+    )
     override suspend fun proposeOrchardToIronwoodMigration(account: Account): Proposal =
         txManager
             .proposeOrchardToIronwoodMigration(account)

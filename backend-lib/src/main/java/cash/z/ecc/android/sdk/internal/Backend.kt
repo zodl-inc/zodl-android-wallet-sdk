@@ -47,6 +47,8 @@ interface Backend {
     /**
      * Proposes migrating the account's entire Orchard balance into the Ironwood pool.
      *
+     * @throws cash.z.ecc.android.sdk.internal.jni.ProposalRejectedException with reason
+     * `transaction_too_large` if the sweep would not fit in a block
      * @throws RuntimeException if NU6.3 is not active, if any Orchard note is not yet
      * spendable, or as a common indicator of the operation failure
      */

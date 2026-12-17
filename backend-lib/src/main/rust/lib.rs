@@ -4177,7 +4177,7 @@ fn rejection_error(context: &str, rejection: ProposalRejection) -> anyhow::Error
 
 /// Throws the typed JVM exception (see [`throw_proposal_rejection`]) when `error` carries a
 /// classified [`ProposalRejection`]; any other error is left to the generic exception path.
-fn throw_if_proposal_rejection(env: &mut JNIEnv, error: &anyhow::Error) {
+pub(crate) fn throw_if_proposal_rejection(env: &mut JNIEnv, error: &anyhow::Error) {
     if let Some(rejection) = error.downcast_ref::<ProposalRejection>() {
         throw_proposal_rejection(env, rejection);
     }
@@ -6298,6 +6298,10 @@ fn parse_http_headers(
         .collect()
 }
 
+/// Proposes the one-shot Orchard to Ironwood crossing (see
+/// [`migration_send_max::propose_orchard_to_ironwood`]). A sweep too large for a block is thrown as
+/// the `transaction_too_large` `ProposalRejectedException` (see [`throw_if_proposal_rejection`]);
+/// every other failure is the generic `RuntimeException`.
 #[unsafe(no_mangle)]
 pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_proposeOrchardToIronwoodMigration<
     'local,
@@ -6318,7 +6322,8 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_proposeOr
             &mut db_data,
             &network,
             account_uuid,
-        )?;
+        )
+        .inspect_err(|e| throw_if_proposal_rejection(env, e))?;
 
         Ok(utils::rust_bytes_to_java(
             env,

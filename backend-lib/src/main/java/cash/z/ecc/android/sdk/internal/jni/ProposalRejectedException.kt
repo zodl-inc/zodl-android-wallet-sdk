@@ -5,8 +5,9 @@ import androidx.annotation.Keep
 /**
  * Thrown across the JNI boundary when a proposal is rejected for a reason other than insufficient
  * funds (which is [ProposalInsufficientFundsException]). Thrown by `proposeTransfer`,
- * `proposeTransferFromUri`, `proposeShielding` and `proposeSendMaxTransfer`; the Orchard to
- * Ironwood migration proposals do not throw it.
+ * `proposeTransferFromUri`, `proposeShielding` and `proposeSendMaxTransfer`. The Orchard to
+ * Ironwood migration proposals (`proposeOrchardToIronwoodMigration` and
+ * `MigrationRustBackend.proposeImmediateSendMax`) throw it only as [TRANSACTION_TOO_LARGE].
  *
  * [reason] is one of the fixed categories reported by `lib.rs` ([TRANSACTION_TOO_LARGE],
  * [TRANSPARENT_MEMO], [UNSUPPORTED_ADDRESS], [INVALID_AMOUNT], [SYNC_REQUIRED]). Neither it nor the

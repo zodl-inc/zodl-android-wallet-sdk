@@ -348,6 +348,10 @@ class MigrationRustBackend private constructor() {
      * is read or written). Returns the proposal proto-encoded exactly like an ordinary send's
      * `RustBackend.proposeTransfer`, for decoding via the same
      * `Proposal.fromByteArray`/`ProposalUnsafe.parse` path.
+     *
+     * @throws ProposalRejectedException with reason [ProposalRejectedException.TRANSACTION_TOO_LARGE]
+     * if the sweep would not fit in a block
+     * @throws RuntimeException for any other failure
      */
     @Throws(RuntimeException::class)
     suspend fun proposeImmediateSendMax(

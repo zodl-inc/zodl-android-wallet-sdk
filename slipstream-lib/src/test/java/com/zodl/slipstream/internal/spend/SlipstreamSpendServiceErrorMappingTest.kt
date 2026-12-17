@@ -181,6 +181,21 @@ class SlipstreamSpendServiceErrorMappingTest {
         }
 
     @Test
+    fun proposeOrchardToIronwoodMigrationMapsATooLargeSweepToProposalTooLarge() =
+        runBlocking {
+            val tooLarge = ProposalRejectedException(ProposalRejectedException.TRANSACTION_TOO_LARGE)
+            val backend = mock(Backend::class.java)
+            `when`(backend.proposeOrchardToIronwoodMigration(account.accountUuid.value)).thenThrow(tooLarge)
+
+            val exception =
+                assertFailsWith<TransactionEncoderException.ProposalTooLargeException> {
+                    service(backend).proposeOrchardToIronwoodMigration(account)
+                }
+
+            assertSame(tooLarge, exception.rootCause)
+        }
+
+    @Test
     fun proposeTransferMapsEachRejectionToItsTypedException() =
         assertEachRejectionMaps(
             TransactionEncoderException.ProposalFromParametersException::class

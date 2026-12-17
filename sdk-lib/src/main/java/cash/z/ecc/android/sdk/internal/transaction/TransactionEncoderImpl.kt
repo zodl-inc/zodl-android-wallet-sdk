@@ -87,6 +87,7 @@ internal class TransactionEncoderImpl(
 
     @Throws(
         TransactionEncoderException.InsufficientFundsException::class,
+        TransactionEncoderException.ProposalTooLargeException::class,
         TransactionEncoderException.ProposalFromParametersException::class
     )
     override suspend fun proposeOrchardToIronwoodMigration(account: Account): Proposal {

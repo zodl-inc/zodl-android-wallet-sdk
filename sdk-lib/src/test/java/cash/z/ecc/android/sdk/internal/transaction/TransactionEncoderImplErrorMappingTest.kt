@@ -148,6 +148,22 @@ class TransactionEncoderImplErrorMappingTest {
         }
 
     @Test
+    fun proposeOrchardToIronwoodMigrationMapsATooLargeSweepToProposalTooLarge() =
+        runBlocking {
+            val tooLarge = ProposalRejectedException(ProposalRejectedException.TRANSACTION_TOO_LARGE)
+            val backend = mock(TypesafeBackend::class.java)
+            `when`(backend.proposeOrchardToIronwoodMigration(account)).thenThrow(tooLarge)
+
+            val exception =
+                assertFailsWith<TransactionEncoderException.ProposalTooLargeException> {
+                    encoder(backend).proposeOrchardToIronwoodMigration(account)
+                }
+
+            assertSame(tooLarge, exception.rootCause)
+            assertEquals(null, exception.violation)
+        }
+
+    @Test
     fun proposeSendMaxMapsInsufficientFunds() {
         val refusal = ProposalInsufficientFundsException("Insufficient balance (available 0, required 10000)")
 
