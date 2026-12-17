@@ -30,14 +30,13 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
-import org.mockito.Mockito.RETURNS_DEFAULTS
 import org.mockito.Mockito.inOrder
 import org.mockito.Mockito.mock
 import org.mockito.Mockito.never
+import org.mockito.Mockito.times
 import org.mockito.Mockito.verify
 import org.mockito.Mockito.verifyNoInteractions
 import org.mockito.Mockito.`when`
-import org.mockito.invocation.InvocationOnMock
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -49,24 +48,6 @@ private const val START_HEIGHT = 3_000_000L
 private const val END_HEIGHT = 3_000_041L
 
 private const val STORED_TRANSACTION_COUNT = 5L
-
-/** The span of one history window, as librustzcash caps a request: one default expiry interval plus one block. */
-private const val WINDOW = 41L
-
-/** The windows of the receiver's history in the catch-up tests: more than two passes' worth. */
-private const val WINDOWS = 1_200L
-
-/** The windows evaluated in one pass; matches the processor's cap. */
-private const val WINDOWS_PER_PASS = 500
-
-/** The windows whose range ends below NU8 activation in the pre-NU8 test. */
-private const val WINDOWS_BEFORE_NU8 = 30L
-
-/** The windows after NU8 activation in the pre-NU8 test. */
-private const val WINDOWS_AFTER_NU8 = 5L
-
-/** The window whose lookup fails in the failure test, counted from zero. */
-private const val FAILING_WINDOW = 2L
 
 /**
  * [CompactBlockProcessor.enhanceTransactionDetails] evaluates a post-quantum history request by storing the whole
@@ -182,178 +163,23 @@ class CompactBlockProcessorPqHistoryTest {
         }
 
     @Test
-    fun an_old_birthday_reaches_the_tip_within_a_bounded_number_of_passes(): Unit =
+    fun a_recorded_request_is_looked_up_once_per_cycle(): Unit =
         runBlocking {
-            val chain = PqHistoryChain(tip = START_HEIGHT + WINDOW * WINDOWS - 1)
-            val processor = chain.processor(nu8 = null)
+            `when`(backend.transactionDataRequests()).thenReturn(listOf(request))
+            `when`(backend.orderForStorage(emptyList())).thenReturn(emptyList())
+            `when`(backend.notifyPqHistoryChecked(request)).thenReturn(true)
+            serverAnswers(emptyFlow())
 
-            val passes = mutableListOf<Int>()
-            while (chain.pending() && passes.size <= WINDOWS.toInt()) {
-                passes += chain.enhance(processor)
-            }
-
-            assertEquals(listOf(WINDOWS_PER_PASS, WINDOWS_PER_PASS, (WINDOWS - 2 * WINDOWS_PER_PASS).toInt()), passes)
-            assertEquals(WINDOWS.toInt(), chain.serverLookups)
-            assertEquals(null, chain.nextRequest())
-        }
-
-    @Test
-    fun a_pass_evaluates_no_more_windows_than_the_cap(): Unit =
-        runBlocking {
-            val chain = PqHistoryChain(tip = START_HEIGHT + WINDOW * WINDOWS - 1)
-
-            val checked = chain.enhance(chain.processor(nu8 = null))
-
-            assertEquals(WINDOWS_PER_PASS, checked)
-            assertEquals(WINDOWS_PER_PASS, chain.serverLookups)
-            assertEquals(BlockHeight(START_HEIGHT + WINDOW * WINDOWS_PER_PASS), chain.nextRequest()?.startHeight)
-        }
-
-    @Test
-    fun ranges_before_nu8_are_reported_checked_without_asking_the_server(): Unit =
-        runBlocking {
-            val nu8 = BlockHeight(START_HEIGHT + WINDOW * WINDOWS_BEFORE_NU8)
-            val chain = PqHistoryChain(tip = START_HEIGHT + WINDOW * (WINDOWS_BEFORE_NU8 + WINDOWS_AFTER_NU8) - 1)
-
-            val checked = chain.enhance(chain.processor(nu8 = nu8))
-
-            assertEquals((WINDOWS_BEFORE_NU8 + WINDOWS_AFTER_NU8).toInt(), checked)
-            assertEquals(WINDOWS_AFTER_NU8.toInt(), chain.serverLookups, "only the windows from NU8 on are looked up")
-            assertTrue(chain.lookedUpStarts.all { it >= nu8 }, "no range below NU8 reached the server")
-            assertEquals(null, chain.nextRequest())
-        }
-
-    @Test
-    fun a_failure_mid_loop_stops_the_loop_without_reporting_the_window(): Unit =
-        runBlocking {
-            val chain =
-                PqHistoryChain(
-                    tip = START_HEIGHT + WINDOW * WINDOWS - 1,
-                    failingStart = BlockHeight(START_HEIGHT + WINDOW * FAILING_WINDOW)
-                )
-
-            val results = chain.enhanceResults(chain.processor(nu8 = null))
+            val results = enhance()
 
             assertEquals(listOf<SyncingResult>(SyncingResult.EnhanceSuccess), results)
-            assertEquals(FAILING_WINDOW.toInt(), chain.notified)
-            assertEquals(FAILING_WINDOW.toInt() + 1, chain.serverLookups, "the loop stops at the failing window")
-            assertEquals(BlockHeight(START_HEIGHT + WINDOW * FAILING_WINDOW), chain.nextRequest()?.startHeight)
-        }
-
-    /**
-     * A receiver whose history librustzcash requests one [WINDOW] at a time from [START_HEIGHT] up to [tip], as
-     * `history_requests` does: the pending request starts where the recorded history ends, and a reported window
-     * advances it. The server finds nothing, and fails the lookup of the window starting at [failingStart].
-     */
-    private class PqHistoryChain(
-        private val tip: Long,
-        private val failingStart: BlockHeight? = null
-    ) {
-        private var historyEnd = START_HEIGHT
-
-        var notified = 0
-            private set
-
-        val lookedUpStarts = mutableListOf<BlockHeight>()
-
-        val serverLookups: Int
-            get() = lookedUpStarts.size
-
-        private val backend: TypesafeBackend =
-            mock(TypesafeBackend::class.java) { invocation ->
-                when (invocation.method.name) {
-                    "getNetwork" -> ZcashNetwork.Testnet
-                    "transactionDataRequests" -> listOfNotNull(nextRequest())
-                    "orderForStorage" -> invocation.getArgument<List<RawTransaction>>(0)
-                    "notifyPqHistoryChecked" -> notify(invocation)
-                    else -> RETURNS_DEFAULTS.answer(invocation)
-                }
-            }
-
-        private val downloader: CompactBlockDownloader =
-            mock(CompactBlockDownloader::class.java) { invocation ->
-                if (invocation.method.name == "getTAddressTransactions") {
-                    lookUp(invocation)
-                } else {
-                    RETURNS_DEFAULTS.answer(invocation)
-                }
-            }
-
-        fun pending(): Boolean = nextRequest() != null
-
-        fun nextRequest(): TransactionDataRequest.TransactionsInvolvingAddress? =
-            if (historyEnd > tip) {
-                null
-            } else {
-                TransactionDataRequest.TransactionsInvolvingAddress(
-                    address = PQ_LOOKUP_ADDRESS,
-                    startHeight = BlockHeight(historyEnd),
-                    endHeight = BlockHeight(minOf(historyEnd + WINDOW - 1, tip) + 1),
-                    requestAt = null,
-                    txStatusFilter = TransactionStatusFilter.Mined,
-                    outputStatusFilter = OutputStatusFilter.All,
-                    isPostQuantum = true
-                )
-            }
-
-        fun processor(nu8: BlockHeight?) =
-            CompactBlockProcessor(
-                backend = backend,
-                downloader = downloader,
-                minimumHeight = ZcashNetwork.Testnet.saplingActivationHeight,
-                repository = mock(DerivedDataRepository::class.java),
-                txManager = mock(OutboundTransactionManager::class.java),
-                sdkFlags = SdkFlags(isTorEnabled = false, isExchangeRateEnabled = false),
-                saplingParamFetcher = mock(SaplingParamFetcher::class.java),
-                pendingSubmitPlanStore = PendingSubmitPlanStore(),
-                submitPlanExecutor = SubmitPlanExecutor(NoSubmitter),
-                nu8ActivationHeight = { nu8 }
+            verify(downloader, times(1)).getTAddressTransactions(
+                transparentAddress = PQ_LOOKUP_ADDRESS,
+                blockHeightRange = BlockHeight(START_HEIGHT)..BlockHeight(END_HEIGHT - 1),
+                serviceMode = ServiceMode.Direct
             )
-
-        /** Runs one enhancement cycle and returns the number of windows it reported checked. */
-        suspend fun enhance(processor: CompactBlockProcessor): Int {
-            val before = notified
-            enhanceResults(processor)
-            return notified - before
+            verify(backend, times(1)).notifyPqHistoryChecked(request)
         }
-
-        suspend fun enhanceResults(processor: CompactBlockProcessor): List<SyncingResult> {
-            val repository = mock(DerivedDataRepository::class.java)
-            `when`(repository.getTransactionCount()).thenReturn(STORED_TRANSACTION_COUNT)
-            return processor
-                .enhanceTransactionDetails(
-                    range = BlockHeight(START_HEIGHT)..BlockHeight(tip),
-                    repository = repository,
-                    backend = backend,
-                    downloader = downloader,
-                    sdkFlags = SdkFlags(isTorEnabled = false, isExchangeRateEnabled = false)
-                ).toList()
-        }
-
-        private fun notify(invocation: InvocationOnMock): Boolean {
-            val request = invocation.getArgument<TransactionDataRequest.TransactionsInvolvingAddress>(0)
-            if (request.startHeight.value != historyEnd) return false
-            historyEnd = requireNotNull(request.endHeight).value
-            notified++
-            return true
-        }
-
-        private fun lookUp(invocation: InvocationOnMock): Flow<RawTransactionUnsafe> {
-            val range = invocation.getArgument<ClosedRange<BlockHeight>>(1)
-            lookedUpStarts += range.start
-            return if (range.start == failingStart) {
-                flow {
-                    throw LightWalletException.GetTAddressTransactionsException(
-                        code = 14,
-                        description = "unavailable",
-                        cause = IllegalStateException("connection reset")
-                    )
-                }
-            } else {
-                emptyFlow()
-            }
-        }
-    }
 
     private suspend fun serverAnswers(response: Flow<RawTransactionUnsafe>) {
         `when`(

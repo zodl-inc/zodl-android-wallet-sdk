@@ -138,9 +138,6 @@ import kotlin.time.toDuration
  * reorgs as a backstop to make sure we do not rewind beyond sapling activation. It also is factored
  * in when considering initial range to download. In most cases, this should be the birthday height
  * of the current wallet--the height before which we do not need to scan for transactions.
- * @param nu8ActivationHeight the NU8 activation height of the wallet's network, read when a post-quantum history
- * request is evaluated: a range that ends below it is recorded as checked without asking the server. Null when the
- * network has none, and then every range is asked for. Tests pass their own.
  */
 @OpenForTesting
 @Suppress("TooManyFunctions", "LargeClass", "LongParameterList")
@@ -153,8 +150,7 @@ class CompactBlockProcessor internal constructor(
     private val sdkFlags: SdkFlags,
     private val saplingParamFetcher: SaplingParamFetcher,
     private val pendingSubmitPlanStore: PendingSubmitPlanStore,
-    private val submitPlanExecutor: SubmitPlanExecutor,
-    private val nu8ActivationHeight: () -> BlockHeight? = { backend.network.nu8ActivationHeight }
+    private val submitPlanExecutor: SubmitPlanExecutor
 ) {
     /**
      * Callback for any non-trivial errors that occur while processing compact blocks.
@@ -2325,20 +2321,24 @@ class CompactBlockProcessor internal constructor(
     }
 
     /**
-     * Evaluates the history requests of a post-quantum P2SH receiver as librustzcash requires, starting with
-     * [transactionRequest]. librustzcash caps each request at one default expiry interval (about 40 blocks), so after
-     * a window is recorded this reads the requests again and evaluates the receiver's next one, until none is left
-     * (its history has reached the chain tip), the next one does not start later, or
-     * [PQ_HISTORY_WINDOWS_PER_PASS] windows were evaluated; the next enhancement cycle resumes from there. A wallet
-     * with an old birthday so catches up in a bounded number of cycles instead of one window per cycle.
+     * Evaluates one history request of a post-quantum P2SH receiver as librustzcash requires: the receiver's whole
+     * mined history in the range is fetched first, then stored in [TypesafeBackend.orderForStorage] order, and only
+     * then reported with [TypesafeBackend.notifyPqHistoryChecked], which is what advances the receiver's history.
+     * librustzcash requests the history from NU8 activation, or from where it was last checked, to the chain tip, and
+     * issues no request below NU8 (zcash/librustzcash#3735), so one request per receiver and cycle covers it.
      *
-     * Each window is evaluated by [checkPqHistoryWindow]. A window that is not recorded stops the loop: a failure, a
-     * deferred request or a request that is no longer pending.
+     * A failure records nothing, so the next cycle asks again; none of them fails the sync. A server failure, as from a
+     * server without post-quantum support, is only logged, at warning level once every
+     * [PQ_HISTORY_FAILURE_WARNING_INTERVAL] consecutive failures of the receiver. The SDK's lightwalletd bindings have
+     * no `LightdInfo.pqTransparentSupport` to ask first. A failure to store is reported like the other enhancement
+     * failures. A request whose [TransactionDataRequest.TransactionsInvolvingAddress.requestAt] lies ahead waits for a
+     * later cycle.
      *
      * On mainnet, where the Quantum Safe conditions never hold, the request is left as it is: nothing crosses JNI and
      * the server is never asked, so it learns no post-quantum address. librustzcash stores post-quantum receivers on
      * any network, so their requests reach this on mainnet too.
      */
+    @Suppress("ReturnCount", "TooGenericExceptionCaught")
     private suspend fun processPqAddressHistory(
         reqId: String,
         transactionRequest: TransactionDataRequest.TransactionsInvolvingAddress,
@@ -2350,90 +2350,9 @@ class CompactBlockProcessor internal constructor(
             Twig.debug { "BlockEnhancer [$reqId] post-quantum history is not looked up on mainnet" }
             return SyncingResult.EnhanceSuccess
         }
-        var request: TransactionDataRequest.TransactionsInvolvingAddress? = transactionRequest
-        var windows = 0
-        var outcome: SyncingResult? = null
-        while (request != null && outcome == null) {
-            outcome = checkPqHistoryWindow(reqId, request, backend, downloader, sdkFlags)
-            windows++
-            request =
-                when {
-                    outcome != null -> {
-                        null
-                    }
-
-                    windows >= PQ_HISTORY_WINDOWS_PER_PASS -> {
-                        Twig.debug { "BlockEnhancer [$reqId] post-quantum history: $windows windows, resuming later" }
-                        null
-                    }
-
-                    else -> {
-                        nextPqHistoryRequest(reqId, request, backend)
-                    }
-                }
-        }
-        return outcome ?: SyncingResult.EnhanceSuccess
-    }
-
-    /**
-     * The receiver's next post-quantum history request after [previous], read from the backend again, or null when
-     * it has none that starts later or the requests cannot be read.
-     */
-    @Suppress("TooGenericExceptionCaught")
-    private suspend fun nextPqHistoryRequest(
-        reqId: String,
-        previous: TransactionDataRequest.TransactionsInvolvingAddress,
-        backend: TypesafeBackend
-    ): TransactionDataRequest.TransactionsInvolvingAddress? {
-        val requests =
-            try {
-                backend.transactionDataRequests()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: RuntimeException) {
-                Twig.warn(e) { "BlockEnhancer [$reqId] could not read the next post-quantum history request" }
-                return null
-            }
-        return requests
-            .filterIsInstance<TransactionDataRequest.TransactionsInvolvingAddress>()
-            .firstOrNull { it.isPostQuantum && it.address == previous.address && it.startHeight > previous.startHeight }
-    }
-
-    /**
-     * Evaluates one history request of a post-quantum P2SH receiver: the receiver's whole mined history in the range
-     * is fetched first, then stored in [TypesafeBackend.orderForStorage] order, and only then reported with
-     * [TypesafeBackend.notifyPqHistoryChecked], which is what advances the receiver's history.
-     *
-     * A range that ends below the network's NU8 activation height cannot hold a post-quantum output, so it is
-     * reported checked, with an empty response, without asking the server; the backend then records the receiver's
-     * following ranges below NU8 in the same call.
-     *
-     * A failure records nothing, so the next cycle asks again; none of them fails the sync. A server failure, as from a
-     * server without post-quantum support, is only logged, at warning level once every
-     * [PQ_HISTORY_FAILURE_WARNING_INTERVAL] consecutive failures of the receiver. The SDK's lightwalletd bindings have
-     * no `LightdInfo.pqTransparentSupport` to ask first. A failure to store is reported like the other enhancement
-     * failures. A request whose [TransactionDataRequest.TransactionsInvolvingAddress.requestAt] lies ahead waits for a
-     * later cycle.
-     *
-     * @return null when the window was recorded, so the receiver's next one may follow, and otherwise the result
-     * the cycle reports for the request
-     */
-    @Suppress("ReturnCount", "TooGenericExceptionCaught")
-    private suspend fun checkPqHistoryWindow(
-        reqId: String,
-        transactionRequest: TransactionDataRequest.TransactionsInvolvingAddress,
-        backend: TypesafeBackend,
-        downloader: CompactBlockDownloader,
-        sdkFlags: SdkFlags
-    ): SyncingResult? {
-        val endHeight = transactionRequest.endHeight
-        if (endHeight == null) {
+        if (transactionRequest.endHeight == null) {
             Twig.debug { "BlockEnhancer [$reqId] post-quantum history request without an end height, ignoring it" }
             return SyncingResult.EnhanceSuccess
-        }
-        val nu8 = nu8ActivationHeight()
-        if (nu8 != null && endHeight <= nu8) {
-            return notifyPqRangeBeforeNu8(reqId, transactionRequest, backend)
         }
         val requestAt = transactionRequest.requestAt
         if (requestAt != null && requestAt > Clock.System.now()) {
@@ -2441,7 +2360,7 @@ class CompactBlockProcessor internal constructor(
             return SyncingResult.EnhanceSuccess
         }
 
-        val traceScope = TraceScope("CompactBlockProcessor.checkPqHistoryWindow")
+        val traceScope = TraceScope("CompactBlockProcessor.processPqAddressHistory")
         val result =
             try {
                 val response =
@@ -2456,12 +2375,10 @@ class CompactBlockProcessor internal constructor(
                     decryptSemaphore.withLock { decryptTransaction(rawTransaction) }
                 }
                 pqHistoryFailures.remove(transactionRequest.address)
-                if (backend.notifyPqHistoryChecked(transactionRequest)) {
-                    null
-                } else {
+                if (!backend.notifyPqHistoryChecked(transactionRequest)) {
                     Twig.debug { "BlockEnhancer [$reqId] post-quantum history request is no longer pending" }
-                    SyncingResult.EnhanceSuccess
                 }
+                SyncingResult.EnhanceSuccess
             } catch (e: CancellationException) {
                 throw e
             } catch (e: LightWalletException) {
@@ -2481,36 +2398,10 @@ class CompactBlockProcessor internal constructor(
     }
 
     /**
-     * Reports [transactionRequest], whose range ends below NU8 activation, checked with an empty response, as no
-     * post-quantum output can exist there; the server is never asked.
-     *
-     * @return null when it was recorded, and otherwise the result the cycle reports for the request
-     */
-    @Suppress("TooGenericExceptionCaught")
-    private suspend fun notifyPqRangeBeforeNu8(
-        reqId: String,
-        transactionRequest: TransactionDataRequest.TransactionsInvolvingAddress,
-        backend: TypesafeBackend
-    ): SyncingResult? =
-        try {
-            if (backend.notifyPqHistoryChecked(transactionRequest)) {
-                null
-            } else {
-                Twig.debug { "BlockEnhancer [$reqId] post-quantum history request is no longer pending" }
-                SyncingResult.EnhanceSuccess
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: RuntimeException) {
-            recordPqHistoryFailure(reqId, transactionRequest, e)
-            SyncingResult.EnhanceSuccess
-        }
-
-    /**
      * Counts a failed history lookup of the receiver of [transactionRequest]. It is logged as a warning at the first
      * failure and then once every [PQ_HISTORY_FAILURE_WARNING_INTERVAL] consecutive failures, so a receiver whose
      * history never advances is visible in the log without a warning every cycle; the others are logged at debug
-     * level. A recorded window resets the count.
+     * level. A recorded request resets the count.
      */
     private fun recordPqHistoryFailure(
         reqId: String,
@@ -3284,13 +3175,6 @@ private const val NOT_FOUND_MESSAGE_WORKAROUND_3 = "No such mempool or main chai
 
 /** Length of the opaque correlation id prefix used in BlockEnhancer diagnostic logs. */
 private const val LOG_CORRELATION_ID_LENGTH = 6
-
-/**
- * The most post-quantum history windows one receiver is evaluated for in one enhancement cycle. A window spans one
- * default expiry interval, about 40 blocks, so this covers some 20,000 blocks per cycle and bounds the cycle's work
- * and server requests.
- */
-private const val PQ_HISTORY_WINDOWS_PER_PASS = 500
 
 /** A receiver's failed post-quantum history lookups are logged as a warning once every this many in a row. */
 private const val PQ_HISTORY_FAILURE_WARNING_INTERVAL = 10

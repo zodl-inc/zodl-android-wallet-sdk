@@ -3010,11 +3010,11 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_orderTran
     unwrap_exc_or(&mut env, res, ptr::null_mut())
 }
 
-/// Records that the post-quantum history request for `lookup_address` over the blocks from
+/// Records that the post-quantum history of `lookup_address` over the blocks from
 /// `start_height` up to but excluding `end_height` has been evaluated and its whole response
 /// stored (see [`pq_history::notify_pq_history_checked`]).
 ///
-/// Returns whether the request was still pending and its progress recorded. Fails for a height
+/// Returns whether a request from `start_height` was still pending and its progress recorded. Fails for a height
 /// outside the block height range, and when the wallet cannot record the progress.
 #[unsafe(no_mangle)]
 pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_notifyPqHistoryChecked<
@@ -3054,30 +3054,6 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_notifyPqH
                 e
             )
         })?;
-        // A window below NU8 activation is recorded without asking the server; record the
-        // receiver's following ones below it here too, in one transaction, instead of one JNI
-        // call each.
-        if notified
-            && network
-                .activation_height(NetworkUpgrade::Nu8)
-                .is_some_and(|nu8| end <= nu8)
-        {
-            db_data
-                .transactionally(|wdb| {
-                    pq_history::notify_pq_history_before_nu8(
-                        wdb,
-                        &network,
-                        &lookup_address,
-                        pq_history::PRE_NU8_WINDOWS_PER_CALL,
-                    )
-                })
-                .map_err(|e: SqliteClientError| {
-                    anyhow!(
-                        "Error while recording the post-quantum history before NU8: {}",
-                        e
-                    )
-                })?;
-        }
         Ok(if notified { JNI_TRUE } else { JNI_FALSE })
     });
     unwrap_exc_or(&mut env, res, JNI_FALSE)

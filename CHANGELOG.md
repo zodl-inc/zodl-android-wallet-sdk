@@ -284,9 +284,11 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - UTXO fetches from lightwalletd cover only P2PKH and P2SH receivers. The history of a post-quantum receiver is
     looked up with lightwalletd's `GetTaddressTransactions`, which is sent the Revision 2 unified address that holds
     only that receiver (https://github.com/zcash/librustzcash/pull/3669), so the wallet finds the coins paid to it.
-    Each lookup covers the next unchecked range of blocks from the account's birthday; the response is stored in
-    block order, a funding transaction before its spends in the same block, and only then is the range recorded as
-    checked, so the next sync cycle asks for the blocks after it. The server learns each receiver it is asked about. A
+    Each lookup covers the unchecked blocks from NU8 activation, or from where the receiver was last checked, to the
+    chain tip, as librustzcash requests them (https://github.com/zcash/librustzcash/pull/3735); nothing is asked below
+    NU8 or on a network without it. The response is stored in block order, a funding transaction before its spends in
+    the same block, and only then is the range recorded as checked, so the next sync cycle asks for the blocks after
+    it. The server learns each receiver it is asked about. A
     server that cannot answer a post-quantum lookup, such as one without post-quantum support, records nothing and
     does not fail the sync; the same range is asked again in the next cycle. The SDK's lightwalletd bindings do not
     have `LightdInfo.pqTransparentSupport` yet, so the SDK does not ask the server first. `SlipstreamSynchronizer`

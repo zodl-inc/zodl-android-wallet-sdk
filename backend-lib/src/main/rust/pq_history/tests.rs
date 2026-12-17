@@ -6,7 +6,7 @@
 
 use zcash_address::unified::{Encoding, Revision};
 use zcash_client_backend::data_api::TransactionsInvolvingAddress;
-use zcash_protocol::consensus::BlockHeight;
+use zcash_protocol::consensus::{BlockHeight, NetworkUpgrade};
 
 use super::*;
 use crate::send_max::tests::{
@@ -77,10 +77,21 @@ fn an_empty_response_has_nothing_to_order() {
     assert!(storage_order(&[]).is_empty());
 }
 
-/// A wallet that knows its chain tip, with the post-quantum receiver librustzcash stored for its
-/// account.
+/// A wallet whose chain tip is at or above NU8 activation, with the post-quantum receiver
+/// librustzcash stored for its account.
 fn wallet_with_pq_receiver() -> TestWallet {
-    scanned_wallet_on(nu8_network())
+    let mut st = scanned_wallet_on(nu8_network());
+    let tip = st.wallet().chain_height().unwrap().unwrap();
+    mine_empty_blocks(&mut st, 1);
+    scan_from(&mut st, tip + 1);
+    st
+}
+
+/// NU8 activation on the test network.
+fn nu8() -> BlockHeight {
+    nu8_network()
+        .activation_height(NetworkUpgrade::Nu8)
+        .unwrap()
 }
 
 /// The pending history requests for post-quantum receivers.
@@ -198,8 +209,8 @@ fn a_request_for_another_address_records_nothing() {
     assert_eq!(the_pq_request(&st), request, "the range is still unchecked");
 }
 
-/// A wallet whose receiver's history from the birthday spans several windows.
-fn wallet_with_several_windows() -> TestWallet {
+/// A wallet whose receiver's history from NU8 activation spans 200 blocks and more.
+fn wallet_with_a_long_history() -> TestWallet {
     let mut st = wallet_with_pq_receiver();
     let tip = st.wallet().chain_height().unwrap().unwrap();
     mine_empty_blocks(&mut st, 200);
@@ -207,57 +218,58 @@ fn wallet_with_several_windows() -> TestWallet {
     st
 }
 
-/// Every window below NU8 activation is recorded in one call, with nothing asked of a server.
+/// No post-quantum output exists below NU8 activation, so upstream issues no history request
+/// while the chain tip is below it, and starts the first one at activation
+/// (zcash/librustzcash#3735).
 #[test]
-fn the_windows_below_nu8_are_recorded_in_one_call() {
-    let mut st = wallet_with_several_windows();
-    let first = the_pq_request(&st);
-    let tip = st.wallet().chain_height().unwrap().unwrap();
-    assert!(
-        first.block_range_end() < Some(tip + 1),
-        "precondition: the history spans several windows"
-    );
-    let network = crate::quantum_safe::tests::network_with_nu8_at(Some(tip + 1));
-    let address = first.lookup_address(&network).encode();
+fn history_is_requested_from_nu8_activation_only() {
+    let st = scanned_wallet_on(nu8_network());
+    assert!(st.wallet().chain_height().unwrap().unwrap() < nu8());
+    assert!(pq_requests(&st).is_empty(), "no request below NU8");
 
-    let recorded = notify_pq_history_before_nu8(
-        st.wallet_mut().db_mut(),
-        &network,
-        &address,
-        PRE_NU8_WINDOWS_PER_CALL,
-    )
-    .unwrap();
-
-    assert!(recorded > 1, "recorded {recorded} window(s)");
-    assert!(
-        pq_requests(&st).is_empty(),
-        "nothing below NU8 activation is left to check"
-    );
+    let st = wallet_with_pq_receiver();
+    assert_eq!(the_pq_request(&st).block_range_start(), nu8());
 }
 
-/// A call records at most the windows it is given, and a window that ends above NU8 activation
-/// is left for the server.
+/// A first part of the request is recorded, and the receiver's next request starts right after
+/// it and still reaches the chain tip.
 #[test]
-fn the_windows_below_nu8_are_bounded_and_stop_at_activation() {
-    let mut st = wallet_with_several_windows();
-    let first = the_pq_request(&st);
-    let network = crate::quantum_safe::tests::network_with_nu8_at(first.block_range_end());
-    let address = first.lookup_address(&network).encode();
+fn a_first_part_of_the_request_is_recorded_and_the_rest_stays_pending() {
+    let mut st = wallet_with_a_long_history();
+    let request = the_pq_request(&st);
+    let network = nu8_network();
+    let address = request.lookup_address(&network).encode();
+    let start = request.block_range_start();
+    let middle = start + 100;
 
-    assert_eq!(
-        notify_pq_history_before_nu8(st.wallet_mut().db_mut(), &network, &address, 5).unwrap(),
-        1,
-        "only the first window ends at or below activation"
+    assert!(
+        notify_pq_history_checked(st.wallet_mut().db_mut(), &network, &address, start, middle)
+            .unwrap()
     );
+
     let next = the_pq_request(&st);
-    assert_eq!(Some(next.block_range_start()), first.block_range_end());
+    assert_eq!(next.block_range_start(), middle);
+    assert_eq!(next.block_range_end(), request.block_range_end());
+}
 
-    let earlier = crate::quantum_safe::tests::network_with_nu8_at(Some(
-        st.wallet().chain_height().unwrap().unwrap() + 1,
-    ));
+/// Upstream ends each request at the chain tip. A response for a request whose end has since
+/// moved with the tip is still recorded, up to the end it was fetched for.
+#[test]
+fn a_request_whose_end_moved_with_the_chain_tip_is_recorded() {
+    let mut st = wallet_with_pq_receiver();
+    let request = the_pq_request(&st);
+    let end = request.block_range_end().unwrap();
+    let tip = st.wallet().chain_height().unwrap().unwrap();
+    mine_empty_blocks(&mut st, 5);
+    scan_from(&mut st, tip + 1);
     assert_eq!(
-        notify_pq_history_before_nu8(st.wallet_mut().db_mut(), &earlier, &address, 1).unwrap(),
-        1,
-        "at most the windows given"
+        the_pq_request(&st).block_range_end(),
+        Some(end + 5),
+        "precondition: the pending request reaches the new tip"
     );
+
+    assert!(notify(&mut st, &request));
+
+    let next = the_pq_request(&st);
+    assert_eq!(next.block_range_start(), end);
 }
