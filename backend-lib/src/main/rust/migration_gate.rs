@@ -24,7 +24,7 @@ pub(crate) fn pczt_consensus_branch_id(pczt: &[u8]) -> Option<u32> {
 }
 
 /// Whether a serialized transaction can still be mined in a given block, as the Kotlin side
-/// decodes it: `0` submittable, `1` wrong branch, `2` expired.
+/// decodes it: [`SUBMITTABLE_CODE`], [`WRONG_BRANCH_CODE`] or [`EXPIRED_CODE`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Submittability {
     /// The transaction was built for the block's consensus branch and has not expired by then.
@@ -36,12 +36,28 @@ pub(crate) enum Submittability {
     Expired,
 }
 
+/// The code of [`Submittability::Submittable`]. No `SubmissionRefusal` in sdk-lib
+/// (`cash.z.ecc.android.sdk.internal.SubmissionRefusal`) has it, so `SubmissionRefusal.fromCode`
+/// decodes it to no refusal.
+pub(crate) const SUBMITTABLE_CODE: i32 = 0;
+
+/// The code of [`Submittability::WrongBranch`]. Must match `SubmissionRefusal.WRONG_BRANCH` in
+/// sdk-lib (`cash.z.ecc.android.sdk.internal.SubmissionRefusal`).
+pub(crate) const WRONG_BRANCH_CODE: i32 = 1;
+
+/// The code of [`Submittability::Expired`]. Must match `SubmissionRefusal.EXPIRED` in sdk-lib
+/// (`cash.z.ecc.android.sdk.internal.SubmissionRefusal`).
+pub(crate) const EXPIRED_CODE: i32 = 2;
+
+/// The expiry height a transaction carries when it never expires (ZIP 203).
+const NO_EXPIRY: BlockHeight = BlockHeight::from_u32(0);
+
 impl Submittability {
     pub(crate) fn code(self) -> i32 {
         match self {
-            Submittability::Submittable => 0,
-            Submittability::WrongBranch => 1,
-            Submittability::Expired => 2,
+            Submittability::Submittable => SUBMITTABLE_CODE,
+            Submittability::WrongBranch => WRONG_BRANCH_CODE,
+            Submittability::Expired => EXPIRED_CODE,
         }
     }
 }
@@ -82,7 +98,7 @@ pub(crate) fn check_submittable<P: Parameters>(
     let expiry_height = tx.expiry_height();
     Ok(if tx.consensus_branch_id() != next_branch {
         Submittability::WrongBranch
-    } else if expiry_height != BlockHeight::from_u32(0) && expiry_height < next_height {
+    } else if expiry_height != NO_EXPIRY && expiry_height < next_height {
         Submittability::Expired
     } else {
         Submittability::Submittable
@@ -655,8 +671,11 @@ mod submittability_tests {
 
     #[test]
     fn the_codes_are_the_ones_kotlin_decodes() {
-        assert_eq!(Submittability::Submittable.code(), 0);
-        assert_eq!(Submittability::WrongBranch.code(), 1);
-        assert_eq!(Submittability::Expired.code(), 2);
+        assert_eq!(SUBMITTABLE_CODE, 0);
+        assert_eq!(WRONG_BRANCH_CODE, 1);
+        assert_eq!(EXPIRED_CODE, 2);
+        assert_eq!(Submittability::Submittable.code(), SUBMITTABLE_CODE);
+        assert_eq!(Submittability::WrongBranch.code(), WRONG_BRANCH_CODE);
+        assert_eq!(Submittability::Expired.code(), EXPIRED_CODE);
     }
 }

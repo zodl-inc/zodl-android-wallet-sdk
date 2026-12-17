@@ -4664,10 +4664,11 @@ fn branch_id_for_height(network_id: jint, height: jlong) -> anyhow::Result<jlong
 const SUBMITTABILITY_UNKNOWN: jint = -1;
 
 /// Whether the serialized transaction `raw_tx` can still be mined in the block at `next_height`
-/// on the network `network_id`, as [`migration_gate::check_submittable`] judges it: `0` it can,
-/// `1` it was built for another consensus branch than that block's, `2` it has expired by then,
-/// or [`SUBMITTABILITY_UNKNOWN`] when it cannot be judged. Throws only when the byte array cannot
-/// be read from the JVM.
+/// on the network `network_id`, as [`migration_gate::check_submittable`] judges it:
+/// [`migration_gate::SUBMITTABLE_CODE`] it can, [`migration_gate::WRONG_BRANCH_CODE`] it was
+/// built for another consensus branch than that block's, [`migration_gate::EXPIRED_CODE`] it has
+/// expired by then, or [`SUBMITTABILITY_UNKNOWN`] when it cannot be judged. Throws only when the
+/// byte array cannot be read from the JVM.
 #[unsafe(no_mangle)]
 pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_transactionSubmittability<
     'local,
@@ -4681,27 +4682,64 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_transacti
     let res = catch_unwind(&mut env, |env| {
         let _span = tracing::info_span!("RustBackend.transactionSubmittability").entered();
         let raw_tx = utils::java_bytes_to_rust(env, &raw_tx)?;
-        Ok(transaction_submittability(network_id, &raw_tx, next_height))
+        Ok(match submittability_arguments(network_id, next_height) {
+            Ok((network, next_height)) => submittability_code(&network, &raw_tx, next_height),
+            Err(e) => {
+                warn!("Not judging the transaction before submitting it: {}", e);
+                SUBMITTABILITY_UNKNOWN
+            }
+        })
     });
     unwrap_exc_or(&mut env, res, SUBMITTABILITY_UNKNOWN)
 }
 
+/// An argument of `transactionSubmittability` that [`submittability_arguments`] cannot convert.
+#[derive(Debug)]
+#[non_exhaustive]
+enum InvalidSubmittabilityArgument {
+    /// The network code is neither testnet nor mainnet.
+    UnknownNetwork(jint),
+    /// The next height is not a block height.
+    InvalidHeight(jlong),
+}
+
+impl std::fmt::Display for InvalidSubmittabilityArgument {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            InvalidSubmittabilityArgument::UnknownNetwork(network_id) => {
+                write!(f, "Invalid network type: {}", network_id)
+            }
+            InvalidSubmittabilityArgument::InvalidHeight(next_height) => {
+                write!(f, "Invalid block height: {}", next_height)
+            }
+        }
+    }
+}
+
+impl std::error::Error for InvalidSubmittabilityArgument {}
+
+/// The network and next height `transactionSubmittability` receives, converted to their domain
+/// types.
+fn submittability_arguments(
+    network_id: jint,
+    next_height: jlong,
+) -> Result<(Network, BlockHeight), InvalidSubmittabilityArgument> {
+    let network = parse_network(network_id)
+        .map_err(|_| InvalidSubmittabilityArgument::UnknownNetwork(network_id))?;
+    let height = BlockHeight::try_from(next_height)
+        .map_err(|_| InvalidSubmittabilityArgument::InvalidHeight(next_height))?;
+    Ok((network, height))
+}
+
 /// The JNI value of
-/// [`Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_transactionSubmittability`].
-fn transaction_submittability(network_id: jint, raw_tx: &[u8], next_height: jlong) -> jint {
-    let verdict = parse_network(network_id).and_then(|network| {
-        let next_height = BlockHeight::try_from(next_height)
-            .map_err(|_| anyhow!("Invalid block height: {}", next_height))?;
-        Ok(migration_gate::check_submittable(
-            &network,
-            raw_tx,
-            next_height,
-        )?)
-    });
-    match verdict {
+/// [`Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_transactionSubmittability`] for a
+/// network and next height already converted: the code of the verdict, or
+/// [`SUBMITTABILITY_UNKNOWN`] when `raw_tx` cannot be read.
+fn submittability_code<P: Parameters>(params: &P, raw_tx: &[u8], next_height: BlockHeight) -> jint {
+    match migration_gate::check_submittable(params, raw_tx, next_height) {
         Ok(verdict) => verdict.code(),
         Err(e) => {
-            warn!("Not judging the transaction before submitting it: {:#}", e);
+            warn!("Not judging the transaction before submitting it: {}", e);
             SUBMITTABILITY_UNKNOWN
         }
     }
@@ -4818,31 +4856,52 @@ mod consensus_lookup_tests {
     fn the_submittability_of_a_v7_transaction_crosses_the_jni_as_its_code() {
         use crate::migration_gate::test_transactions::v7;
         let raw_tx = v7(BranchId::Nu8, 4_726_535);
-        assert_eq!(transaction_submittability(TESTNET, &raw_tx, 4_726_495), 0);
-        assert_eq!(transaction_submittability(TESTNET, &raw_tx, 4_725_999), 1);
-        assert_eq!(transaction_submittability(TESTNET, &raw_tx, 4_726_536), 2);
+        let code =
+            |next: u32| submittability_code(&TEST_NETWORK, &raw_tx, BlockHeight::from_u32(next));
+        assert_eq!(code(4_726_495), migration_gate::SUBMITTABLE_CODE);
+        assert_eq!(code(4_725_999), migration_gate::WRONG_BRANCH_CODE);
+        assert_eq!(code(4_726_536), migration_gate::EXPIRED_CODE);
     }
 
     #[test]
-    fn a_submittability_that_cannot_be_judged_is_unknown() {
-        use crate::migration_gate::test_transactions::v7;
-        let raw_tx = v7(BranchId::Nu8, 4_726_535);
+    fn an_unreadable_transaction_is_unknown() {
         assert_eq!(
-            transaction_submittability(TESTNET, &[0u8, 1, 2], 4_726_495),
+            submittability_code(
+                &TEST_NETWORK,
+                &[0u8, 1, 2],
+                BlockHeight::from_u32(4_726_495)
+            ),
             SUBMITTABILITY_UNKNOWN
         );
-        assert_eq!(
-            transaction_submittability(2, &raw_tx, 4_726_495),
-            SUBMITTABILITY_UNKNOWN
-        );
-        assert_eq!(
-            transaction_submittability(TESTNET, &raw_tx, -1),
-            SUBMITTABILITY_UNKNOWN
-        );
-        assert_eq!(
-            transaction_submittability(TESTNET, &raw_tx, i64::from(u32::MAX) + 1),
-            SUBMITTABILITY_UNKNOWN
-        );
+    }
+
+    #[test]
+    fn the_submittability_arguments_are_converted() {
+        assert!(matches!(
+            submittability_arguments(TESTNET, 4_726_495),
+            Ok((Network::TestNetwork, height)) if height == BlockHeight::from_u32(4_726_495)
+        ));
+        assert!(matches!(
+            submittability_arguments(MAINNET, 3_685_000),
+            Ok((Network::MainNetwork, _))
+        ));
+    }
+
+    #[test]
+    fn an_unknown_network_or_an_out_of_range_height_is_not_converted() {
+        assert!(matches!(
+            submittability_arguments(2, 4_726_495),
+            Err(InvalidSubmittabilityArgument::UnknownNetwork(2))
+        ));
+        assert!(matches!(
+            submittability_arguments(TESTNET, -1),
+            Err(InvalidSubmittabilityArgument::InvalidHeight(-1))
+        ));
+        let too_high = i64::from(u32::MAX) + 1;
+        assert!(matches!(
+            submittability_arguments(TESTNET, too_high),
+            Err(InvalidSubmittabilityArgument::InvalidHeight(height)) if height == too_high
+        ));
     }
 }
 
