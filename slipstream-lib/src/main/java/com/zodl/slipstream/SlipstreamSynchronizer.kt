@@ -1279,8 +1279,11 @@ class SlipstreamSynchronizer internal constructor(
 
     /**
      * Waits for readiness, checks that the move is available for [account] and what the app asked to move against the
-     * balances, and encodes it as the backend's draws. The transparent pool counts the whole unshielded balance as
-     * spendable here; the backend selects only the mature, confirmed coins.
+     * balances, and encodes it as the backend's draws. The shielded pools count their available balance in
+     * [walletBalances]; the transparent pool counts only its confirmed, unlocked and mature coins, the only ones the
+     * backend selects (see [unshieldedSpendable]), as `SdkSynchronizer` does.
+     *
+     * @throws TransactionEncoderException.ProposalSyncRequiredException while the balances are not known
      */
     private suspend fun pqMoveDraws(
         account: Account,
@@ -1293,8 +1296,29 @@ class SlipstreamSynchronizer internal constructor(
                 ?: throw TransactionEncoderException.ProposalSyncRequiredException(
                     IllegalStateException("Balances are not known yet")
                 )
-        validatePqSources(sources) { balance.pqMoveSpendable(it, balance.unshielded) }
+        val unshieldedSpendable =
+            if (TransactionPool.TRANSPARENT in sources) unshieldedSpendable(account) else Zatoshi(0)
+        validatePqSources(sources) { balance.pqMoveSpendable(it, unshieldedSpendable) }
         return sources.toJniPqMoveDraws()
+    }
+
+    /**
+     * The confirmed, unlocked and mature part of [account]'s unshielded balance: the `unshieldedSpendable` of the
+     * backend's wallet summary, the figure `SdkSynchronizer` checks the transparent source against. The engine's
+     * summary behind [walletBalances] reports only the whole unshielded balance, immature and unconfirmed coins
+     * included. An account the summary does not list, or a wallet with no summary yet, has nothing spendable here.
+     *
+     * @throws TransactionEncoderException.ProposalSyncRequiredException when the summary cannot be read
+     */
+    private suspend fun unshieldedSpendable(account: Account): Zatoshi {
+        val summary =
+            runCatchingCancellable { backend.getWalletSummary() }
+                .getOrElse { throw TransactionEncoderException.ProposalSyncRequiredException(it) }
+        return summary
+            ?.accountBalances
+            ?.firstOrNull { it.accountUuid.contentEquals(account.accountUuid.value) }
+            ?.let { Zatoshi(it.unshieldedSpendable) }
+            ?: Zatoshi(0)
     }
 
     /**
