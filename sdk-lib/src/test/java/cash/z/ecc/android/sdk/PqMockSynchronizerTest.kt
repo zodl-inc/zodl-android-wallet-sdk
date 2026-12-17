@@ -207,16 +207,16 @@ class PqMockSynchronizerTest {
         }
 
     @Test
-    fun the_conditions_take_seed_ness_from_the_wrapped_synchronizer_and_support_only_testnet() =
+    fun the_conditions_take_seed_ness_from_the_wrapped_synchronizer_and_fake_the_upgrade_only_off_mainnet() =
         runTest {
             listOf(
-                Triple(ZcashNetwork.Testnet, true, QuantumSafeConditions(true, true, true)),
-                Triple(ZcashNetwork.Testnet, false, QuantumSafeConditions(false, true, true)),
-                Triple(ZcashNetwork.Mainnet, true, QuantumSafeConditions(true, true, false))
+                Triple(ZcashNetwork.Testnet, true, QuantumSafeConditions(true, true)),
+                Triple(ZcashNetwork.Testnet, false, QuantumSafeConditions(false, true)),
+                Triple(ZcashNetwork.Mainnet, true, QuantumSafeConditions(true, false))
             ).forEach { (network, innerIsSeed, expected) ->
                 `when`(inner.network).thenReturn(network)
                 `when`(inner.getQuantumSafeConditions(account))
-                    .thenReturn(QuantumSafeConditions(innerIsSeed, isUpgradeActive = false, isNetworkSupported = true))
+                    .thenReturn(QuantumSafeConditions(innerIsSeed, isUpgradeActive = false))
                 val mock = PqMockSynchronizer(inner, backgroundScope, moveFee = moveFee)
 
                 val conditions = mock.getQuantumSafeConditions(account)
@@ -250,50 +250,62 @@ class PqMockSynchronizerTest {
         }
 
     @Test
-    fun mainnet_is_reported_as_not_supported() =
+    fun on_mainnet_the_conditions_are_the_wrapped_synchronizers() =
         runTest {
             `when`(inner.network).thenReturn(ZcashNetwork.Mainnet)
-            `when`(inner.getQuantumSafeConditions(account)).thenReturn(
-                QuantumSafeConditions(isSeedAccount = true, isUpgradeActive = true, isNetworkSupported = false)
-            )
             val mock = PqMockSynchronizer(inner, backgroundScope, moveFee = moveFee)
+            listOf(
+                QuantumSafeConditions(isSeedAccount = true, isUpgradeActive = true),
+                QuantumSafeConditions(isSeedAccount = true, isUpgradeActive = false)
+            ).forEach { wrapped ->
+                `when`(inner.getQuantumSafeConditions(account)).thenReturn(wrapped)
 
-            val conditions = mock.getQuantumSafeConditions(account)
+                val conditions = mock.getQuantumSafeConditions(account)
 
-            assertEquals(
-                QuantumSafeConditions(isSeedAccount = true, isUpgradeActive = true, isNetworkSupported = false),
-                conditions
-            )
-            assertFalse(conditions.allHold)
+                assertEquals(wrapped, conditions)
+                assertEquals(wrapped.allHold, conditions.allHold)
+            }
         }
 
     @Test
-    fun on_mainnet_there_is_no_address_and_no_proposal_even_with_one_from_the_wrapped_synchronizer() =
+    fun on_mainnet_the_address_and_the_move_come_from_the_wrapped_synchronizer() =
         runTest {
             `when`(inner.network).thenReturn(ZcashNetwork.Mainnet)
+            val sources = mapOf(TransactionPool.TRANSPARENT to PqDraw.All)
             `when`(inner.getPqTransparentAddress(account)).thenReturn("tu1pqrealaddress")
+            `when`(inner.getPqMoveFee(account, sources)).thenReturn(Zatoshi(12_345))
+            `when`(inner.proposePqMigration(account, sources))
+                .thenThrow(TransactionEncoderException.PqMigrationNotActiveException)
             val mock = PqMockSynchronizer(inner, backgroundScope, moveFee = moveFee)
 
-            assertNull(mock.getPqTransparentAddress(account))
+            assertEquals("tu1pqrealaddress", mock.getPqTransparentAddress(account))
+            assertEquals(Zatoshi(12_345), mock.getPqMoveFee(account, sources))
             assertFailsWith<TransactionEncoderException.PqMigrationNotActiveException> {
-                mock.proposePqMigration(account, mapOf(TransactionPool.TRANSPARENT to PqDraw.All))
+                mock.proposePqMigration(account, sources)
             }
-            assertFailsWith<TransactionEncoderException.PqMigrationNotActiveException> {
-                mock.getPqMoveFee(account, mapOf(TransactionPool.TRANSPARENT to PqDraw.All))
-            }
+            assertEquals(1, innerCalls("proposePqMigration").size)
             assertTrue(feeRequests.isEmpty())
         }
 
     @Test
-    fun on_mainnet_provisioning_fails_like_the_real_synchronizer() =
+    fun on_mainnet_there_is_no_address_while_the_wrapped_synchronizer_has_none() =
+        runTest {
+            `when`(inner.network).thenReturn(ZcashNetwork.Mainnet)
+            `when`(inner.getPqTransparentAddress(account)).thenReturn(null)
+            val mock = PqMockSynchronizer(inner, backgroundScope, moveFee = moveFee)
+
+            assertNull(mock.getPqTransparentAddress(account))
+        }
+
+    @Test
+    fun on_mainnet_provisioning_is_done_by_the_wrapped_synchronizer() =
         runTest {
             `when`(inner.network).thenReturn(ZcashNetwork.Mainnet)
             val mock = PqMockSynchronizer(inner, backgroundScope, moveFee = moveFee)
 
-            assertFailsWith<TransactionEncoderException.PqMigrationNotActiveException> {
-                mock.provisionPqReceivers(account, seed)
-            }
-            assertTrue(innerCalls("provisionPqReceivers").isEmpty())
+            mock.provisionPqReceivers(account, seed)
+
+            assertEquals(1, innerCalls("provisionPqReceivers").size)
         }
 
     @Test

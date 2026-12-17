@@ -181,13 +181,13 @@ class TypesafeBackendImplTest {
             val backend = mock(Backend::class.java)
             `when`(backend.getQuantumSafeConditions(accountUuid.value))
                 .thenReturn(
-                    JniQuantumSafeConditions(isSeedAccount = true, isUpgradeActive = false, isNetworkSupported = true)
+                    JniQuantumSafeConditions(isSeedAccount = true, isUpgradeActive = false)
                 )
 
             val conditions = TypesafeBackendImpl(backend).getQuantumSafeConditions(accountUuid)
 
             assertEquals(
-                QuantumSafeConditions(isSeedAccount = true, isUpgradeActive = false, isNetworkSupported = true),
+                QuantumSafeConditions(isSeedAccount = true, isUpgradeActive = false),
                 conditions
             )
         }

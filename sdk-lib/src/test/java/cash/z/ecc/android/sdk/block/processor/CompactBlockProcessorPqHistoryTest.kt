@@ -37,7 +37,6 @@ import org.mockito.Mockito.mock
 import org.mockito.Mockito.never
 import org.mockito.Mockito.times
 import org.mockito.Mockito.verify
-import org.mockito.Mockito.verifyNoInteractions
 import org.mockito.Mockito.`when`
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -124,17 +123,23 @@ class CompactBlockProcessorPqHistoryTest {
         }
 
     @Test
-    fun a_mainnet_post_quantum_request_never_reaches_the_server_or_the_backend(): Unit =
+    fun a_mainnet_post_quantum_request_is_looked_up_and_recorded_like_any_other(): Unit =
         runBlocking {
             `when`(backend.network).thenReturn(ZcashNetwork.Mainnet)
+            val funding = mined(byteArrayOf(1), START_HEIGHT + 1)
+            val stored = listOf(RawTransaction.new(funding))
             `when`(backend.transactionDataRequests()).thenReturn(listOf(request))
+            `when`(backend.orderForStorage(stored)).thenReturn(stored)
+            `when`(backend.decryptAndStoreTransaction(funding.data, BlockHeight(START_HEIGHT + 1)))
+                .thenReturn(FirstClassByteArray(byteArrayOf(1)))
+            `when`(backend.notifyPqHistoryChecked(request)).thenReturn(true)
+            serverAnswers(flowOf(funding))
 
             val results = enhance()
 
             assertEquals(listOf<SyncingResult>(SyncingResult.EnhanceSuccess), results)
-            verifyNoInteractions(downloader)
-            verify(backend, never()).notifyPqHistoryChecked(request)
-            verify(backend, never()).orderForStorage(emptyList())
+            verify(backend).decryptAndStoreTransaction(funding.data, BlockHeight(START_HEIGHT + 1))
+            verify(backend).notifyPqHistoryChecked(request)
         }
 
     @Test

@@ -32,8 +32,9 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   move whose transaction would not fit in a block, and any other failure as `ProposalFromParametersException`. The
   transparent pool offers only its confirmed, unlocked and mature funds to the move. `SlipstreamSynchronizer` still throws `PqMigrationNotActiveException`.
   `PqMockSynchronizer` stands in for development and uses the wrapped synchronizer's PQ address when there is one. On mainnet `PqMockSynchronizer` fakes
-  nothing and answers like `SdkSynchronizer`: no address, and `proposePqMigration` and `provisionPqReceivers` throw
-  `PqMigrationNotActiveException`; its `demoTransparent` balance is not added there either.
+  nothing: `getPqTransparentAddress`, `proposePqMigration`, `getPqMoveFee`, `provisionPqReceivers` and
+  `getQuantumSafeConditions` are answered by the wrapped synchronizer, and its `demoTransparent` balance is not added
+  there either.
   `docs/pq-core-dependencies.md` lists what core must deliver.
 - `PqMockSynchronizer.reset()` forgets the faked move (balances, pending amount, fake transactions, proposals) so the
   PQ flow can be run again.
@@ -47,22 +48,23 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   account forgets the failed transaction and its proposal, so the abandoned move can no longer be submitted; its row
   stays in the history as failed.
 - `Synchronizer.getQuantumSafeConditions(account)` returns `QuantumSafeConditions` (`isSeedAccount`,
-  `isUpgradeActive`, `isNetworkSupported` and `allHold`): whether the account is derived from the wallet's seed, NU8 is
-  active at the block after the wallet's chain tip (`false` before the wallet has scanned), and the network is not
-  mainnet, as the wallet reports them. The move to the PQ address can stay unavailable while all three hold. It throws
+  `isUpgradeActive` and `allHold`): whether the account is derived from the wallet's seed and whether NU8 is active at
+  the block after the wallet's chain tip (`false` before the wallet has scanned), as the wallet reports them. Mainnet
+  is gated by NU8 alone, like every other network. The move to the PQ address can stay unavailable while both hold. It throws
   `RustLayerException.QuantumSafeConditionsException` for an account the wallet does not know or a wallet that cannot
   be read, and `SlipstreamSynchronizer` throws `SlipstreamNotReadyException` when its wallet database never became
   ready. `QuantumSafeConditions` has a public constructor, so tests and app-side simulators can build one.
-  `PqMockSynchronizer` reports `isUpgradeActive` as `true`, takes `isSeedAccount` from the wrapped synchronizer (so
-  hardware-wallet and view-only accounts are not movable) and reports mainnet as not supported; when the wrapped
-  synchronizer cannot answer, it reports the account as not derived from the seed.
+  Outside mainnet `PqMockSynchronizer` reports `isUpgradeActive` as `true` and takes `isSeedAccount` from the wrapped
+  synchronizer (so hardware-wallet and view-only accounts are not movable); when the wrapped synchronizer cannot
+  answer, it reports the account as not derived from the seed. On mainnet it returns the wrapped synchronizer's
+  conditions.
 - `Synchronizer.provisionPqReceivers(account, seed: FirstClassByteArray)` stores the account's post-quantum receivers,
   derived under ZIP 333 from the seed the account came from; `getPqTransparentAddress` needs it to have run first.
   Calling it again is harmless, and the receivers are stored atomically: a failed call stores nothing. The seed is not
   kept; do not log it either: `FirstClassByteArray.toString()` prints every byte as hex. While the move is not
   available for the account (`getQuantumSafeConditions` does not all hold), `getPqTransparentAddress` answers `null` and `provisionPqReceivers` throws
   `TransactionEncoderException.PqMigrationNotActiveException`. `SlipstreamSynchronizer` always does;
-  `PqMockSynchronizer` succeeds and stores nothing, except on mainnet. Once the move is available,
+  `PqMockSynchronizer` succeeds and stores nothing, except on mainnet, where it calls the wrapped synchronizer. Once the move is available,
   `provisionPqReceivers` throws `RustLayerException.ProvisionPqReceiversException` for a seed the account was not
   derived from or a wallet failure, and `getPqTransparentAddress`, declared
   `@Throws(RustLayerException.GetAddressException::class)`, throws `GetAddressException` for a wallet failure.
@@ -246,12 +248,11 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`TransparentSpendPolicy::any_account_pq_receiver`), so `supportsPqSpending` is `true` for both. A proposal for a
   hardware-wallet or view-only account never selects them. `proposeSendMax` still spends shielded funds only.
   librustzcash now provisions the post-quantum receivers itself, and registers the spending key of each: when an
-  account is created from the seed, and, except on mainnet, whenever the wallet database is opened with the seed
+  account is created from the seed, and whenever the wallet database is opened with the seed, on every network
   (`SdkSynchronizer` and `SlipstreamSynchronizer` open it with the seed whenever their setup carries one), which also
   registers the key of a stored receiver that has none, such as the receiver at index 0 an earlier build stored; a
-  failure there is logged and never stops the wallet opening. Opening a mainnet wallet provisions nothing: the migrations get the seed only when one requires it.
-  An account created from the seed still gets its receiver and key at index 0 on mainnet too, but post-quantum history
-  is never looked up there, and the PQ address and the move stay unavailable. `provisionPqReceivers` runs the
+  failure there is logged and never stops the wallet opening. librustzcash requests no post-quantum history below
+  NU8, and the PQ address and the move stay unavailable until NU8 is active. `provisionPqReceivers` runs the
   same provisioning on demand, including the key of the receiver at index 0 that a wallet provisioned by an earlier
   build of this SDK holds without it; until then those coins are not selected, so call it once after the update, for
   example when the wallet is unlocked, if the wallet is not opened with the seed. It derives nothing when
@@ -347,8 +348,8 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - NU8 activates in the Rust layer on mainnet at height 3,685,000 and on testnet at 4,726,000, so transactions
     targeting those heights or later are built for the NU8 consensus branch (`0x42E13092`).
     `ZcashNetwork.nu8ActivationHeight` reads those heights from the Rust layer, so the post-quantum migration entry
-    points see NU8 as active from them; on mainnet `Synchronizer.getQuantumSafeConditions` still reports the network
-    as not supported. A running Orchard to Ironwood migration whose transactions were built for NU7 is interrupted at
+    points see NU8 as active from them. Mainnet is not gated separately: from the NU8 height the post-quantum
+    address, the move and the post-quantum history lookup are available on mainnet as on testnet. A running Orchard to Ironwood migration whose transactions were built for NU7 is interrupted at
     the NU8 height on mainnet too (`MigrationAdvanceStep.InterruptedByNetworkUpgrade`), as it already was on testnet.
   - From NU8, ZIP 317 Revision 3 weighs transparent inputs differently: a legacy input counts 160 bytes per logical
     action instead of 150, a P2PKH input in a version 7 transaction is charged as 151 bytes, and a post-quantum input

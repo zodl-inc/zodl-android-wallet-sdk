@@ -222,11 +222,11 @@ class SlipstreamSynchronizerLifecycleTest {
         try {
             runBlocking {
                 `when`(backend.getQuantumSafeConditions(account.accountUuid.value)).thenReturn(
-                    JniQuantumSafeConditions(isSeedAccount = true, isUpgradeActive = false, isNetworkSupported = true)
+                    JniQuantumSafeConditions(isSeedAccount = true, isUpgradeActive = false)
                 )
 
                 assertEquals(
-                    QuantumSafeConditions(isSeedAccount = true, isUpgradeActive = false, isNetworkSupported = true),
+                    QuantumSafeConditions(isSeedAccount = true, isUpgradeActive = false),
                     synchronizer.getQuantumSafeConditions(account)
                 )
             }

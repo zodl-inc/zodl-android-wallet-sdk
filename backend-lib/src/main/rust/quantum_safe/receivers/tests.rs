@@ -25,7 +25,7 @@ use zip32::Scope;
 use super::*;
 use crate::{
     proving::NoSaplingProver,
-    quantum_safe::tests::{network_with_nu8_at, scanned_wallet},
+    quantum_safe::tests::{AsMainnet, network_with_nu8_at, scanned_wallet},
     send_max::tests::{
         NOTE_VALUE, Received, TestWallet, nu8_network, propose_max_to, unscanned_wallet,
         wallet_with,
@@ -344,7 +344,28 @@ fn nothing_is_provisioned_on_a_wallet_that_has_not_scanned() {
 }
 
 #[test]
-fn nothing_is_provisioned_on_mainnet() {
+fn on_mainnet_the_account_is_provisioned_and_gets_its_address_once_nu8_is_active() {
+    let mut st = scanned_wallet();
+    let account = seed_account(&st);
+    let seed = test_seed(&st);
+    let tip = st
+        .wallet()
+        .chain_height()
+        .unwrap()
+        .expect("a scanned wallet has a tip");
+    let mainnet = AsMainnet(network_with_nu8_at(Some(tip)));
+
+    provision_pq_receivers(st.wallet_mut().db_mut(), &mainnet, account, seed).unwrap();
+    assert!(!missing_receivers(&st));
+
+    let address = pq_address(st.wallet_mut().db_mut(), &mainnet, account)
+        .unwrap()
+        .expect("a provisioned account has an address");
+    assert_eq!(address.pq_p2sh(), Some(&derived_receiver(&st, 0)));
+}
+
+#[test]
+fn on_mainnet_nothing_is_provisioned_below_nu8() {
     let mut st = scanned_wallet();
     let account = seed_account(&st);
     let seed = test_seed(&st);
@@ -357,14 +378,14 @@ fn nothing_is_provisioned_on_mainnet() {
     )
     .unwrap_err();
     assert!(
-        matches!(error, PqReceiversError::UnsupportedNetwork),
+        matches!(error, PqReceiversError::UpgradeInactive),
         "{error:?}"
     );
-    assert_eq!(error.unavailable(), Some(Unavailable::UnsupportedNetwork));
+    assert_eq!(error.unavailable(), Some(Unavailable::UpgradeInactive));
 
     let error = pq_address(st.wallet_mut().db_mut(), &Network::MainNetwork, account).unwrap_err();
     assert!(
-        matches!(error, PqReceiversError::UnsupportedNetwork),
+        matches!(error, PqReceiversError::UpgradeInactive),
         "{error:?}"
     );
 }

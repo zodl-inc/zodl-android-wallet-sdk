@@ -2331,11 +2331,8 @@ class CompactBlockProcessor internal constructor(
      * do, until no request is left (the history has reached the chain tip), a round records nothing (a failure, a
      * deferred request or a request that is no longer pending), or [PQ_HISTORY_MAX_ROUNDS_PER_PASS] rounds ran; the
      * next enhancement cycle resumes from there. Each round stores and records its piece before the next one starts,
-     * so at most one reply is held at a time.
-     *
-     * On mainnet, where the Quantum Safe conditions never hold, the request is left as it is: nothing crosses JNI and
-     * the server is never asked, so it learns no post-quantum address. librustzcash stores post-quantum receivers on
-     * any network, so their requests reach this on mainnet too.
+     * so at most one reply is held at a time. Mainnet is treated like every other network: below NU8 librustzcash
+     * issues no request, so nothing is looked up there.
      */
     private suspend fun processPqAddressHistory(
         reqId: String,
@@ -2344,10 +2341,6 @@ class CompactBlockProcessor internal constructor(
         downloader: CompactBlockDownloader,
         sdkFlags: SdkFlags
     ): SyncingResult {
-        if (backend.network.isMainnet()) {
-            Twig.debug { "BlockEnhancer [$reqId] post-quantum history is not looked up on mainnet" }
-            return SyncingResult.EnhanceSuccess
-        }
         var request: TransactionDataRequest.TransactionsInvolvingAddress? = transactionRequest
         var rounds = 0
         var outcome: SyncingResult? = null

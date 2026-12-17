@@ -326,8 +326,8 @@ interface Backend {
 
     /**
      * Returns the conditions for the move to a post-quantum (Quantum Safe) address to be available for the account:
-     * whether it is derived from the wallet's seed, whether NU8 is active at the block after the wallet's chain tip,
-     * and whether the network is not mainnet.
+     * whether it is derived from the wallet's seed, and whether NU8 is active at the block after the wallet's chain
+     * tip.
      *
      * @throws RuntimeException when the account is not in the wallet, or the wallet cannot be read
      */

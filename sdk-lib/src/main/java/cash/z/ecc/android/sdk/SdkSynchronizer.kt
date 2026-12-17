@@ -1273,8 +1273,8 @@ class SdkSynchronizer private constructor(
 
     /**
      * Whether the move to a post-quantum (Quantum Safe) address is available for [account]: [QuantumSafeGate] allows
-     * the move at all ([isMoveBuildable]), the account is derived from the seed, NU8 is active at the block after the
-     * wallet's chain tip, and the network is not mainnet (the backend's `quantumSafeConditions`). While the move is
+     * the move at all ([isMoveBuildable]), the account is derived from the seed, and NU8 is active at the block after
+     * the wallet's chain tip (the backend's `quantumSafeConditions`). While the move is
      * not buildable the conditions are not read, so nothing reaches the backend. A failed read of the conditions, such
      * as an account that is not in the wallet, is "not available".
      *

@@ -495,18 +495,13 @@ fn seed_not_relevant<E: std::error::Error + 'static>(e: &E) -> bool {
 /// With the seed and a migrated database, upstream's `init_wallet_db` also stores the post-quantum
 /// receivers of the seed's accounts and registers their keys, including the key of a stored
 /// receiver that has none, such as the receiver at index zero an earlier SDK build stored
-/// (zcash/librustzcash#3734). So on a network other than mainnet this then runs
+/// (zcash/librustzcash#3734). So on every network, mainnet included, this then runs
 /// [`quantum_safe::receivers::provision_on_open`], which provisions the accounts of the seed. Its
 /// failure is logged and never stops the wallet opening.
 ///
-/// On mainnet opening the wallet provisions nothing: the seed reaches the migrations only when
-/// one requires it, and only then does upstream provision on open. Upstream's `create_account`
-/// and `import_account_hd` still store the receiver and key of index zero of the account they
-/// add on every network, mainnet included. The history request upstream then issues for that
-/// receiver is not served on mainnet: the Kotlin `CompactBlockProcessor` skips post-quantum
-/// history there, and the Slipstream engine skips post-quantum history requests on every
-/// network. The post-quantum address and the move stay gated off on mainnet by the Quantum Safe
-/// conditions.
+/// Upstream requests no post-quantum history below NU8, and the post-quantum address and the move
+/// stay unavailable until NU8 is active, by the Quantum Safe conditions. The Slipstream engine
+/// skips post-quantum history requests on every network.
 fn init_data_db<P, CL, R>(
     db: &mut WalletDb<rusqlite::Connection, P, CL, R>,
     seed: Option<SecretVec<u8>>,
@@ -553,7 +548,6 @@ where
         (Err(e), _) => return Err(anyhow!("Error while initializing data DB: {}", e)),
     };
     if let (InitDataDbStatus::Ready, Some(seed)) = (status, seed)
-        && db.params().network_type() != NetworkType::Main
         && let Err(e) = quantum_safe::receivers::provision_on_open(db, seed)
     {
         warn!("Could not provision the post-quantum receivers when opening the wallet: {e}");
@@ -1304,14 +1298,14 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_getSingle
 }
 
 /// The Kotlin class [`Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_quantumSafeConditions`]
-/// returns. Its `(boolean, boolean, boolean)` constructor is part of the JNI contract.
+/// returns. Its `(boolean, boolean)` constructor is part of the JNI contract.
 const QUANTUM_SAFE_CONDITIONS_CLASS: &str =
     "cash/z/ecc/android/sdk/internal/model/JniQuantumSafeConditions";
 
 /// Returns the conditions for the move to a post-quantum (Quantum Safe) address to be available
 /// for the account: whether it is derived from the wallet's seed, whether NU8 is active at the
-/// block after the wallet's chain tip (never, for a wallet that has not scanned), and whether the
-/// network is not mainnet (see [`quantum_safe::quantum_safe_conditions`]).
+/// block after the wallet's chain tip (never, for a wallet that has not scanned) (see
+/// [`quantum_safe::quantum_safe_conditions`]).
 ///
 /// Throws a `RuntimeException` when `account_uuid` is not an account of the wallet, or the wallet
 /// cannot be read.
@@ -1335,13 +1329,10 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_quantumSa
         Ok(env
             .new_object(
                 QUANTUM_SAFE_CONDITIONS_CLASS,
-                "(ZZZ)V",
+                "(ZZ)V",
                 &[
                     JValue::from(conditions.account_origin == quantum_safe::AccountOrigin::Seed),
                     JValue::from(conditions.nu8_status == quantum_safe::Nu8Status::Active),
-                    JValue::from(
-                        conditions.network_support == quantum_safe::NetworkSupport::Supported,
-                    ),
                 ],
             )?
             .into_raw())
@@ -1363,8 +1354,7 @@ fn throw_if_quantum_safe_unavailable(
 ) {
     if let Some(
         quantum_safe::receivers::Unavailable::NotSeedAccount
-        | quantum_safe::receivers::Unavailable::UpgradeInactive
-        | quantum_safe::receivers::Unavailable::UnsupportedNetwork,
+        | quantum_safe::receivers::Unavailable::UpgradeInactive,
     ) = error.unavailable()
     {
         utils::exception::throw_with_message(
@@ -7994,40 +7984,33 @@ mod init_data_db_tests {
         Some(SecretVec::new(SEED.to_vec()))
     }
 
-    /// On mainnet opening the wallet with the seed provisions nothing, so no post-quantum
-    /// receiver exists for the history pass to look up.
+    /// Opening the wallet with the seed provisions the accounts of the seed, on mainnet as on
+    /// testnet.
     #[test]
-    fn opening_a_mainnet_wallet_with_the_seed_provisions_nothing() {
-        let mut db = wallet_on(MainNetwork);
-        let account = add_account_without_receivers(&mut db);
+    fn opening_a_wallet_with_the_seed_provisions_its_accounts_on_every_network() {
+        for network in [MainNetwork, TestNetwork] {
+            let mut db = wallet_on(network);
+            let account = add_account_without_receivers(&mut db);
 
-        assert_eq!(
-            init_data_db(&mut db, seed()).unwrap(),
-            InitDataDbStatus::Ready
-        );
+            assert_eq!(
+                init_data_db(&mut db, seed()).unwrap(),
+                InitDataDbStatus::Ready
+            );
 
-        assert!(db.pq_p2sh_receiver_request(account).unwrap().is_some());
-    }
-
-    /// Elsewhere opening the wallet with the seed provisions the accounts of the seed.
-    #[test]
-    fn opening_a_testnet_wallet_with_the_seed_provisions_its_accounts() {
-        let mut db = wallet_on(TestNetwork);
-        let account = add_account_without_receivers(&mut db);
-
-        assert_eq!(
-            init_data_db(&mut db, seed()).unwrap(),
-            InitDataDbStatus::Ready
-        );
-
-        assert_eq!(db.pq_p2sh_receiver_request(account).unwrap(), None);
-        assert_eq!(
-            db.transactionally_with_extension(|_, ext| {
-                quantum_safe::receivers::index_zero_key_registered(ext, account)
-            })
-            .unwrap(),
-            Some(true)
-        );
+            assert_eq!(
+                db.pq_p2sh_receiver_request(account).unwrap(),
+                None,
+                "{network:?}"
+            );
+            assert_eq!(
+                db.transactionally_with_extension(|_, ext| {
+                    quantum_safe::receivers::index_zero_key_registered(ext, account)
+                })
+                .unwrap(),
+                Some(true),
+                "{network:?}"
+            );
+        }
     }
 
     /// A migration failure that carries `error` as its source, as `init_wallet_db` reports one.

@@ -1,17 +1,17 @@
 //! The conditions for the move to a post-quantum (Quantum Safe) address to be available for an
 //! account.
 //!
-//! The move is available for an account only when all three hold: the account is derived from the
-//! wallet's seed, the network upgrade that introduces post-quantum transparent addresses (NU8)
-//! is active, and the network is not mainnet. This module computes them from the wallet database
-//! and the network parameters. [`receivers`] stores the account's post-quantum receivers and
+//! The move is available for an account only when both hold: the account is derived from the
+//! wallet's seed, and the network upgrade that introduces post-quantum transparent addresses (NU8)
+//! is active. The network is not a condition of its own: mainnet is gated by NU8 like every other
+//! network. This module computes them from the wallet database and the network parameters. [`receivers`] stores the account's post-quantum receivers and
 //! issues its post-quantum address, [`pq_move`] proposes and prices the move itself, and
 //! [`pq_spend`] derives from the seed the keys that spend the account's post-quantum coins.
 
 use std::fmt;
 
 use zcash_client_backend::data_api::{Account, AccountSource, WalletRead};
-use zcash_protocol::consensus::{NetworkType, NetworkUpgrade, Parameters};
+use zcash_protocol::consensus::{NetworkUpgrade, Parameters};
 
 pub(crate) mod pq_move;
 pub(crate) mod pq_spend;
@@ -39,24 +39,13 @@ pub(crate) enum Nu8Status {
     Inactive,
 }
 
-/// Whether the network supports the move.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum NetworkSupport {
-    /// Any network but mainnet.
-    Supported,
-    /// Mainnet.
-    Unsupported,
-}
-
-/// The three conditions for the move to be available for an account.
+/// The two conditions for the move to be available for an account.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct QuantumSafeConditions {
     /// Whether the account is derived from the wallet's seed or imported from a viewing key.
     pub(crate) account_origin: AccountOrigin,
     /// Whether NU8 is active at the next block, the one after the wallet's chain tip.
     pub(crate) nu8_status: Nu8Status,
-    /// Whether the network is not mainnet.
-    pub(crate) network_support: NetworkSupport,
 }
 
 /// Why [`quantum_safe_conditions`] could not compute the conditions.
@@ -118,14 +107,8 @@ where
         (Some(next), Some(activation)) if next >= activation => Nu8Status::Active,
         _ => Nu8Status::Inactive,
     };
-    let network_support = match params.network_type() {
-        NetworkType::Main => NetworkSupport::Unsupported,
-        NetworkType::Test | NetworkType::Regtest => NetworkSupport::Supported,
-    };
-
     Ok(QuantumSafeConditions {
         account_origin,
         nu8_status,
-        network_support,
     })
 }

@@ -12,8 +12,8 @@
 //! from the stored receivers.
 //!
 //! Both require the [`QuantumSafeConditions`](super::QuantumSafeConditions) of the account to
-//! hold, as the Kotlin SDK's gate does: a seed-derived account, NU8 active at the block after the
-//! chain tip, and a network other than mainnet.
+//! hold, as the Kotlin SDK's gate does: a seed-derived account, and NU8 active at the block after
+//! the chain tip, on mainnet as on every other network.
 //!
 //! [ZIP 333]: https://zips.z.cash/zip-0333
 
@@ -34,7 +34,7 @@ use zcash_keys::{address::UnifiedAddress, keys::UnifiedAddressRequest};
 use zcash_protocol::consensus::Parameters;
 use zip32::fingerprint::SeedFingerprint;
 
-use super::{AccountOrigin, ConditionsError, NetworkSupport, Nu8Status, quantum_safe_conditions};
+use super::{AccountOrigin, ConditionsError, Nu8Status, quantum_safe_conditions};
 
 #[cfg(test)]
 mod tests;
@@ -52,8 +52,6 @@ pub(crate) enum PqReceiversError {
     NotSeedAccount,
     /// NU8 is not active at the block after the wallet's chain tip, or the wallet has not scanned.
     UpgradeInactive,
-    /// The network is mainnet, where ZIP 333 derives no key yet.
-    UnsupportedNetwork,
     /// The seed is not the one the account was derived from.
     SeedMismatch,
     /// `init_wallet_db` failed while it provisioned the receivers. The text is upstream's
@@ -71,8 +69,6 @@ pub(crate) enum Unavailable {
     NotSeedAccount,
     /// NU8 is not active at the block after the wallet's chain tip, or the wallet has not scanned.
     UpgradeInactive,
-    /// The network is mainnet.
-    UnsupportedNetwork,
 }
 
 impl PqReceiversError {
@@ -83,7 +79,6 @@ impl PqReceiversError {
         match self {
             Self::NotSeedAccount => Some(Unavailable::NotSeedAccount),
             Self::UpgradeInactive => Some(Unavailable::UpgradeInactive),
-            Self::UnsupportedNetwork => Some(Unavailable::UnsupportedNetwork),
             Self::UnknownAccount | Self::SeedMismatch | Self::Provisioning(_) | Self::Wallet(_) => {
                 None
             }
@@ -100,9 +95,6 @@ impl fmt::Display for PqReceiversError {
             }
             Self::UpgradeInactive => {
                 f.write_str("NU8 is not active at the block after the wallet's chain tip.")
-            }
-            Self::UnsupportedNetwork => {
-                f.write_str("Post-quantum receivers are not supported on this network.")
             }
             Self::SeedMismatch => {
                 f.write_str("The seed is not the one the account was derived from.")
@@ -149,9 +141,7 @@ impl From<ConditionsError<SqliteClientError>> for PqReceiversError {
 }
 
 /// Fails unless the [`QuantumSafeConditions`](super::QuantumSafeConditions) of `account` hold,
-/// with the first condition that does not, in the order: account origin, network, NU8. The
-/// network comes before NU8 so that mainnet is refused as a network ZIP 333 derives no key on,
-/// whatever the chain tip.
+/// with the first condition that does not, in the order: account origin, NU8.
 pub(super) fn require_conditions<DbT, P>(
     db: &DbT,
     params: &P,
@@ -164,8 +154,6 @@ where
     let conditions = quantum_safe_conditions(db, params, account)?;
     if conditions.account_origin != AccountOrigin::Seed {
         Err(PqReceiversError::NotSeedAccount)
-    } else if conditions.network_support != NetworkSupport::Supported {
-        Err(PqReceiversError::UnsupportedNetwork)
     } else if conditions.nu8_status != Nu8Status::Active {
         Err(PqReceiversError::UpgradeInactive)
     } else {
@@ -309,7 +297,7 @@ pub(crate) fn index_zero_key_registered(
 ///
 /// Outputs: `Ok(Some(address))`, or `Ok(None)` when the wallet holds no receiver it can issue
 /// because [`provision_pq_receivers`] has not stored the account's receivers. Errors:
-/// `UnknownAccount`, `NotSeedAccount`, `UpgradeInactive`, `UnsupportedNetwork` or `Wallet` of
+/// `UnknownAccount`, `NotSeedAccount`, `UpgradeInactive` or `Wallet` of
 /// [`PqReceiversError`].
 ///
 /// Side effects: when no post-quantum address is issued yet and a stored receiver can be issued,

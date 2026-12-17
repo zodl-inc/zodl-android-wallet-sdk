@@ -75,10 +75,10 @@ private const val TRANSPARENT_SPENDABLE = 20_000L
 class SdkSynchronizerQuantumSafeTest {
     private val account = AccountFixture.new()
 
-    private val allHold = QuantumSafeConditions(isSeedAccount = true, isUpgradeActive = true, isNetworkSupported = true)
+    private val allHold = QuantumSafeConditions(isSeedAccount = true, isUpgradeActive = true)
 
     private val upgradeInactive =
-        QuantumSafeConditions(isSeedAccount = true, isUpgradeActive = false, isNetworkSupported = true)
+        QuantumSafeConditions(isSeedAccount = true, isUpgradeActive = false)
 
     private val seed = FirstClassByteArray(ByteArray(64))
 
@@ -158,7 +158,7 @@ class SdkSynchronizerQuantumSafeTest {
     fun the_conditions_are_read_from_the_backend_whatever_the_gate_says() =
         withSynchronizer("pq_conditions") { synchronizer, backend ->
             val conditions =
-                QuantumSafeConditions(isSeedAccount = true, isUpgradeActive = false, isNetworkSupported = true)
+                QuantumSafeConditions(isSeedAccount = true, isUpgradeActive = false)
             `when`(backend.getQuantumSafeConditions(account.accountUuid)).thenReturn(conditions)
 
             assertEquals(conditions, synchronizer.getQuantumSafeConditions(account))

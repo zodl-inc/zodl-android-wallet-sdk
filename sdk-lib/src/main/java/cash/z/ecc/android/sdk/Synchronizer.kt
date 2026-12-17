@@ -477,9 +477,9 @@ interface Synchronizer {
     suspend fun getTransparentAddress(account: Account): String
 
     /**
-     * Returns the three conditions behind the availability of the move to a post-quantum (Quantum Safe) address for
-     * [account]: the account is derived from the wallet's seed, NU8 is active at the block after the wallet's chain
-     * tip, and the network is not mainnet.
+     * Returns the two conditions behind the availability of the move to a post-quantum (Quantum Safe) address for
+     * [account]: the account is derived from the wallet's seed, and NU8 is active at the block after the wallet's
+     * chain tip. Mainnet is gated by NU8 alone, like every other network.
      *
      * The conditions are read from the wallet and do not depend on librustzcash being able to build the move, so the
      * move can stay unavailable ([getPqTransparentAddress] answers `null`, [proposePqMigration] throws
@@ -508,10 +508,9 @@ interface Synchronizer {
      * issued yet. It is always the same address; there is no rotation at launch.
      *
      * The wallet must hold the account's post-quantum receivers: this call reads them from the wallet and cannot derive
-     * them. librustzcash stores them when an account is created from the seed, on every network including mainnet,
-     * the SDK has it store them whenever it opens the wallet with the seed outside mainnet, and [provisionPqReceivers]
-     * stores them too. On mainnet the address stays unavailable while the move is not available, even when the
-     * receivers are stored.
+     * them. librustzcash stores them when an account is created from the seed, the SDK has it store them whenever it
+     * opens the wallet with the seed, on every network including mainnet, and [provisionPqReceivers] stores them too.
+     * The address stays unavailable while the move is not available, even when the receivers are stored.
      *
      * The SDK's own synchronizer answers `null` while the move is not available for [account]; once it is, funds sent
      * to this address show in [AccountBalance.pqTransparent].
@@ -534,14 +533,13 @@ interface Synchronizer {
      * does not have yet.
      *
      * librustzcash itself stores the receivers, and registers the spending key of each, whenever an account is created
-     * from the seed, on every network including mainnet, and the SDK has it do so whenever it opens the wallet with the
-     * seed, on every start whose setup carries one, except on mainnet: opening a mainnet wallet provisions nothing. On
-     * those starts librustzcash also registers the spending key of a stored receiver that has none, such as the
-     * receiver at index 0 that a wallet provisioned by an earlier SDK build holds without it; until it is registered,
-     * proposals never select the PQ coins paid to that receiver. On mainnet the SDK never looks up the history of a
-     * stored post-quantum receiver. This call runs the same provisioning and registration on demand, so call it once
-     * after updating the SDK, for example when the wallet is unlocked, if the wallet is not opened with the seed. When
-     * nothing is missing, the call derives nothing, so calling it on every unlock is cheap.
+     * from the seed, and the SDK has it do so whenever it opens the wallet with the seed, on every start whose setup
+     * carries one, on every network including mainnet. On those starts librustzcash also registers the spending key
+     * of a stored receiver that has none, such as the receiver at index 0 that a wallet provisioned by an earlier SDK
+     * build holds without it; until it is registered, proposals never select the PQ coins paid to that receiver. This
+     * call runs the same provisioning and registration on demand, so call it once after updating the SDK, for example
+     * when the wallet is unlocked, if the wallet is not opened with the seed. When nothing is missing, the call
+     * derives nothing, so calling it on every unlock is cheap.
      *
      * The SDK's own synchronizer provisions only while the move is available for [account]
      * ([getQuantumSafeConditions] all hold, and the SDK can build the move); otherwise it throws
@@ -552,8 +550,8 @@ interface Synchronizer {
      * message or keep it longer than this call, and do not call its `toString`, which prints every byte as hex.
      *
      * @throws TransactionEncoderException.PqMigrationNotActiveException while the move is not available for [account]:
-     * not a seed account, NU8 not active, mainnet, or a synchronizer that cannot store post-quantum receivers. The
-     * SDK's own synchronizer throws it as well for an account the wallet does not know and for a wallet whose
+     * not a seed account, NU8 not active, or a synchronizer that cannot store post-quantum receivers. The SDK's own
+     * synchronizer throws it as well for an account the wallet does not know and for a wallet whose
      * [getQuantumSafeConditions] cannot be read.
      * @throws RustLayerException.ProvisionPqReceiversException when [seed] is not the seed [account] was derived from,
      * or the wallet fails while the receivers are stored
