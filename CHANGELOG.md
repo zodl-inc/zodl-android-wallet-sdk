@@ -462,6 +462,12 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   synchronizers.
 
 ### Fixed
+- `SlipstreamSynchronizer.proposePqMigration` and `getPqMoveFee` checked a transparent source against the whole
+  unshielded balance, immature and unconfirmed coins included, which the move does not select. A `PqDraw.All` from
+  the transparent pool of a wallet whose transparent coins are not spendable yet reached the backend instead of
+  failing with `PqMigrationNothingSelectedException`. They now check it against the confirmed, unlocked and mature
+  coins, read from the backend's wallet summary, as `SdkSynchronizer` does; a failed read of that summary is
+  `ProposalSyncRequiredException`.
 - Submitting a transaction checked its consensus branch against the NU7 boundary only. Past the testnet NU8
   activation every testnet send and migration broadcast was refused locally as built for the wrong branch, and a
   stale NU7 transaction was let through. The check now compares the transaction's branch with the branch the Rust
