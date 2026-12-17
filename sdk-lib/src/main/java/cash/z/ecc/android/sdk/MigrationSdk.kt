@@ -881,6 +881,10 @@ interface OrchardMigrationSdk {
      * `migration_engine::propose_immediate_send_max`, proto-encoded exactly like an ordinary
      * send's proposal (`RustBackend.proposeTransfer`'s encoding) rather than a migration-specific
      * type — this replaces the old, engine-routed `MigrationSchedule`-returning version.
+     *
+     * @throws cash.z.ecc.android.sdk.exception.TransactionEncoderException.ProposalTooLargeException
+     * if the sweep would spend too many notes to fit in a block, or, from NU7, exceed a ZIP 218
+     * shielded action limit of a block. Any other failure is thrown as the backend reports it.
      */
     suspend fun proposeImmediateMigration(): Proposal
 

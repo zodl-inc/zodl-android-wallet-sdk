@@ -172,6 +172,11 @@ internal interface TypesafeMigrationBackend {
      * account's own Ironwood receiver — bypasses the migration engine entirely. Returns the raw
      * proposal proto bytes, encoded exactly like an ordinary send's proposal, for decoding via
      * `cash.z.ecc.android.sdk.model.Proposal.fromByteArray`.
+     *
+     * @throws cash.z.ecc.android.sdk.internal.jni.ProposalRejectedException with reason
+     * `transaction_too_large` if the sweep would spend too many notes to fit in a block, or, from
+     * NU7, exceed a ZIP 218 shielded action limit of a block
+     * @throws RuntimeException for any other failure
      */
     suspend fun proposeImmediateSendMax(
         dbDataPath: String,

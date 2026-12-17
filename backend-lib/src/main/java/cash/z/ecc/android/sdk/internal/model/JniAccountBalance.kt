@@ -35,11 +35,14 @@ import cash.z.ecc.android.sdk.internal.jni.JNI_ACCOUNT_UUID_BYTES_SIZE
  *        including unconfirmed funds, that must be shielded before use. It leaves out the
  *        funds at the account's post-quantum transparent receivers, which the two
  *        `pqTransparent` values report.
- * @param unshieldedSpendable The part of [unshieldedBalance] that is confirmed, unlocked and
- *        mature, which a post-quantum move can spend.
+ * @param unshieldedSpendable The part of [unshieldedBalance] that has the confirmations a
+ *        payment requires, is unlocked and is mature, which a post-quantum move can spend.
  * @param pqTransparentSpendable The value at the account's post-quantum transparent
- *        receivers that a payment can select: unlocked coins with the untrusted confirmations
- *        of the policy, at a receiver whose spending key the wallet holds.
+ *        receivers that a payment can select: unlocked coins with the confirmations the
+ *        policy requires of them, at a receiver whose spending key the wallet holds. Change,
+ *        such as the coin a Quantum Safe move pays the account itself (its transaction spends
+ *        an output of the receiving account), needs the trusted count (3); a coin received
+ *        from someone else needs the untrusted count (10).
  * @param pqTransparentPending The rest of the value at the account's post-quantum transparent
  *        receivers, which is not spendable yet.
  * @throws IllegalArgumentException if the values are inconsistent.

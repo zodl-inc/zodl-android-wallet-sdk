@@ -1267,6 +1267,10 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_
 /// send (`proto::proposal::Proposal::from_standard_proposal(..).encode_to_vec()`), so the Kotlin
 /// side can decode it with the same `Proposal.parseFrom` path an ordinary send already uses —
 /// deliberately not a new, migration-specific encoding.
+///
+/// A sweep too large for a block is thrown as the `transaction_too_large`
+/// `ProposalRejectedException` (see `crate::throw_if_proposal_rejection`); every other failure
+/// is the generic `RuntimeException`.
 #[unsafe(no_mangle)]
 pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_proposeImmediateSendMaxNative<
     'local,
@@ -1281,7 +1285,8 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_
         let (network, mut wallet, _store_conn) = open(system_rng(), env, db_data, network_id)?;
         let account = crate::account_id_from_jni(env, account_uuid)?;
         let proposal =
-            crate::migration_engine::propose_immediate_send_max(&network, &mut wallet, account)?;
+            crate::migration_engine::propose_immediate_send_max(&network, &mut wallet, account)
+                .inspect_err(|e| crate::throw_if_proposal_rejection(env, e))?;
         Ok(crate::utils::rust_bytes_to_java(
             env,
             zcash_client_backend::proto::proposal::Proposal::from_standard_proposal(&proposal)

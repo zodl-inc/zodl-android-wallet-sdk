@@ -407,16 +407,17 @@ crate-type = ["staticlib", "cdylib"]
 #
 # zodl-slipstream 0.8.0 lives in the private zodl-inc/slipstream-internal repository, fetched over
 # SSH (moved to the librustzcash 0.26.0 releases by slipstream-internal PR #126, MOB-2963, pinned
-# at that PR's head until it merges; its persistence facades forward
-# `WalletRead::get_pq_spending_key_origins` and the `SpendPurpose` of `get_received_outputs`). Cargo resolves every patch source and the lockfile pins it whatever
+# at that PR's merge commit; its persistence facades forward
+# `WalletRead::get_pq_spending_key_origins` and the `SpendPurpose` of `get_received_outputs`, and it
+# reads a GetLightdInfo `Unimplemented` reply as no post-quantum support). Cargo resolves every patch source and the lockfile pins it whatever
 # features are on, so every build of backend-lib needs a GitHub SSH key with access to that
 # repository. CI gets access through the App token rewrite in .github/actions/setup/action.yml.
-zodl-slipstream = { git = "ssh://git@github.com/zodl-inc/slipstream-internal.git", rev = "55271194cbe531026d4b3a0a0631f46b9574f61b" }
+zodl-slipstream = { git = "ssh://git@github.com/zodl-inc/slipstream-internal.git", rev = "4bd5303cd1ae18d620a886c627c5d19ad726add2" }
 # pczt-ledger with the firmware pin at Zcash app v3.12.0 (the user-address and destination-account
 # output extensions and the ZeroValuedOutputNotReviewed refusal), moved to pczt 0.11 by pczt-ledger
-# PR #42 (MOB-2959/MOB-2962) at that PR's head. Its signer passes the network the PCZT's coin type
+# PR #42 (MOB-2959/MOB-2962), pinned at that PR's merge commit. Its signer passes the network the PCZT's coin type
 # names.
-pczt_ledger = { git = "https://github.com/zodl-inc/pczt-ledger", rev = "731bb9707674301e6d595edb209e472091f89870" }
+pczt_ledger = { git = "https://github.com/zodl-inc/pczt-ledger", rev = "10ed9663e94cf59a080131515437e48f5e7c71d3" }
 # The voting stack: its `lrz` backend needs the voting-circuits, voting-crypto-deps and
 # zakura-wallet-lib forks moved to this generation as well. `extract_pczt_sighash` passes the
 # network the PCZT's coin type names to the pczt `Signer`, which refuses an output whose

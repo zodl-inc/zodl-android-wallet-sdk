@@ -13,9 +13,12 @@ data class AccountBalance(
      * zero before NU8.
      *
      * The figures are librustzcash's (`AccountBalance::pq_balance`), read as a payment selects coins: a coin is
-     * [PqTransparentBalance.spendable] once it has the untrusted confirmations of the default confirmations policy, no
-     * in-flight proposal locks it and the wallet holds the spending key of its receiver. Every other coin, one with
-     * fewer confirmations, a locked one or one at a receiver whose key is not registered (see
+     * [PqTransparentBalance.spendable] once it has the confirmations the default confirmations policy requires of it,
+     * no in-flight proposal locks it and the wallet holds the spending key of its receiver. A coin the account paid to
+     * itself, one whose transaction spends an output of the receiving account such as the one a Quantum Safe move
+     * creates, is change and needs the trusted count (3); a coin received from someone else needs the untrusted count
+     * (10), unless its transaction is marked trusted. Every other coin, one
+     * with fewer confirmations, a locked one or one at a receiver whose key is not registered (see
      * `Synchronizer.provisionPqReceivers`), is [PqTransparentBalance.pending]. The two add up to the post-quantum
      * total.
      *

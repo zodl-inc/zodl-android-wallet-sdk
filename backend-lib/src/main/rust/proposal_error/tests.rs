@@ -63,6 +63,42 @@ fn a_transaction_over_a_zip_218_action_limit_is_classified_as_too_large() {
     );
 }
 
+/// The migration sweeps type only a failure no block could hold: over the block's size or over a
+/// ZIP 218 shielded action limit. Every other failure, insufficient funds included, is left to
+/// the lane's own text.
+#[test]
+fn only_a_transaction_no_block_could_hold_is_a_too_large_rejection() {
+    let too_large: BackendError = DataApiError::Proposal(ProposalError::TransactionTooLarge {
+        estimated_size: 2_000_001,
+        limit: 2_000_000,
+        sapling_input_count: 0,
+        orchard_input_count: 3_000,
+        ironwood_input_count: 0,
+    });
+    assert_eq!(
+        too_large_rejection(&too_large),
+        Some(ProposalRejection::TransactionTooLarge)
+    );
+
+    let exceeded = zcash_protocol::zip218::ShieldedCounts::new(0, 0, 331, 0, 0)
+        .check_transaction_limits()
+        .expect_err("331 Orchard actions exceed the ZIP 218 limit");
+    let over_limit: BackendError =
+        DataApiError::Proposal(ProposalError::ShieldedActionLimitExceeded(exceeded));
+    assert_eq!(
+        too_large_rejection(&over_limit),
+        Some(ProposalRejection::TransactionTooLarge)
+    );
+
+    let insufficient: BackendError = DataApiError::InsufficientFunds {
+        available: Zatoshis::ZERO,
+        required: Zatoshis::const_from_u64(10_000),
+    };
+    assert_eq!(too_large_rejection(&insufficient), None);
+    let sync_required: BackendError = DataApiError::ScanRequired;
+    assert_eq!(too_large_rejection(&sync_required), None);
+}
+
 #[test]
 fn an_unpayable_recipient_is_classified_as_unsupported() {
     let st = funded_wallet(Received::Orchard);

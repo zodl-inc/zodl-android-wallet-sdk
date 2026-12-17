@@ -194,6 +194,26 @@ pub(crate) fn classify_proposal_error(error: ProposalError) -> ProposalRejection
     }
 }
 
+/// The [`ProposalRejection::TransactionTooLarge`] for a proposal failure that no block could hold,
+/// classified as [`classify_proposal_error`] classifies it: a transaction over the block's size
+/// ([`ProposalError::TransactionTooLarge`]) or, from NU7, over a ZIP 218 shielded action limit
+/// ([`ProposalError::ShieldedActionLimitExceeded`]). `None` for any other failure.
+///
+/// The Orchard to Ironwood migration sweeps report only this category as a typed rejection, so
+/// that the JNI layer throws it as the "too large" exception; every other failure of a sweep
+/// stays the lane's own text.
+pub(crate) fn too_large_rejection<DE, TE, SE, FE, CE, N>(
+    error: &DataApiError<DE, TE, SE, FE, CE, N>,
+) -> Option<ProposalRejection> {
+    match error {
+        DataApiError::Proposal(
+            ProposalError::TransactionTooLarge { .. }
+            | ProposalError::ShieldedActionLimitExceeded(_),
+        ) => Some(ProposalRejection::TransactionTooLarge),
+        _ => None,
+    }
+}
+
 /// Sorts a failure to construct a single payment (`Payment::new`) into the [`ProposalRejection`]
 /// it describes.
 pub(crate) fn classify_payment_error(error: PaymentError) -> ProposalRejection {

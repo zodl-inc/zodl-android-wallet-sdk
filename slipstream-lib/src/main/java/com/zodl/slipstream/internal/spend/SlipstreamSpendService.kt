@@ -203,6 +203,7 @@ internal class SlipstreamSpendService(
      */
     @Throws(
         TransactionEncoderException.InsufficientFundsException::class,
+        TransactionEncoderException.ProposalTooLargeException::class,
         TransactionEncoderException.ProposalFromParametersException::class
     )
     suspend fun proposeOrchardToIronwoodMigration(account: Account): Proposal =

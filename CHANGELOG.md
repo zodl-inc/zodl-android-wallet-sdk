@@ -235,11 +235,21 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`MaxTransactionSize::default()`, ZIP 273) when proposed, not only by the block size. A proposal the mempool would
   refuse is now rejected as too large before the user confirms. The PQ move also lets librustzcash reselect its sources
   within that limit. The Orchard to Ironwood migration keeps the block size.
+- An Orchard to Ironwood migration sweep that would not fit in a block, because it spends too many notes or, from NU7,
+  exceeds a ZIP 218 shielded action limit, is now reported as `TransactionEncoderException.ProposalTooLargeException`,
+  as an ordinary send is: by `Synchronizer.proposeOrchardToIronwoodMigration` (`SdkSynchronizer` and
+  `SlipstreamSynchronizer`) instead of `ProposalFromParametersException`, and by
+  `OrchardMigrationSdk.proposeImmediateMigration` instead of the backend's untyped exception. Every other failure of
+  either sweep is reported as before.
 - Builds on the librustzcash crates published on crates.io (zcash_client_backend 0.26.0, zcash_client_sqlite 0.24.0);
   the native library no longer patches any librustzcash crate from a git revision. pczt 0.11.0, zcash_pool_migration
   0.3.0, zcash_primitives 0.32.1, zcash_keys 0.18.1, zcash_protocol 0.12.1, zcash_transparent 0.13.1 and
   zcash_address 0.15.1 come from the same releases. Proposals keep refusing only a transaction that would not fit in
   a block; a stricter `sizeBound` is applied as before.
+- `zodl-slipstream` and `pczt_ledger` are pinned at the merge commits of their 0.26.0 moves (slipstream-internal
+  pull request #126 and pczt-ledger pull request #42, https://github.com/zodl-inc/pczt-ledger/pull/42). The Slipstream
+  pin now reads a lightwalletd `GetLightdInfo` reply of `Unimplemented` as "no PQ support", as zcash_client_backend
+  0.26.0 does, instead of failing the transparent refresh with a retried transport error.
 - **Breaking: `Synchronizer.createProposedTransactions` and `Broadcaster.createProposedTransactions` take the account
   and the wallet's seed instead of a `UnifiedSpendingKey`:** `createProposedTransactions(proposal, account, seed:
   FirstClassByteArray, ovkPolicy, sizeBound)`. The overload taking a `UnifiedSpendingKey` is removed, so this breaks
@@ -300,9 +310,11 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `SdkSynchronizer` and `SlipstreamSynchronizer` report them in `AccountBalance.pqTransparent` and leave them out of
     `AccountBalance.unshielded`, so each coin counts once, as transparent and spendable funds, and never as funds to
     shield: `proposeShielding` shields only the funds at P2PKH and P2SH receivers. The figures are librustzcash's, read
-    as a payment selects coins: a post-quantum coin counts as `pqTransparent.spendable` once it has the default
-    policy's 10 untrusted confirmations, no proposal locks it and the wallet holds the spending key of its receiver;
-    every other post-quantum coin counts as `pqTransparent.pending`. `SlipstreamSynchronizer`
+    as a payment selects coins: a post-quantum coin counts as `pqTransparent.spendable` once it has the confirmations
+    the default policy requires of it, no proposal locks it and the wallet holds the spending key of its receiver;
+    every other post-quantum coin counts as `pqTransparent.pending`. A Quantum Safe move pays the account itself: its
+    transaction spends an output of the receiving account, so the coin it creates is change and becomes spendable at
+    the trusted count (3); only a coin received from someone else waits for the untrusted count (10). `SlipstreamSynchronizer`
     moves the spendable part to pending while the chain tip is stale, as it does for the shielded pools. A post-quantum coin
     below the marginal fee is in neither. Proposals for sends (`proposeTransfer`, `proposeSendMax`,
     `proposeFulfillingPaymentUri`) do not spend post-quantum coins, so a send that needs them fails with insufficient
@@ -471,6 +483,12 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   synchronizers.
 
 ### Fixed
+- `proposeShielding` again shields a transparent address that holds only unconfirmed funds. It picked the addresses
+  to shield from by their spendable balance, which since zcash_client_sqlite 0.24 counts only funds with at least one
+  confirmation, so such an address never reached the threshold although shielding may spend unconfirmed funds. It now
+  compares the threshold with the funds a shielding transaction can spend at each address: unconfirmed funds
+  included, but not locked funds, immature coinbase outputs or outputs worth no more than the marginal fee.
+  `AccountBalance.unshielded` is unchanged.
 - `SlipstreamSynchronizer.proposePqMigration` and `getPqMoveFee` checked a transparent source against the whole
   unshielded balance, immature and unconfirmed coins included, which the move does not select. A `PqDraw.All` from
   the transparent pool of a wallet whose transparent coins are not spendable yet reached the backend instead of

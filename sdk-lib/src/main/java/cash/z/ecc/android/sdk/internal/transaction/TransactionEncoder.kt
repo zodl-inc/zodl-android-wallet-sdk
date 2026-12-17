@@ -56,8 +56,14 @@ internal interface TransactionEncoder {
 
     /**
      * Creates a proposal migrating the account's entire Orchard balance into Ironwood.
+     *
+     * @throws TransactionEncoderException.ProposalTooLargeException if the migration would not fit in a block
+     * @throws TransactionEncoderException.ProposalFromParametersException for any other failure
      */
-    @Throws(TransactionEncoderException.ProposalFromParametersException::class)
+    @Throws(
+        TransactionEncoderException.ProposalTooLargeException::class,
+        TransactionEncoderException.ProposalFromParametersException::class
+    )
     suspend fun proposeOrchardToIronwoodMigration(account: Account): Proposal
 
     /**
