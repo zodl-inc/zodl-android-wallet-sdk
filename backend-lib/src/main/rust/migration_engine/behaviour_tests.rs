@@ -186,7 +186,9 @@ fn engine_lane_refuses_a_sweep_too_large_for_a_block() {
 
     assert_untyped(&error, "Error creating the migration proposal: ");
     assert!(
-        error.to_string().contains("exceeds the maximum block size"),
+        error
+            .to_string()
+            .contains("exceeds the limit of 2000000 bytes"),
         "{error}"
     );
 }

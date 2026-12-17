@@ -231,6 +231,11 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   which is more than transactions pay now. Use `Zip317.marginalFee(network, targetHeight)`.
 
 ### Changed
+- Builds on the librustzcash crates published on crates.io (zcash_client_backend 0.26.0, zcash_client_sqlite 0.24.0);
+  the native library no longer patches any librustzcash crate from a git revision. pczt 0.11.0, zcash_pool_migration
+  0.3.0, zcash_primitives 0.32.1, zcash_keys 0.18.1, zcash_protocol 0.12.1, zcash_transparent 0.13.1 and
+  zcash_address 0.15.1 come from the same releases. Proposals keep refusing only a transaction that would not fit in
+  a block; a stricter `sizeBound` is applied as before.
 - **Breaking: `Synchronizer.createProposedTransactions` and `Broadcaster.createProposedTransactions` take the account
   and the wallet's seed instead of a `UnifiedSpendingKey`:** `createProposedTransactions(proposal, account, seed:
   FirstClassByteArray, ovkPolicy, sizeBound)`. The overload taking a `UnifiedSpendingKey` is removed, so this breaks

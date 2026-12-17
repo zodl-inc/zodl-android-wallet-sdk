@@ -67,7 +67,7 @@ use zcash_client_backend::{
         DecodingError, Era, ReceiverRequirement, ReceiverRequirementError, UnifiedAddressRequest,
         UnifiedFullViewingKey, UnifiedIncomingViewingKey, UnifiedSpendingKey,
     },
-    proposal::ProposalError,
+    proposal::{MaxTransactionSize, ProposalError},
     proto::{proposal::Proposal, service::TreeState},
     tor::{
         DormantMode,
@@ -3424,6 +3424,7 @@ where
         request,
         wallet::ConfirmationsPolicy::default(),
         &quantum_safe::pq_spend::spend_policy(account.source()),
+        MaxTransactionSize::BLOCK,
         None,
         None,
     )
@@ -3484,6 +3485,7 @@ where
         request,
         wallet::ConfirmationsPolicy::default(),
         &quantum_safe::pq_spend::spend_policy(account.source()),
+        MaxTransactionSize::BLOCK,
         None,
         None,
     )
@@ -3713,6 +3715,7 @@ where
         account_uuid,
         confirmations_policy,
         CoinbaseFilter::AllTransparentOutputs,
+        MaxTransactionSize::BLOCK,
         None,
     )
     .map_err(|e| rejection_error("Error while shielding transaction", classify(e)))?;

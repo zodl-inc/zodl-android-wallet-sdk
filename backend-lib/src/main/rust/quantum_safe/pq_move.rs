@@ -29,7 +29,7 @@ use zcash_client_backend::{
         },
     },
     fees::{ChangeError, StandardFeeRule},
-    proposal::{Proposal, ProposalError},
+    proposal::{MaxTransactionSize, Proposal, ProposalError},
 };
 use zcash_client_sqlite::{AccountUuid, error::SqliteClientError};
 use zcash_protocol::{ShieldedPool, consensus::Parameters, value::Zatoshis};
@@ -235,8 +235,15 @@ where
     P: Parameters,
 {
     require_conditions(db, params, account)?;
-    propose_move_to_pq_receiver(db, params, account, sources, ConfirmationsPolicy::default())
-        .map_err(classify)
+    propose_move_to_pq_receiver(
+        db,
+        params,
+        account,
+        sources,
+        ConfirmationsPolicy::default(),
+        MaxTransactionSize::BLOCK,
+    )
+    .map_err(classify)
 }
 
 /// Returns the fee [`propose_pq_move`] would charge for the same arguments, also when that fee
@@ -257,8 +264,15 @@ where
     P: Parameters,
 {
     require_conditions(db, params, account)?;
-    quote_move_to_pq_receiver(db, params, account, sources, ConfirmationsPolicy::default())
-        .map_err(classify)
+    quote_move_to_pq_receiver(
+        db,
+        params,
+        account,
+        sources,
+        ConfirmationsPolicy::default(),
+        MaxTransactionSize::BLOCK,
+    )
+    .map_err(classify)
 }
 
 /// Sorts a failure of `zcash_client_backend`'s post-quantum transfer into the [`PqMoveError`] it
