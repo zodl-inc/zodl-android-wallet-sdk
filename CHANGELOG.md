@@ -111,6 +111,14 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   at least 57 zatoshis, and cannot be made from a Ledger or Keystone account yet
   (https://github.com/zcash/librustzcash/issues/3540). The interface default returns `false` so other
   implementations keep compiling.
+- `Synchronizer.canReceiveMemo(address)`: `true` when a payment to `address` can carry a memo, by the rule
+  librustzcash applies when it refuses one (`ZcashAddress::can_receive_memo`): a Sapling address, or a unified address
+  for the synchronizer's network with a Sapling or an Orchard receiver. A unified address whose receivers are all
+  transparent, post-quantum or of an unknown type cannot, so a revision 2 transparent-only `tu…` address is refused a
+  memo although `isPqTransparentAddress` returns `false` for it; decide whether to offer a memo with this check. It is
+  a pure check of the address and does not throw for text that is not an address for the network (it returns
+  `false`). `SdkSynchronizer` and `SlipstreamSynchronizer` answer from the Rust backend, `PqMockSynchronizer` asks the
+  synchronizer it wraps, and the interface default returns `true` so other implementations keep compiling.
 - `MigrationPlanStaleException`: committing a previewed Orchard to Ironwood migration plan that no longer matches the
   wallet's notes, the fee in effect at the commit height (as across the ZIP 2009 fee reduction) or the build height
   throws it from `submitNoteSplit`, `signAndStoreMigrationSchedule`, `createUnsignedNoteSplitPczt`,

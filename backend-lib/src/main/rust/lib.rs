@@ -127,6 +127,7 @@ mod coinbase_onramp;
 mod coinbase_onramp_jni;
 mod gift_card;
 mod ledger;
+mod memo_recipient;
 mod migration;
 mod migration_engine;
 mod migration_gate;
@@ -1904,6 +1905,29 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_isPqTrans
         match pq_recipient::recipient_route(&network, &addr) {
             pq_recipient::RecipientRoute::PostQuantum => Ok(JNI_TRUE),
             pq_recipient::RecipientRoute::Other => Ok(JNI_FALSE),
+        }
+    });
+    unwrap_exc_or(&mut env, res, JNI_FALSE)
+}
+
+/// See [`memo_recipient::can_receive_memo`]. Text that is not an address for the network returns
+/// false; only a bad network id or string throws.
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_canReceiveMemo<'local>(
+    mut env: JNIEnv<'local>,
+    _: JClass<'local>,
+    addr: JString<'local>,
+    network_id: jint,
+) -> jboolean {
+    let res = catch_unwind(&mut env, |env| {
+        let _span = tracing::info_span!("RustBackend.canReceiveMemo").entered();
+        let network = parse_network(network_id)?;
+        let addr = utils::java_string_to_rust(env, &addr)?;
+
+        if memo_recipient::can_receive_memo(&network, &addr) {
+            Ok(JNI_TRUE)
+        } else {
+            Ok(JNI_FALSE)
         }
     });
     unwrap_exc_or(&mut env, res, JNI_FALSE)

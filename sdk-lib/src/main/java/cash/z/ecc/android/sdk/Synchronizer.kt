@@ -1130,6 +1130,24 @@ interface Synchronizer {
     suspend fun isPqTransparentAddress(address: String): Boolean = false
 
     /**
+     * Returns true when a payment to the given address can carry a memo, by the rule the wallet applies when it
+     * proposes the payment: a Sapling address can, a unified address can only when it has a Sapling or an Orchard
+     * receiver, and a transparent or TEX address cannot. A unified address whose receivers are all transparent,
+     * post-quantum or of a type this SDK does not know cannot either, so a proposal with a memo to it is refused with
+     * [TransactionEncoderException.ProposalRecipientCannotReceiveMemoException]. Use this, not
+     * [isPqTransparentAddress], to decide whether to offer a memo.
+     *
+     * This is a pure check of the address: it reads no wallet. Text that is not an address for this synchronizer's
+     * network returns false instead of throwing. The default implementation returns true, so other `Synchronizer`
+     * implementations keep compiling and keep offering a memo.
+     *
+     * @param address the address to check.
+     *
+     * @return true when a payment to [address] can carry a memo.
+     */
+    suspend fun canReceiveMemo(address: String): Boolean = true
+
+    /**
      * Validate whether the server and this SDK share the same consensus branch. This is
      * particularly important to check around network updates so that any wallet that's connected to
      * an incompatible server can surface that information effectively. For the SDK, the consensus

@@ -255,6 +255,19 @@ pub(crate) fn post_quantum_only(network: NetworkType) -> String {
     .encode(&network)
 }
 
+/// A revision 2 unified address for `network` whose only receiver is the P2PKH receiver
+/// [`OUTSIDE_TRANSPARENT`].
+pub(crate) fn transparent_only_r2(network: NetworkType) -> String {
+    unified::Address::try_from_items(
+        unified::Revision::R2,
+        vec![unified::Uitem::Data(unified::Receiver::P2pkh(
+            OUTSIDE_TRANSPARENT,
+        ))],
+    )
+    .expect("a P2PKH receiver alone is valid at revision 2")
+    .encode(&network)
+}
+
 /// An Orchard-only unified address that belongs to nobody in the test wallet.
 pub(crate) fn external_recipient(st: &TestWallet) -> ZcashAddress {
     unified(

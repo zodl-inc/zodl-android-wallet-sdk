@@ -168,6 +168,25 @@ class PqMockSynchronizerTest {
         }
 
     @Test
+    fun the_memo_capability_check_is_the_wrapped_synchronizer_answer() =
+        runTest {
+            val recipient = "tutest1recipient"
+            `when`(inner.canReceiveMemo(recipient)).thenReturn(false)
+            val mock = PqMockSynchronizer(inner, backgroundScope, moveFee = moveFee)
+
+            assertFalse(mock.canReceiveMemo(recipient))
+            assertEquals(listOf(recipient), innerCalls("canReceiveMemo").map { it.arguments.first() })
+        }
+
+    @Test
+    fun the_default_of_the_synchronizer_interface_lets_every_address_receive_a_memo() =
+        runTest {
+            val synchronizer = mock(Synchronizer::class.java, Mockito.CALLS_REAL_METHODS)
+
+            assertTrue(synchronizer.canReceiveMemo("tutest1recipient"))
+        }
+
+    @Test
     fun the_defaults_of_the_synchronizer_interface_keep_the_post_quantum_features_off() =
         runTest {
             val synchronizer = mock(Synchronizer::class.java, Mockito.CALLS_REAL_METHODS)

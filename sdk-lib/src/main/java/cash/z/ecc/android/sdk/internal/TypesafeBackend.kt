@@ -453,6 +453,14 @@ internal interface TypesafeBackend {
     @Throws(RuntimeException::class)
     fun isPqTransparentAddr(addr: String): Boolean
 
+    /**
+     * See [Backend.canReceiveMemo].
+     *
+     * @throws RuntimeException as a common indicator of the operation failure
+     */
+    @Throws(RuntimeException::class)
+    fun canReceiveMemo(addr: String): Boolean
+
     suspend fun deleteAccount(accountUuid: AccountUuid): Boolean
 
     suspend fun setAccountName(

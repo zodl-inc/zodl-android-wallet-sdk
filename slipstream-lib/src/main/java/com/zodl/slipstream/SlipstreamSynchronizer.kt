@@ -1401,6 +1401,8 @@ class SlipstreamSynchronizer internal constructor(
 
     override suspend fun isPqTransparentAddress(address: String): Boolean = backend.isPqTransparentAddr(address)
 
+    override suspend fun canReceiveMemo(address: String): Boolean = backend.canReceiveMemo(address)
+
     /** R49: composition of R45-R48 in their exact order, `AddressType.Invalid` on failure (ports `SdkSynchronizer.kt`'s `validateAddress`). */
     override suspend fun validateAddress(address: String): AddressType =
         runCatchingCancellable {

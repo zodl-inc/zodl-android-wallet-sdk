@@ -303,6 +303,16 @@ interface Backend {
     @Throws(RuntimeException::class)
     fun isPqTransparentAddr(addr: String): Boolean
 
+    /**
+     * Returns `true` when [addr] is an address for this backend's network that can receive a memo, by core's
+     * `ZcashAddress::can_receive_memo`: a Sapling address, or a unified address with a Sapling or an Orchard receiver.
+     * Text that is not an address for the network returns `false` instead of throwing.
+     *
+     * @throws RuntimeException as a common indicator of the operation failure
+     */
+    @Throws(RuntimeException::class)
+    fun canReceiveMemo(addr: String): Boolean
+
     @Throws(RuntimeException::class)
     suspend fun getCurrentAddress(accountUuid: ByteArray): String
 

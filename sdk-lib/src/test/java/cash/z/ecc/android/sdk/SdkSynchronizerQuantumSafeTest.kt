@@ -324,6 +324,20 @@ class SdkSynchronizerQuantumSafeTest {
         }
 
     @Test
+    fun the_memo_capability_check_is_the_backend_answer_for_the_address() =
+        withSynchronizer("memo_recipient") { synchronizer, backend ->
+            `when`(backend.canReceiveMemo(ORDINARY_ADDRESS)).thenReturn(true)
+            `when`(backend.canReceiveMemo(PQ_ADDRESS)).thenReturn(false)
+
+            assertTrue(synchronizer.canReceiveMemo(ORDINARY_ADDRESS))
+            assertFalse(synchronizer.canReceiveMemo(PQ_ADDRESS))
+            assertEquals(
+                listOf(ORDINARY_ADDRESS, PQ_ADDRESS),
+                backendCalls(backend, "canReceiveMemo").map { it.arguments.single() }
+            )
+        }
+
+    @Test
     fun a_buildable_move_is_priced_by_the_backend() =
         withSynchronizer("pq_fee_on") { synchronizer, backend ->
             `when`(backend.getQuantumSafeConditions(account.accountUuid)).thenReturn(allHold)

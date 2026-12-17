@@ -524,6 +524,8 @@ internal class TypesafeBackendImpl(
 
     override fun isPqTransparentAddr(addr: String): Boolean = backend.isPqTransparentAddr(addr)
 
+    override fun canReceiveMemo(addr: String): Boolean = backend.canReceiveMemo(addr)
+
     override suspend fun deleteAccount(accountUuid: AccountUuid) = backend.deleteAccount(accountUuid.value)
 
     override suspend fun setAccountName(

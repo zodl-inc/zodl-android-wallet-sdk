@@ -198,6 +198,23 @@ class SlipstreamSynchronizerLifecycleTest {
     }
 
     @Test
+    fun the_memo_capability_check_is_the_backend_answer_for_the_address() {
+        val backend = mock(Backend::class.java)
+        val synchronizer = buildSynchronizer(backend = backend)
+        val recipient = "utest1recipient"
+        try {
+            runBlocking {
+                `when`(backend.canReceiveMemo(recipient)).thenReturn(true)
+
+                assertTrue(synchronizer.canReceiveMemo(recipient))
+                assertFalse(synchronizer.canReceiveMemo("tutest1other"))
+            }
+        } finally {
+            synchronizer.close()
+        }
+    }
+
+    @Test
     fun quantum_safe_conditions_are_read_from_the_backend_and_mapped() {
         val backend = mock(Backend::class.java)
         val synchronizer = buildSynchronizer(backend = backend)

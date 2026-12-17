@@ -163,6 +163,18 @@ class TypesafeBackendImplTest {
     }
 
     @Test
+    fun the_memo_capability_check_is_the_backend_answer() {
+        val backend = mock(Backend::class.java)
+        `when`(backend.canReceiveMemo(ORDINARY_ADDRESS)).thenReturn(true)
+        `when`(backend.canReceiveMemo(PQ_ONLY_ADDRESS)).thenReturn(false)
+
+        val typesafe = TypesafeBackendImpl(backend)
+
+        assertTrue(typesafe.canReceiveMemo(ORDINARY_ADDRESS))
+        assertFalse(typesafe.canReceiveMemo(PQ_ONLY_ADDRESS))
+    }
+
+    @Test
     fun quantum_safe_conditions_are_read_for_the_account_and_mapped() =
         runBlocking {
             val accountUuid = AccountFixture.new().accountUuid
