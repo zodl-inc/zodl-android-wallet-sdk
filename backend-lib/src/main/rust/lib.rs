@@ -1965,6 +1965,9 @@ where
         &TransparentReceiver::Legacy(*taddr),
         target,
         wallet::ConfirmationsPolicy::MIN,
+        // With the zero-confirmation shielding allowance of `MIN`, shielding requires no
+        // confirmations of a transparent output, so every received output counts.
+        wallet::SpendPurpose::Shielding,
         CoinbaseFilter::AllTransparentOutputs,
         // Balance display, not a spend selection — show the true total regardless of any
         // lock another in-flight proposal might hold, matching pre-locking behavior.

@@ -4,17 +4,14 @@
 //!
 //! They pin the behaviour both lanes have on `main`, so that no change to the user's Send Max
 //! (`crate::send_max`) or to proposal error classification (`crate::proposal_error`) reaches
-//! a migration: each lane keeps its own spend mode and gate, is not refused for size when
-//! proposed, and reports failures as its own untyped `anyhow` text, never as a
-//! [`ProposalRejection`].
+//! a migration: each lane keeps its own spend mode and gate, and reports failures as its own
+//! untyped `anyhow` text, never as a [`ProposalRejection`]. Since zcash/librustzcash#3737 upstream
+//! refuses a sweep too large for a block when proposing it, so both lanes report that as well.
 
 use std::collections::BTreeSet;
 
 use zcash_address::ZcashAddress;
-use zcash_client_backend::{
-    data_api::{Account as _, testing::TestBuilder},
-    proposal::ProposalError,
-};
+use zcash_client_backend::data_api::{Account as _, testing::TestBuilder};
 use zcash_protocol::{ShieldedPool, consensus::Parameters, local_consensus::LocalNetwork};
 
 use crate::proposal_error::ProposalRejection;
@@ -118,20 +115,19 @@ fn immediate_lane_proposes_before_nu6_3() {
     );
 }
 
-/// The immediate lane is not refused for size when proposed: a sweep of more notes than fit
-/// in a block still proposes (it fails only when its transaction is built).
+/// A sweep of more notes than fit in a block is refused when proposed: since
+/// zcash/librustzcash#3737 `propose_send_max_transfer` checks the transaction size itself. The
+/// immediate lane reports the refusal as its own text, not as a typed rejection.
 #[test]
-fn immediate_lane_has_no_proposal_time_size_gate() {
+fn immediate_lane_refuses_a_sweep_too_large_for_a_block() {
     let mut st = wallet_with_too_many_notes_on(PRE_NU6_3);
 
-    let proposal = propose_immediate(&mut st).expect("no proposal-time size gate");
+    let error = propose_immediate(&mut st).expect_err("the sweep exceeds the block size");
 
-    // The error the build step reports, which reaches Kotlin as main's
-    // `TransactionNotCreatedException` (see `TransactionEncoderImplAnchorNotFoundTest`).
-    assert!(matches!(
-        proposal.check_transaction_size(st.network()),
-        Err(ProposalError::TransactionTooLarge { .. })
-    ));
+    assert_untyped(
+        &error,
+        "Error proposing immediate send-max: Proposal(TransactionTooLarge",
+    );
 }
 
 /// Nothing spendable: the immediate lane's own `Debug`-formatted text, not a typed rejection.
@@ -181,19 +177,18 @@ fn engine_lane_is_gated_on_nu6_3() {
     assert!(error.downcast_ref::<ProposalRejection>().is_none());
 }
 
-/// The engine lane is not refused for size when proposed either.
+/// The engine lane refuses a sweep too large for a block when proposed as well, as its own text.
 #[test]
-fn engine_lane_has_no_proposal_time_size_gate() {
+fn engine_lane_refuses_a_sweep_too_large_for_a_block() {
     let mut st = wallet_with_too_many_notes_on(ironwood_active_network());
 
-    let proposal = propose_engine(&mut st).expect("no proposal-time size gate");
+    let error = propose_engine(&mut st).expect_err("the sweep exceeds the block size");
 
-    // The error the build step reports, which reaches Kotlin as main's
-    // `TransactionNotCreatedException` (see `TransactionEncoderImplAnchorNotFoundTest`).
-    assert!(matches!(
-        proposal.check_transaction_size(st.network()),
-        Err(ProposalError::TransactionTooLarge { .. })
-    ));
+    assert_untyped(&error, "Error creating the migration proposal: ");
+    assert!(
+        error.to_string().contains("exceeds the maximum block size"),
+        "{error}"
+    );
 }
 
 /// Nothing spendable: the engine lane's own `Display`-formatted text, not a typed rejection.

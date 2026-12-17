@@ -256,13 +256,13 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `pqTransparentSpendable` and `pqTransparentPending`,** the post-quantum transparent value the engine reports apart
   from `unshielded`. They have no defaults, so code that constructs one must pass both; this breaks source and binary
   compatibility for it.
-- The Rust backend builds on the unreleased librustzcash NU8 generation (librustzcash `cd73e8aa`, the head of the
+- The Rust backend builds on the unreleased librustzcash NU8 generation (librustzcash `6727ff87`, the head of the
   `nu8-optimistic` integration branch:
   `zcash_protocol` 0.12.0, `zcash_keys` 0.18.0, `zcash_primitives` 0.32.0, `zcash_transparent` 0.13.0,
   `zcash_address` 0.15.0, `zcash_client_backend` 0.25.0, `zcash_client_sqlite` 0.23.0, `zip321` 0.11.0, on the
   released `orchard` 0.17.0, `sapling-crypto` 0.10.0 and `zcash_script` 0.7.1), with
-  `zodl-slipstream` 0.8.0, `pczt_ledger` and `zcash_voting` taken by `[patch.crates-io]` git revisions moved to
-  `cd73e8aa`. `voting-circuits`, `voting-crypto-deps` and `zakura-wallet-lib` come from git the same way.
+  `zodl-slipstream` 0.8.0, `pczt_ledger` and `zcash_voting` taken by `[patch.crates-io]` git revisions that
+  compile against `6727ff87`. `voting-circuits`, `voting-crypto-deps` and `zakura-wallet-lib` come from git the same way.
   `zcash_client_sqlite` is built with its `pq-transparent` feature. This state must
   not be released. The pinned crates now carry ZIP 333 post-quantum transparent key derivation, which
   `provisionPqReceivers` uses. The move also brings:
