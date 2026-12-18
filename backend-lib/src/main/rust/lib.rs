@@ -126,6 +126,8 @@ mod liberated_payment;
 mod coinbase_onramp;
 mod coinbase_onramp_jni;
 mod gift_card;
+#[cfg(test)]
+mod jni_contract_tests;
 mod ledger;
 mod memo_recipient;
 mod migration;
