@@ -171,3 +171,11 @@ fn a_target_height_that_is_not_a_block_height_is_named() {
         Ok(BlockHeight::from_u32(3_685_000))
     );
 }
+
+/// The grace actions reach Kotlin unchanged: they are the ZIP 317 value and convert to the JNI
+/// return type (`jint`) without loss.
+#[test]
+fn the_grace_actions_are_the_zip_317_value_and_fit_the_jni_return_type() {
+    assert_eq!(grace_actions(), GRACE_ACTIONS);
+    assert_eq!(jint::try_from(grace_actions()).unwrap(), 2);
+}

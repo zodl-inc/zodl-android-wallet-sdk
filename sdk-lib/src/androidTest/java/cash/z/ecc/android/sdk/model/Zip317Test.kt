@@ -36,6 +36,27 @@ class Zip317Test {
             }
         }
 
+    @Test
+    @SmallTest
+    fun graceActionsAreTwo() =
+        runTest {
+            assertEquals(2, Zip317.graceActions())
+        }
+
+    /** The minimum fee is the marginal fee times the grace actions, across the JNI boundary too. */
+    @Test
+    @SmallTest
+    fun minimumFeeIsTheMarginalFeeTimesTheGraceActions() =
+        runTest {
+            for ((network, reduction) in REDUCTION_HEIGHTS) {
+                val height = BlockHeight.new(reduction)
+                assertEquals(
+                    Zatoshi(Zip317.marginalFee(network, height).value * Zip317.graceActions()),
+                    Zip317.minimumFee(network, height)
+                )
+            }
+        }
+
     /**
      * One post-quantum coin spent in full to one transparent address costs 53 logical actions on both sides of the
      * ZIP 2009 reduction, which is before NU8 on both networks, with no synchronizer and no post-quantum wallet layer.

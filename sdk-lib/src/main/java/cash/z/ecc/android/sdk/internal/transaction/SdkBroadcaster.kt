@@ -101,8 +101,8 @@ internal class SdkBroadcaster(
     // and the sync loop's resubmit step doesn't race it. finally + NonCancellable fires on
     // every exit (Success/Failure/throw) — AwaitingPlan strands the tx (resubmit skips that
     // state), Ready is the state the resubmit loop retries through SubmitPlanExecutor. The
-    // endpoint's answer is recorded with it, so a transaction an endpoint refused for good, once every endpoint
-    // answered and none accepted, becomes Rejected, which the resubmit loop skips. The submission is recorded as
+    // endpoint's answer is recorded with it, so a transaction becomes Rejected, which the resubmit loop skips, once
+    // every endpoint answered explicitly, none accepted and every refusal was for good. The submission is recorded as
     // started first, so that while it has not answered (or if it never does: it threw or was cancelled, perhaps
     // after the request was sent) another endpoint's refusal cannot reject a transaction this one may accept.
     // The result returned carries the SDK's verdict, not the raw answer: Success once any endpoint accepted the

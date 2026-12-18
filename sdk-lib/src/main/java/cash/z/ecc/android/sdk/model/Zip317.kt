@@ -31,6 +31,12 @@ object Zip317 {
     ): Zatoshi = Zatoshi(RustZip317.minimumFee(network.id, targetHeight.value))
 
     /**
+     * The ZIP 317 grace actions: how many logical actions the [minimumFee] covers (2). The same at every height and on
+     * every network, so it takes no arguments. The first call loads the native library like [marginalFee].
+     */
+    suspend fun graceActions(): Int = RustZip317.graceActions()
+
+    /**
      * The ZIP 317 fee of a transaction expected to be mined at [targetHeight] on [network] that spends one coin of a
      * post-quantum (PQ) transparent address with a single-key body, in full, to one transparent address. This is the
      * cheapest way to spend such a coin. A shielded destination or shielded change costs more and is not priced here.

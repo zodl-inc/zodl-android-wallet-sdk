@@ -35,8 +35,12 @@ class ProposalTest {
 
     @Test
     fun a_proposal_whose_payments_are_negative_is_rejected_instead_of_clamped() {
-        assertFailsWith<IllegalArgumentException> {
-            Proposal.fromUnsafe(unsafe(payment = -5_000L, fee = 10_000L))
-        }
+        val exception =
+            assertFailsWith<IllegalArgumentException> {
+                Proposal.fromUnsafe(unsafe(payment = -5_000L, fee = 10_000L))
+            }
+
+        // The proposal check's own fixed message, not the `Zatoshi` range check's.
+        assertEquals(Proposal.NEGATIVE_PAYMENT_AMOUNT_MESSAGE, exception.message)
     }
 }
