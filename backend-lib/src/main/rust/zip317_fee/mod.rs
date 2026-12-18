@@ -63,6 +63,12 @@ pub(crate) fn minimum_fee_zatoshis<P: consensus::Parameters>(
     zip317::minimum_fee(params, target_height).into_u64()
 }
 
+/// The ZIP 317 grace actions: the number of logical actions the minimum fee covers. It is the same
+/// at every height.
+pub(crate) fn grace_actions() -> usize {
+    zip317::GRACE_ACTIONS
+}
+
 /// Why the fee to spend a post-quantum coin could not be computed.
 #[derive(Debug)]
 #[non_exhaustive]
@@ -190,6 +196,19 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustZip317_getMinimum
             &network,
             target_height,
         ))?)
+    });
+    unwrap_exc_or(&mut env, res, 0)
+}
+
+/// Returns `zcash_primitives::transaction::fees::zip317::GRACE_ACTIONS`.
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustZip317_getGraceActions<'local>(
+    mut env: JNIEnv<'local>,
+    _: JClass<'local>,
+) -> jint {
+    let res = catch_unwind(&mut env, |_| {
+        // The grace actions are far below `i32::MAX`.
+        Ok(jint::try_from(grace_actions())?)
     });
     unwrap_exc_or(&mut env, res, 0)
 }

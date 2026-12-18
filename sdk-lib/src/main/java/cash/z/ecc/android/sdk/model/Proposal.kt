@@ -27,11 +27,17 @@ class Proposal(
          */
         @Throws(IllegalArgumentException::class)
         fun fromByteArray(array: ByteArray) = fromUnsafe(ProposalUnsafe.parse(array))
+
+        internal const val NEGATIVE_PAYMENT_AMOUNT_MESSAGE =
+            "The proposal spends less than its fee and change: it is corrupt"
     }
 
     // Check for type errors eagerly, to ensure that the caller won't encounter these errors later.
     private fun check() {
         totalFeeRequired()
+        // Checked here, with a fixed message, rather than left to the `Zatoshi` range check, so a corrupt proposal
+        // fails the same way whichever accessor would have reached it first.
+        require(inner.totalPaymentAmount() >= 0) { NEGATIVE_PAYMENT_AMOUNT_MESSAGE }
         totalPaymentAmount()
     }
 
@@ -61,10 +67,13 @@ class Proposal(
     fun totalFeeRequired(): Zatoshi = Zatoshi(inner.totalFeeRequired())
 
     /**
-     * Returns the sum of this proposal's payments to recipients, excluding fee and change.
+     * Returns what this proposal's steps spend from the wallet's own notes, minus [totalFeeRequired] and minus the
+     * change that comes back to the wallet. ZIP 320 ephemeral outputs are not change, as a later step of the same
+     * proposal spends them; inputs that refer to an earlier step's outputs are not counted as spent. For the
+     * proposals the SDK creates, this is what the proposal pays to its recipients.
      *
-     * A proposal whose payments would be negative is corrupt, and [fromUnsafe] and [fromByteArray] reject it. See
-     * [ProposalUnsafe.totalPaymentAmount].
+     * A proposal for which this would be negative is corrupt, and [fromUnsafe] and [fromByteArray] reject it with
+     * [IllegalArgumentException]. See [ProposalUnsafe.totalPaymentAmount].
      */
     fun totalPaymentAmount(): Zatoshi = Zatoshi(inner.totalPaymentAmount())
 
