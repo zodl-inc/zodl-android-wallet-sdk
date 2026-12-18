@@ -75,8 +75,13 @@ class Proposal(
     fun usesOrchardInputs(): Boolean = inner.usesOrchardInputs()
 
     /**
-     * Returns the value this proposal draws from [pool], before the fee. [TransactionPool.PQ_TRANSPARENT] is never a
-     * source of a PQ migration, but a payment may spend it once core can (see [usesPqTransparentInputs]).
+     * Returns the value this proposal draws from [pool], before the fee.
+     *
+     * [TransactionPool.PQ_TRANSPARENT] always returns zero: librustzcash's proposal has no post-quantum pool, so a
+     * post-quantum coin a proposal spends is counted under [TransactionPool.TRANSPARENT]. A payment proposal of an
+     * account derived from the seed takes transparent inputs only from the account's post-quantum receivers, so its
+     * [TransactionPool.TRANSPARENT] draw is its post-quantum draw; for a shielding proposal or a Quantum Safe move the
+     * transparent draw is legacy (P2PKH and P2SH) coins.
      *
      * It counts whole notes spent, so for a partial move it is larger than the amount picked by the change
      * ([changeAmount], an aggregate over all pools). When exactly one pool is drawn partially, the amount picked from
@@ -89,18 +94,20 @@ class Proposal(
                 TransactionPool.SAPLING -> inner.valueDrawnFrom(ProposalUnsafe.SourcePool.SAPLING)
                 TransactionPool.ORCHARD -> inner.valueDrawnFrom(ProposalUnsafe.SourcePool.ORCHARD)
                 TransactionPool.IRONWOOD -> inner.valueDrawnFrom(ProposalUnsafe.SourcePool.IRONWOOD)
-                TransactionPool.PQ_TRANSPARENT -> inner.valueDrawnFromPqTransparent()
+                TransactionPool.PQ_TRANSPARENT -> 0L
             }
         )
 
     /**
-     * Returns whether this proposal spends PQ transparent funds, which makes the amount and the PQ transparent address
-     * public. The app warns before such a Send, Pay or Swap.
-     *
-     * Always `false`: the SDK cannot mark a PQ input because core has no PQ pool, so the value stays 0, see
-     * `ProposalUnsafe.valueDrawnFromPqTransparent`. An app reads the transparent draw of a payment proposal
-     * (`amountDrawnFrom(TransactionPool.TRANSPARENT)`) as the PQ draw.
+     * Always `false`, whatever the proposal spends: librustzcash's proposal does not tell a post-quantum coin apart
+     * from a legacy transparent one, so this cannot answer whether the proposal spends post-quantum funds (see
+     * [amountDrawnFrom]).
      */
+    @Deprecated(
+        "Always false: a proposal does not tell post-quantum coins apart from legacy transparent ones. For a payment " +
+            "proposal of an account derived from the seed, amountDrawnFrom(TransactionPool.TRANSPARENT) is its " +
+            "post-quantum draw."
+    )
     fun usesPqTransparentInputs(): Boolean = amountDrawnFrom(TransactionPool.PQ_TRANSPARENT).value > 0L
 
     /** Returns the value that comes back to the wallet as change, such as the rest of a partial shielded move. */

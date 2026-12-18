@@ -90,9 +90,9 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ZcashNetwork.nu8ActivationHeight`, read from the consensus rules of the linked librustzcash: 3,685,000 on
   mainnet and 4,726,000 on testnet, and null on a custom network or while the native library is not loaded. It is a property, not a constructor parameter, so the constructor keeps its four parameters. Also
   `ZcashNetwork.NU8_CONSENSUS_BRANCH_ID`.
-- `Proposal.usesPqTransparentInputs()` and `Synchronizer.supportsPqSpending`: hooks for the warning before a payment
-  spends PQ transparent funds. `supportsPqSpending` is `true` for `SdkSynchronizer` and `SlipstreamSynchronizer` (see
-  the PQ spending entry under Changed) and `false` by default.
+- `Synchronizer.supportsPqSpending`: the hook for the warning before a payment spends PQ transparent funds. It is
+  `true` for `SdkSynchronizer` and `SlipstreamSynchronizer` (see the PQ spending entry under Changed) and `false` by
+  default. `Proposal.usesPqTransparentInputs()` came with it and is deprecated (see Deprecated).
 - `TransactionEncoderException.SeedMismatchException`, `AccountNotSeedDerivedException`,
   `PqSpendingKeyUnavailableException` and `PqSigningFailedException`: the typed failures of
   `createProposedTransactions(proposal, account, seed)` when the seed is not the account's (also for a Ledger or
@@ -234,6 +234,10 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   anywhere else they return null and false.
 
 ### Deprecated
+- `Proposal.usesPqTransparentInputs()`. It always returned `false`: librustzcash's proposal does not tell a
+  post-quantum coin apart from a legacy transparent one, so it cannot be answered from the proposal. For a payment
+  proposal of an account derived from the seed, `amountDrawnFrom(TransactionPool.TRANSPARENT)` is its post-quantum
+  draw; `amountDrawnFrom(TransactionPool.PQ_TRANSPARENT)` stays zero.
 - `Zip317.marginalFee()` without arguments. It keeps returning 5,000 zatoshi, the marginal fee before ZIP 2009,
   which is more than transactions pay now. Use `Zip317.marginalFee(network, targetHeight)`.
 

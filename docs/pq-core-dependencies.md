@@ -12,7 +12,7 @@ git grep -n "UPSTREAM(lrz)"
 | Topic | Where | Status |
 |---|---|---|
 | PCZT for PQ receivers (Ledger, Keystone) | `CreatePcztFromProposalException`, `UPSTREAM(lrz)` in `backend-lib/src/main/rust/lib.rs` | Open: librustzcash fails with `PcztError::PqReceiverNotSupported`, so a hardware-wallet account cannot pay a PQ receiver or move to one |
-| No PQ pool in core | `TransactionPool.PQ_TRANSPARENT`, `ProposalUnsafe.valueDrawnFromPqTransparent`, `Proposal.usesPqTransparentInputs` | PQ coins are transparent-pool coins received on PQ P2SH receivers, so `proposal.proto` never has a PQ pool and the SDK cannot mark a PQ input; the value stays 0. The payment proposal of a seed account takes transparent inputs only from PQ receivers (`quantum_safe::pq_spend::spend_policy`), so an app reads the transparent draw of a payment proposal as its PQ draw. Shielded and transparent inputs can share one transaction |
+| No PQ pool in core | `TransactionPool.PQ_TRANSPARENT`, `Proposal.amountDrawnFrom`, the deprecated `Proposal.usesPqTransparentInputs` | PQ coins are transparent-pool coins received on PQ P2SH receivers, so `proposal.proto` never has a PQ pool and the SDK cannot mark a PQ input; `amountDrawnFrom(PQ_TRANSPARENT)` is always zero. The payment proposal of a seed account takes transparent inputs only from PQ receivers (`quantum_safe::pq_spend::spend_policy`), so an app reads the transparent draw of a payment proposal as its PQ draw. Shielded and transparent inputs can share one transaction |
 
 ## Availability gate
 

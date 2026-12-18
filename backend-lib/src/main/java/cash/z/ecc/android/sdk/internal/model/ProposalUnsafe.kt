@@ -108,17 +108,6 @@ class ProposalUnsafe(
             .filter { it.hasReceivedOutput() && it.receivedOutput.valuePool == pool.proto }
             .sumOf { it.receivedOutput.value }
 
-    /**
-     * Returns the value this proposal draws from the wallet's PQ transparent funds, before the fee.
-     *
-     * Always 0: core has no PQ pool, so `proposal.proto` has no PQ value pool and the SDK cannot mark a PQ input. PQ
-     * coins are transparent-pool coins (PQ P2SH receivers). The payment proposal of a seed account takes transparent
-     * inputs only from PQ receivers (`quantum_safe::pq_spend::spend_policy`), so an app reads the transparent draw of
-     * a payment proposal, [valueDrawnFrom] with [SourcePool.TRANSPARENT], as its PQ draw.
-     */
-    @Suppress("FunctionOnlyReturningConstant")
-    fun valueDrawnFromPqTransparent(): Long = 0L
-
     /** Returns the value that comes back to the wallet as change, ephemeral outputs excluded. */
     fun changeValue(): Long =
         inner.stepsList
