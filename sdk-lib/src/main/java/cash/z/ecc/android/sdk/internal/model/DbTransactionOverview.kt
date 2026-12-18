@@ -29,7 +29,7 @@ internal data class DbTransactionOverview internal constructor(
     val poolCrossingValue: Zatoshi?,
     val isTrusted: Boolean,
     val zip318Kind: Zip318Kind,
-    val pqReceived: Zatoshi? = null
+    val tpqReceived: Zatoshi? = null
 ) {
     override fun toString() = "DbTransactionOverview"
 
@@ -38,8 +38,8 @@ internal data class DbTransactionOverview internal constructor(
     companion object {
         /**
          * Maps `v_transactions.pq_received`, the zatoshis a transaction paid to the account's own PQ transparent
-         * receivers, to [pqReceived]: `null` when it paid none or the column is absent.
+         * receivers, to [tpqReceived]: `null` when it paid none or the column is absent.
          */
-        fun pqReceivedOrNull(pqReceived: Long?): Zatoshi? = pqReceived?.takeIf { it > 0 }?.let(::Zatoshi)
+        fun tpqReceivedOrNull(tpqReceived: Long?): Zatoshi? = tpqReceived?.takeIf { it > 0 }?.let(::Zatoshi)
     }
 }

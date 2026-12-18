@@ -1,4 +1,4 @@
-//! Tests for [`super::PqTransparentBalance`], and for the proposals that leave the post-quantum
+//! Tests for [`super::TpqBalance`], and for the proposals that leave the post-quantum
 //! coins it counts untouched.
 //!
 //! The wallets are `zcash_client_backend`'s synthetic test wallets on a network where NU8 is
@@ -29,7 +29,7 @@ use crate::send_max::tests::{
 };
 
 const LEGACY_VALUE: u64 = 50_000;
-const PQ_VALUE: u64 = 70_000;
+const TPQ_VALUE: u64 = 70_000;
 
 fn seed_account(st: &TestWallet) -> AccountUuid {
     st.test_account().unwrap().id()
@@ -67,7 +67,7 @@ fn receive_legacy(st: &mut TestWallet, value: u64) {
 
 /// Stores a coin of `value` paid to the post-quantum receiver librustzcash provisioned for the
 /// account, mined at the chain tip.
-fn receive_pq(st: &mut TestWallet, value: u64) {
+fn receive_tpq(st: &mut TestWallet, value: u64) {
     let account = seed_account(st);
     let (address, _) = st
         .wallet_mut()
@@ -99,7 +99,7 @@ fn receive_pq(st: &mut TestWallet, value: u64) {
 
 /// Drops the registered key of the account's post-quantum receiver, as a wallet provisioned
 /// before its key was registered holds the receiver.
-fn drop_pq_key(st: &mut TestWallet) {
+fn drop_tpq_key(st: &mut TestWallet) {
     let changed = st
         .wallet()
         .conn()
@@ -126,12 +126,11 @@ fn summary_under(st: &TestWallet, policy: ConfirmationsPolicy) -> WalletSummary<
 
 /// The post-quantum part of the test account's balance under `policy`, as `getWalletSummary`
 /// reports it.
-fn pq_under(st: &TestWallet, policy: ConfirmationsPolicy) -> PqTransparentBalance {
-    PqTransparentBalance::of(&summary_under(st, policy).account_balances()[&seed_account(st)])
-        .unwrap()
+fn tpq_under(st: &TestWallet, policy: ConfirmationsPolicy) -> TpqBalance {
+    TpqBalance::of(&summary_under(st, policy).account_balances()[&seed_account(st)]).unwrap()
 }
 
-/// Proposes paying [`NOTE_VALUE`] plus half of [`PQ_VALUE`] to an address outside the wallet,
+/// Proposes paying [`NOTE_VALUE`] plus half of [`TPQ_VALUE`] to an address outside the wallet,
 /// which the Orchard note alone cannot fund, as the JNI `proposeTransfer` proposes it.
 fn propose_beyond_the_note(st: &mut TestWallet) -> anyhow::Result<crate::Proposal> {
     let account = seed_account(st);
@@ -142,17 +141,17 @@ fn propose_beyond_the_note(st: &mut TestWallet) -> anyhow::Result<crate::Proposa
         &network,
         account,
         to,
-        Zatoshis::const_from_u64(NOTE_VALUE + PQ_VALUE / 2),
+        Zatoshis::const_from_u64(NOTE_VALUE + TPQ_VALUE / 2),
         None,
         &crate::size_bound::TransactionSizeBound::CONSENSUS,
     )
 }
 
 #[test]
-fn a_pq_coin_counts_once_and_outside_the_funds_to_shield() {
+fn a_tpq_coin_counts_once_and_outside_the_funds_to_shield() {
     let mut st = scanned_wallet_on(nu8_network());
     receive_legacy(&mut st, LEGACY_VALUE);
-    receive_pq(&mut st, PQ_VALUE);
+    receive_tpq(&mut st, TPQ_VALUE);
     let account = seed_account(&st);
 
     let summary = summary(&st);
@@ -163,14 +162,14 @@ fn a_pq_coin_counts_once_and_outside_the_funds_to_shield() {
         Zatoshis::const_from_u64(LEGACY_VALUE),
         "upstream leaves the post-quantum coin out of the unshielded balance"
     );
-    let pq = PqTransparentBalance::of(balance).unwrap();
+    let pq = TpqBalance::of(balance).unwrap();
     assert_eq!(
         (pq.spendable() + pq.pending()).unwrap(),
-        Zatoshis::const_from_u64(PQ_VALUE)
+        Zatoshis::const_from_u64(TPQ_VALUE)
     );
     assert_eq!(
         balance.total(),
-        Zatoshis::const_from_u64(LEGACY_VALUE + PQ_VALUE),
+        Zatoshis::const_from_u64(LEGACY_VALUE + TPQ_VALUE),
         "the account total counts each coin once"
     );
 }
@@ -185,18 +184,18 @@ fn a_pq_coin_counts_once_and_outside_the_funds_to_shield() {
 /// (zcash/librustzcash#3726), which the summary does not check, so a payment selects this coin
 /// only at maturity. The SDK finds its post-quantum coins through the receivers' history, which
 /// stores each funding transaction, so a payment selects them from the confirmations on (see the
-/// `quantum_safe::pq_spend` tests).
+/// `quantum_safe::tpq_spend` tests).
 #[test]
-fn a_pq_coin_is_pending_until_it_has_the_confirmations_of_a_payment() {
+fn a_tpq_coin_is_pending_until_it_has_the_confirmations_of_a_payment() {
     let mut st = wallet_with(nu8_network(), &[Received::Orchard(NOTE_VALUE)]);
-    receive_pq(&mut st, PQ_VALUE);
+    receive_tpq(&mut st, TPQ_VALUE);
     let policy = ConfirmationsPolicy::default();
 
     assert_eq!(
-        pq_under(&st, policy),
-        PqTransparentBalance {
+        tpq_under(&st, policy),
+        TpqBalance {
             spendable: Zatoshis::ZERO,
-            pending: Zatoshis::const_from_u64(PQ_VALUE),
+            pending: Zatoshis::const_from_u64(TPQ_VALUE),
         },
         "one confirmation"
     );
@@ -212,9 +211,9 @@ fn a_pq_coin_is_pending_until_it_has_the_confirmations_of_a_payment() {
     scan_from(&mut st, next);
 
     assert_eq!(
-        pq_under(&st, policy),
-        PqTransparentBalance {
-            spendable: Zatoshis::const_from_u64(PQ_VALUE),
+        tpq_under(&st, policy),
+        TpqBalance {
+            spendable: Zatoshis::const_from_u64(TPQ_VALUE),
             pending: Zatoshis::ZERO,
         },
         "ten confirmations"
@@ -231,9 +230,9 @@ fn a_pq_coin_is_pending_until_it_has_the_confirmations_of_a_payment() {
 #[test]
 fn spendable_and_pending_add_up_to_the_post_quantum_total() {
     let mut st = scanned_wallet_on(nu8_network());
-    receive_pq(&mut st, PQ_VALUE);
+    receive_tpq(&mut st, TPQ_VALUE);
 
-    let pq = pq_under(&st, ConfirmationsPolicy::default());
+    let pq = tpq_under(&st, ConfirmationsPolicy::default());
 
     assert_eq!(
         (pq.spendable() + pq.pending()).unwrap(),
@@ -246,32 +245,32 @@ fn spendable_and_pending_add_up_to_the_post_quantum_total() {
 /// A coin at a receiver whose key the wallet does not hold cannot be selected, so upstream does
 /// not count it as spendable, however confirmed it is.
 #[test]
-fn a_pq_coin_without_its_key_is_pending() {
+fn a_tpq_coin_without_its_key_is_pending() {
     let mut st = scanned_wallet_on(nu8_network());
-    receive_pq(&mut st, PQ_VALUE);
-    drop_pq_key(&mut st);
+    receive_tpq(&mut st, TPQ_VALUE);
+    drop_tpq_key(&mut st);
 
     let next = st.latest_cached_block().unwrap().height() + 1;
     mine_empty_blocks(&mut st, CONFIRMATIONS - 1);
     scan_from(&mut st, next);
 
     assert_eq!(
-        pq_under(&st, ConfirmationsPolicy::default()),
-        PqTransparentBalance {
+        tpq_under(&st, ConfirmationsPolicy::default()),
+        TpqBalance {
             spendable: Zatoshis::ZERO,
-            pending: Zatoshis::const_from_u64(PQ_VALUE),
+            pending: Zatoshis::const_from_u64(TPQ_VALUE),
         }
     );
 }
 
 #[test]
-fn locked_and_pending_pq_value_is_pending_and_uneconomic_value_is_in_neither() {
+fn locked_and_pending_tpq_value_is_pending_and_uneconomic_value_is_in_neither() {
     let mut balance = Balance::ZERO;
     balance
         .add_spendable_value(Zatoshis::const_from_u64(NOTE_VALUE))
         .unwrap();
     balance
-        .add_pending_spendable_value(Zatoshis::const_from_u64(PQ_VALUE))
+        .add_pending_spendable_value(Zatoshis::const_from_u64(TPQ_VALUE))
         .unwrap();
     balance
         .add_locked_value(Zatoshis::const_from_u64(LEGACY_VALUE))
@@ -281,16 +280,16 @@ fn locked_and_pending_pq_value_is_pending_and_uneconomic_value_is_in_neither() {
         .unwrap();
 
     assert_eq!(
-        PqTransparentBalance::from_balance(&balance).unwrap(),
-        PqTransparentBalance {
+        TpqBalance::from_balance(&balance).unwrap(),
+        TpqBalance {
             spendable: Zatoshis::const_from_u64(NOTE_VALUE),
-            pending: Zatoshis::const_from_u64(PQ_VALUE + LEGACY_VALUE),
+            pending: Zatoshis::const_from_u64(TPQ_VALUE + LEGACY_VALUE),
         }
     );
 }
 
 #[test]
-fn an_account_without_pq_coins_keeps_its_unshielded_total() {
+fn an_account_without_tpq_coins_keeps_its_unshielded_total() {
     let mut st = scanned_wallet_on(nu8_network());
     receive_legacy(&mut st, LEGACY_VALUE);
     let account = seed_account(&st);
@@ -298,10 +297,7 @@ fn an_account_without_pq_coins_keeps_its_unshielded_total() {
     let summary = summary(&st);
 
     let balance = &summary.account_balances()[&account];
-    assert_eq!(
-        PqTransparentBalance::of(balance).unwrap(),
-        PqTransparentBalance::ZERO
-    );
+    assert_eq!(TpqBalance::of(balance).unwrap(), TpqBalance::ZERO);
     assert_eq!(
         balance.unshielded_balance().total(),
         Zatoshis::const_from_u64(LEGACY_VALUE)
@@ -310,15 +306,12 @@ fn an_account_without_pq_coins_keeps_its_unshielded_total() {
 
 /// Without post-quantum coins every split is zero.
 #[test]
-fn without_pq_coins_the_split_is_all_zero() {
+fn without_tpq_coins_the_split_is_all_zero() {
     let mut st = wallet_with(nu8_network(), &[Received::Orchard(NOTE_VALUE)]);
     receive_legacy(&mut st, LEGACY_VALUE);
 
     for balance in summary(&st).account_balances().values() {
-        assert_eq!(
-            PqTransparentBalance::of(balance).unwrap(),
-            PqTransparentBalance::ZERO
-        );
+        assert_eq!(TpqBalance::of(balance).unwrap(), TpqBalance::ZERO);
     }
 }
 
@@ -339,9 +332,9 @@ fn propose_shielding(st: &mut TestWallet) -> Option<crate::Proposal> {
 }
 
 #[test]
-fn shielding_never_offers_a_pq_coin() {
+fn shielding_never_offers_a_tpq_coin() {
     let mut st = scanned_wallet_on(nu8_network());
-    receive_pq(&mut st, PQ_VALUE);
+    receive_tpq(&mut st, TPQ_VALUE);
 
     assert!(
         propose_shielding(&mut st).is_none(),
@@ -353,7 +346,7 @@ fn shielding_never_offers_a_pq_coin() {
 fn shielding_spends_only_the_legacy_coins() {
     let mut st = scanned_wallet_on(nu8_network());
     receive_legacy(&mut st, LEGACY_VALUE);
-    receive_pq(&mut st, PQ_VALUE);
+    receive_tpq(&mut st, TPQ_VALUE);
 
     let proposal = propose_shielding(&mut st).expect("the legacy coin is to be shielded");
 
@@ -374,12 +367,12 @@ fn shielding_spends_only_the_legacy_coins() {
 /// A transfer that the Orchard note alone cannot pay, and the note and the post-quantum coin
 /// together could, fails when the wallet holds no public key for the coin's receiver: the wallet
 /// selects a post-quantum coin only once the key of its receiver is registered, as it counts it
-/// as spendable only then (see `quantum_safe::pq_spend`'s tests for a coin that is spent).
+/// as spendable only then (see `quantum_safe::tpq_spend`'s tests for a coin that is spent).
 #[test]
-fn a_transfer_that_needs_an_unregistered_pq_coin_fails() {
+fn a_transfer_that_needs_an_unregistered_tpq_coin_fails() {
     let mut st = wallet_with(nu8_network(), &[Received::Orchard(NOTE_VALUE)]);
-    receive_pq(&mut st, PQ_VALUE);
-    drop_pq_key(&mut st);
+    receive_tpq(&mut st, TPQ_VALUE);
+    drop_tpq_key(&mut st);
     let account = seed_account(&st);
     let network = *st.network();
     let to = external_recipient(&st);
@@ -389,7 +382,7 @@ fn a_transfer_that_needs_an_unregistered_pq_coin_fails() {
         &network,
         account,
         to,
-        Zatoshis::const_from_u64(NOTE_VALUE + PQ_VALUE / 2),
+        Zatoshis::const_from_u64(NOTE_VALUE + TPQ_VALUE / 2),
         None,
         &crate::size_bound::TransactionSizeBound::CONSENSUS,
     )

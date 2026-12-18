@@ -1,72 +1,72 @@
 package cash.z.ecc.android.sdk.internal
 
 import cash.z.ecc.android.sdk.exception.TransactionEncoderException
-import cash.z.ecc.android.sdk.internal.model.JniPqMoveDraws
+import cash.z.ecc.android.sdk.internal.model.JniTPQMoveDraws
 import cash.z.ecc.android.sdk.model.AccountBalance
-import cash.z.ecc.android.sdk.model.PqDraw
+import cash.z.ecc.android.sdk.model.TPQDraw
 import cash.z.ecc.android.sdk.model.TransactionPool
 import cash.z.ecc.android.sdk.model.Zatoshi
 
 /**
- * Checks what the app asked [cash.z.ecc.android.sdk.Synchronizer.proposePqMigration] to move, before anything reaches
+ * Checks what the app asked [cash.z.ecc.android.sdk.Synchronizer.proposeTPQMigration] to move, before anything reaches
  * the backend, and resolves it to the amount to draw per pool.
  *
  * @param spendable the spendable balance of a source pool, read only once every source is allowed, so a source that is
  * not allowed is refused even while a balance is not known
  * @return the amount to draw from every selected pool, in map order
- * @throws TransactionEncoderException.PqMigrationNothingSelectedException if nothing moves
- * @throws TransactionEncoderException.PqMigrationInvalidSourceException if a source is not allowed
- * @throws TransactionEncoderException.PqMigrationAmountExceedsSpendableException if an amount is too high
+ * @throws TransactionEncoderException.TPQMigrationNothingSelectedException if nothing moves
+ * @throws TransactionEncoderException.TPQMigrationInvalidSourceException if a source is not allowed
+ * @throws TransactionEncoderException.TPQMigrationAmountExceedsSpendableException if an amount is too high
  */
-internal fun validatePqSources(
-    sources: Map<TransactionPool, PqDraw>,
+internal fun validateTPQSources(
+    sources: Map<TransactionPool, TPQDraw>,
     spendable: (TransactionPool) -> Zatoshi
 ): Map<TransactionPool, Zatoshi> {
     sources.forEach { (pool, draw) -> requireAllowedSource(pool, draw) }
     val drawn = sources.entries.associate { (pool, draw) -> pool to resolveDraw(pool, draw, spendable(pool)) }
     if (drawn.values.none { it.value > 0L }) {
-        throw TransactionEncoderException.PqMigrationNothingSelectedException
+        throw TransactionEncoderException.TPQMigrationNothingSelectedException
     }
     return drawn
 }
 
 private fun requireAllowedSource(
     pool: TransactionPool,
-    draw: PqDraw
+    draw: TPQDraw
 ) {
-    if (pool == TransactionPool.PQ_TRANSPARENT || (pool == TransactionPool.TRANSPARENT && draw is PqDraw.Amount)) {
+    if (pool == TransactionPool.TPQ || (pool == TransactionPool.TRANSPARENT && draw is TPQDraw.Amount)) {
         invalidSource(pool)
     }
 }
 
 private fun resolveDraw(
     pool: TransactionPool,
-    draw: PqDraw,
+    draw: TPQDraw,
     available: Zatoshi
 ): Zatoshi {
     val amount =
         when (draw) {
-            PqDraw.All -> available
-            is PqDraw.Amount -> draw.value
+            TPQDraw.All -> available
+            is TPQDraw.Amount -> draw.value
         }
     if (amount.value > available.value) {
-        throw TransactionEncoderException.PqMigrationAmountExceedsSpendableException(pool)
+        throw TransactionEncoderException.TPQMigrationAmountExceedsSpendableException(pool)
     }
     return amount
 }
 
 private fun invalidSource(pool: TransactionPool): Nothing =
-    throw TransactionEncoderException.PqMigrationInvalidSourceException(pool)
+    throw TransactionEncoderException.TPQMigrationInvalidSourceException(pool)
 
 /**
- * The spendable balance of [pool] in this balance, the most [cash.z.ecc.android.sdk.Synchronizer.proposePqMigration]
+ * The spendable balance of [pool] in this balance, the most [cash.z.ecc.android.sdk.Synchronizer.proposeTPQMigration]
  * may draw from it. The transparent pool counts [AccountBalance.unshieldedSpendable], the only transparent coins the
- * move selects. [TransactionPool.PQ_TRANSPARENT] is never a source, so it has nothing to draw.
+ * move selects. [TransactionPool.TPQ] is never a source, so it has nothing to draw.
  *
  * @throws TransactionEncoderException.ProposalSyncRequiredException for [TransactionPool.TRANSPARENT] while
  * [AccountBalance.unshieldedSpendable] is not known
  */
-internal fun AccountBalance.pqMoveSpendable(pool: TransactionPool): Zatoshi =
+internal fun AccountBalance.tpqMoveSpendable(pool: TransactionPool): Zatoshi =
     when (pool) {
         TransactionPool.TRANSPARENT -> {
             unshieldedSpendable
@@ -87,32 +87,32 @@ internal fun AccountBalance.pqMoveSpendable(pool: TransactionPool): Zatoshi =
             ironwood.available
         }
 
-        TransactionPool.PQ_TRANSPARENT -> {
+        TransactionPool.TPQ -> {
             Zatoshi(0)
         }
     }
 
 /**
- * Encodes [sources] as the draws the backend's `proposePqMove` and `getPqMoveFee` take (see [JniPqMoveDraws]).
+ * Encodes [sources] as the draws the backend's `proposeTPQMove` and `getTPQMoveFee` take (see [JniTPQMoveDraws]).
  *
- * @throws TransactionEncoderException.PqMigrationInvalidSourceException for [TransactionPool.PQ_TRANSPARENT], which
- * [validatePqSources] refuses before any call reaches here
+ * @throws TransactionEncoderException.TPQMigrationInvalidSourceException for [TransactionPool.TPQ], which
+ * [validateTPQSources] refuses before any call reaches here
  */
-internal fun Map<TransactionPool, PqDraw>.toJniPqMoveDraws(): LongArray {
-    val draws = LongArray(JniPqMoveDraws.COUNT) { JniPqMoveDraws.OMITTED }
+internal fun Map<TransactionPool, TPQDraw>.toJniTPQMoveDraws(): LongArray {
+    val draws = LongArray(JniTPQMoveDraws.COUNT) { JniTPQMoveDraws.OMITTED }
     forEach { (pool, draw) ->
         val index =
             when (pool) {
-                TransactionPool.TRANSPARENT -> JniPqMoveDraws.TRANSPARENT
-                TransactionPool.SAPLING -> JniPqMoveDraws.SAPLING
-                TransactionPool.ORCHARD -> JniPqMoveDraws.ORCHARD
-                TransactionPool.IRONWOOD -> JniPqMoveDraws.IRONWOOD
-                TransactionPool.PQ_TRANSPARENT -> invalidSource(pool)
+                TransactionPool.TRANSPARENT -> JniTPQMoveDraws.TRANSPARENT
+                TransactionPool.SAPLING -> JniTPQMoveDraws.SAPLING
+                TransactionPool.ORCHARD -> JniTPQMoveDraws.ORCHARD
+                TransactionPool.IRONWOOD -> JniTPQMoveDraws.IRONWOOD
+                TransactionPool.TPQ -> invalidSource(pool)
             }
         draws[index] =
             when (draw) {
-                PqDraw.All -> JniPqMoveDraws.ALL
-                is PqDraw.Amount -> draw.value.value
+                TPQDraw.All -> JniTPQMoveDraws.ALL
+                is TPQDraw.Amount -> draw.value.value
             }
     }
     return draws

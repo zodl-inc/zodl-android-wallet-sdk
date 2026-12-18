@@ -6,28 +6,28 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNull
 
 /**
- * [TransactionOverview.pqTransparentReceived] on the legacy synchronizer, read from `v_transactions.pq_received` by
- * `AllTransactionView` and mapped with [DbTransactionOverview.pqReceivedOrNull].
+ * [TransactionOverview.tpqReceived] on the legacy synchronizer, read from `v_transactions.pq_received` by
+ * `AllTransactionView` and mapped with [DbTransactionOverview.tpqReceivedOrNull].
  */
-class TransactionOverviewPqReceivedTest {
+class TransactionOverviewTPQReceivedTest {
     @Test
-    fun move_to_the_accounts_own_pq_receiver_reports_the_pq_value_received() {
-        val overview = overviewWithPqReceivedColumn(MOVED)
+    fun move_to_the_accounts_own_tpq_receiver_reports_the_tpq_value_received() {
+        val overview = overviewWithTPQReceivedColumn(MOVED)
 
-        assertEquals(Zatoshi(MOVED), overview.pqTransparentReceived)
+        assertEquals(Zatoshi(MOVED), overview.tpqReceived)
     }
 
     @Test
-    fun ordinary_transaction_reports_no_pq_value_received() {
-        assertNull(overviewWithPqReceivedColumn(0).pqTransparentReceived)
+    fun ordinary_transaction_reports_no_tpq_value_received() {
+        assertNull(overviewWithTPQReceivedColumn(0).tpqReceived)
     }
 
     @Test
-    fun database_without_the_column_reports_no_pq_value_received() {
-        assertNull(overviewWithPqReceivedColumn(null).pqTransparentReceived)
+    fun database_without_the_column_reports_no_tpq_value_received() {
+        assertNull(overviewWithTPQReceivedColumn(null).tpqReceived)
     }
 
-    private fun overviewWithPqReceivedColumn(pqReceived: Long?) =
+    private fun overviewWithTPQReceivedColumn(tpqReceived: Long?) =
         TransactionOverview.new(
             DbTransactionOverview(
                 rawId = FirstClassByteArray(ByteArray(32) { 1 }),
@@ -51,7 +51,7 @@ class TransactionOverviewPqReceivedTest {
                 poolCrossingValue = null,
                 isTrusted = true,
                 zip318Kind = Zip318Kind.NOT_CLASSIFIED,
-                pqReceived = DbTransactionOverview.pqReceivedOrNull(pqReceived)
+                tpqReceived = DbTransactionOverview.tpqReceivedOrNull(tpqReceived)
             ),
             latestBlockHeight = BlockHeight.new(MINED + 10)
         )

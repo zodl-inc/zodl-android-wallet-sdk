@@ -31,7 +31,7 @@ use zip32::Scope;
 use super::*;
 use crate::{
     proving::NoSaplingProver,
-    quantum_safe::receivers::{pq_address, provision_pq_receivers},
+    quantum_safe::receivers::{provision_tpq_receivers, tpq_address},
     send_max::tests::{
         CONFIRMATIONS, NOTE_VALUE, Received, TestProposal, TestWallet, external_recipient,
         mine_empty_blocks, nu8_network, propose_max_to, scan_from, wallet_with,
@@ -52,12 +52,12 @@ fn test_seed(st: &TestWallet) -> SecretVec<u8> {
 }
 
 /// Builds `proposal` with `keys`, as the JNI `createProposedTransactions` builds it. A failure is
-/// returned, boxed, as the [`PqSpendError::of_create_error`] it maps to, with its description.
+/// returned, boxed, as the [`TpqSpendError::of_create_error`] it maps to, with its description.
 fn build(
     st: &mut TestWallet,
     keys: &SpendingKeys,
     proposal: &TestProposal,
-) -> Result<NonEmpty<TxId>, Box<(Option<PqSpendError>, String)>> {
+) -> Result<NonEmpty<TxId>, Box<(Option<TpqSpendError>, String)>> {
     let network = *st.network();
     let clock = st.clock().clone();
     create_proposed_transactions::<_, _, Infallible, _, Infallible, _>(
@@ -72,7 +72,7 @@ fn build(
         proposal,
         None,
     )
-    .map_err(|e| Box::new((PqSpendError::of_create_error(&e), e.to_string())))
+    .map_err(|e| Box::new((TpqSpendError::of_create_error(&e), e.to_string())))
 }
 
 /// Mines the transaction `txid` and enough empty blocks after it for its outputs to be
@@ -94,14 +94,14 @@ fn pay_everything_to(st: &mut TestWallet, recipient: ZcashAddress) {
 }
 
 /// A wallet whose seed account holds only a post-quantum coin, paid to its own post-quantum
-/// address after [`provision_pq_receivers`] stored the account's receivers and registered the
+/// address after [`provision_tpq_receivers`] stored the account's receivers and registered the
 /// key of index zero.
-fn wallet_with_own_pq_coin() -> TestWallet {
+fn wallet_with_own_tpq_coin() -> TestWallet {
     let mut st = wallet_with(nu8_network(), &[Received::Orchard(NOTE_VALUE)]);
     let account = seed_account(&st);
     let seed = test_seed(&st);
-    provision_pq_receivers(st.wallet_mut().db_mut(), &nu8_network(), account, seed).unwrap();
-    let address = pq_address(st.wallet_mut().db_mut(), &nu8_network(), account)
+    provision_tpq_receivers(st.wallet_mut().db_mut(), &nu8_network(), account, seed).unwrap();
+    let address = tpq_address(st.wallet_mut().db_mut(), &nu8_network(), account)
         .unwrap()
         .expect("a provisioned account has a post-quantum address");
     let recipient = Address::from(address).to_zcash_address(st.network());
@@ -110,11 +110,11 @@ fn wallet_with_own_pq_coin() -> TestWallet {
 }
 
 /// The post-quantum balance of `account` that the wallet reports as spendable.
-fn pq_spendable(st: &TestWallet, account: AccountUuid) -> Zatoshis {
+fn tpq_spendable(st: &TestWallet, account: AccountUuid) -> Zatoshis {
     let summary = st
         .get_wallet_summary(ConfirmationsPolicy::default())
         .expect("a scanned wallet has a summary");
-    crate::pq_balance::PqTransparentBalance::of(&summary.account_balances()[&account])
+    crate::tpq_balance::TpqBalance::of(&summary.account_balances()[&account])
         .unwrap()
         .spendable()
 }
@@ -138,7 +138,7 @@ fn propose_payment(st: &mut TestWallet, account: AccountUuid) -> anyhow::Result<
 }
 
 /// The post-quantum coins `proposal` spends.
-fn pq_inputs(proposal: &TestProposal) -> usize {
+fn tpq_inputs(proposal: &TestProposal) -> usize {
     proposal
         .steps()
         .iter()
@@ -149,13 +149,13 @@ fn pq_inputs(proposal: &TestProposal) -> usize {
 
 #[test]
 fn a_software_account_spends_its_post_quantum_coin_with_the_seed() {
-    let mut st = wallet_with_own_pq_coin();
+    let mut st = wallet_with_own_tpq_coin();
     let account = seed_account(&st);
-    assert!(pq_spendable(&st, account) > PAYMENT, "precondition");
+    assert!(tpq_spendable(&st, account) > PAYMENT, "precondition");
 
     let proposal = propose_payment(&mut st, account).expect("the post-quantum coin funds it");
     assert_eq!(
-        pq_inputs(&proposal),
+        tpq_inputs(&proposal),
         1,
         "the proposal spends the post-quantum coin"
     );
@@ -176,7 +176,7 @@ fn a_software_account_spends_its_post_quantum_coin_with_the_seed() {
 
 #[test]
 fn another_seed_is_refused_with_the_typed_error() {
-    let st = wallet_with_own_pq_coin();
+    let st = wallet_with_own_tpq_coin();
     let account = seed_account(&st);
     let network = *st.network();
 
@@ -189,13 +189,13 @@ fn another_seed_is_refused_with_the_typed_error() {
     .err()
     .expect("another seed derives no key of the account");
 
-    assert!(matches!(error, PqSpendError::SeedMismatch), "{error:?}");
+    assert!(matches!(error, TpqSpendError::SeedMismatch), "{error:?}");
     assert_eq!(error.reason(), Some("seed_mismatch"));
 }
 
 #[test]
 fn a_seed_too_short_for_zip_32_is_refused_as_another_seed() {
-    let st = wallet_with_own_pq_coin();
+    let st = wallet_with_own_tpq_coin();
     let account = seed_account(&st);
     let network = *st.network();
 
@@ -208,12 +208,12 @@ fn a_seed_too_short_for_zip_32_is_refused_as_another_seed() {
     .err()
     .expect("a short seed derives nothing");
 
-    assert!(matches!(error, PqSpendError::SeedMismatch), "{error:?}");
+    assert!(matches!(error, TpqSpendError::SeedMismatch), "{error:?}");
 }
 
 #[test]
 fn building_a_post_quantum_spend_without_the_signer_fails_with_the_typed_error() {
-    let mut st = wallet_with_own_pq_coin();
+    let mut st = wallet_with_own_tpq_coin();
     let account = seed_account(&st);
     let proposal = propose_payment(&mut st, account).unwrap();
     let usk = st.test_account().unwrap().usk().clone();
@@ -227,7 +227,7 @@ fn building_a_post_quantum_spend_without_the_signer_fails_with_the_typed_error()
 
     let failure = failure.unwrap_or_else(|| panic!("not a post-quantum failure: {description}"));
     assert!(
-        matches!(failure, PqSpendError::PqKeyUnavailable),
+        matches!(failure, TpqSpendError::TpqKeyUnavailable),
         "{failure:?}"
     );
     assert_eq!(failure.reason(), Some("pq_key_unavailable"));
@@ -235,7 +235,7 @@ fn building_a_post_quantum_spend_without_the_signer_fails_with_the_typed_error()
 
 #[test]
 fn an_unknown_account_is_an_error() {
-    let st = wallet_with_own_pq_coin();
+    let st = wallet_with_own_tpq_coin();
     let network = *st.network();
     let unknown = AccountUuid::from_uuid(uuid::Uuid::from_bytes([9; 16]));
 
@@ -243,13 +243,13 @@ fn an_unknown_account_is_an_error() {
         .err()
         .unwrap();
 
-    assert!(matches!(error, PqSpendError::UnknownAccount), "{error:?}");
+    assert!(matches!(error, TpqSpendError::UnknownAccount), "{error:?}");
     assert_eq!(error.reason(), None);
 }
 
 #[test]
 fn a_view_only_account_has_no_seed_derivation() {
-    let mut st = wallet_with_own_pq_coin();
+    let mut st = wallet_with_own_tpq_coin();
     let network = *st.network();
     let ufvk = UnifiedSpendingKey::from_seed(&network, &[7u8; 32], zip32::AccountId::ZERO)
         .unwrap()
@@ -271,7 +271,10 @@ fn a_view_only_account_has_no_seed_derivation() {
         .err()
         .unwrap();
 
-    assert!(matches!(error, PqSpendError::NoSeedDerivation), "{error:?}");
+    assert!(
+        matches!(error, TpqSpendError::NoSeedDerivation),
+        "{error:?}"
+    );
     assert_eq!(error.reason(), Some("no_seed_derivation"));
 }
 
@@ -374,7 +377,7 @@ fn a_hardware_account_never_selects_its_post_quantum_coin() {
     let (hardware, recipient) = import_hardware_account(&mut st);
     pay_everything_to(&mut st, recipient);
     assert!(
-        pq_spendable(&st, hardware) > PAYMENT,
+        tpq_spendable(&st, hardware) > PAYMENT,
         "precondition: the hardware account holds a spendable post-quantum coin with its key \
          registered"
     );
@@ -417,7 +420,7 @@ fn a_hardware_account_never_selects_its_post_quantum_coin() {
         )
         .expect("under a software account's policy the same coin funds the payment");
     assert_eq!(
-        pq_inputs(&proposal),
+        tpq_inputs(&proposal),
         1,
         "so only the policy keeps the hardware account's proposal off the coin"
     );
@@ -434,14 +437,14 @@ fn a_change_receiver_failure_is_not_a_missing_key() {
         Infallible,
     >::PqChangeReceiverUnavailable;
 
-    assert!(PqSpendError::of_create_error(&error).is_none());
+    assert!(TpqSpendError::of_create_error(&error).is_none());
 }
 
 /// The signer holds every key upstream reports as registered for the account, whatever coins a
 /// proposal spends, and each origin derives its registered key.
 #[test]
 fn the_signer_holds_every_registered_key_origin() {
-    let st = wallet_with_own_pq_coin();
+    let st = wallet_with_own_tpq_coin();
     let account = seed_account(&st);
     let origins = st
         .wallet()

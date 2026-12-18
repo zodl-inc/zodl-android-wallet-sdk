@@ -27,12 +27,12 @@ import cash.z.ecc.android.sdk.model.FirstClassByteArray
 import cash.z.ecc.android.sdk.model.MemoContent
 import cash.z.ecc.android.sdk.model.OvkPolicy
 import cash.z.ecc.android.sdk.model.Pczt
-import cash.z.ecc.android.sdk.model.PqDraw
 import cash.z.ecc.android.sdk.model.Proposal
 import cash.z.ecc.android.sdk.model.QuantumSafeConditions
 import cash.z.ecc.android.sdk.model.RawTransaction
 import cash.z.ecc.android.sdk.model.RecipientAddress
 import cash.z.ecc.android.sdk.model.SingleUseTransparentAddress
+import cash.z.ecc.android.sdk.model.TPQDraw
 import cash.z.ecc.android.sdk.model.TransactionPool
 import cash.z.ecc.android.sdk.model.TransactionSizeBound
 import cash.z.ecc.android.sdk.model.UnifiedAddressRequest
@@ -263,23 +263,23 @@ internal class TypesafeBackendImpl(
     override suspend fun getQuantumSafeConditions(accountUuid: AccountUuid): QuantumSafeConditions =
         QuantumSafeConditions.new(backend.getQuantumSafeConditions(accountUuid.value))
 
-    override suspend fun provisionPqReceivers(
+    override suspend fun provisionTPQReceivers(
         accountUuid: AccountUuid,
         seed: FirstClassByteArray
-    ) = backend.provisionPqReceivers(accountUuid.value, seed.byteArray)
+    ) = backend.provisionTPQReceivers(accountUuid.value, seed.byteArray)
 
-    override suspend fun getPqTransparentAddress(accountUuid: AccountUuid): String? =
-        backend.getPqTransparentAddress(accountUuid.value)
+    override suspend fun getTPQAddress(accountUuid: AccountUuid): String? =
+        backend.getTPQAddress(accountUuid.value)
 
-    override suspend fun proposePqMove(
+    override suspend fun proposeTPQMove(
         accountUuid: AccountUuid,
-        sources: Map<TransactionPool, PqDraw>
-    ): Proposal = Proposal.fromUnsafe(backend.proposePqMove(accountUuid.value, sources.toJniPqMoveDraws()))
+        sources: Map<TransactionPool, TPQDraw>
+    ): Proposal = Proposal.fromUnsafe(backend.proposeTPQMove(accountUuid.value, sources.toJniTPQMoveDraws()))
 
-    override suspend fun getPqMoveFee(
+    override suspend fun getTPQMoveFee(
         accountUuid: AccountUuid,
-        sources: Map<TransactionPool, PqDraw>
-    ): Zatoshi = Zatoshi(backend.getPqMoveFee(accountUuid.value, sources.toJniPqMoveDraws()))
+        sources: Map<TransactionPool, TPQDraw>
+    ): Zatoshi = Zatoshi(backend.getTPQMoveFee(accountUuid.value, sources.toJniTPQMoveDraws()))
 
     override suspend fun getNextAvailableAddress(
         account: Account,
@@ -459,9 +459,11 @@ internal class TypesafeBackendImpl(
                 minedHeights = LongArray(transactions.size) { transactions[it].height?.value ?: JniMinedHeight.MEMPOOL }
             ).map { transactions[it] }
 
-    override suspend fun notifyPqHistoryChecked(request: TransactionDataRequest.TransactionsInvolvingAddress): Boolean {
+    override suspend fun notifyTPQHistoryChecked(
+        request: TransactionDataRequest.TransactionsInvolvingAddress
+    ): Boolean {
         val endHeight = requireNotNull(request.endHeight) { "A post-quantum history request has an end height" }
-        return backend.notifyPqHistoryChecked(
+        return backend.notifyTPQHistoryChecked(
             lookupAddress = request.address,
             startHeight = request.startHeight.value,
             endHeight = endHeight.value
@@ -523,7 +525,7 @@ internal class TypesafeBackendImpl(
 
     override fun isValidTexAddr(addr: String): Boolean = backend.isValidTexAddr(addr)
 
-    override fun isPqTransparentAddr(addr: String): Boolean = backend.isPqTransparentAddr(addr)
+    override fun isTPQAddr(addr: String): Boolean = backend.isTPQAddr(addr)
 
     override fun canReceiveMemo(addr: String): Boolean = backend.canReceiveMemo(addr)
 

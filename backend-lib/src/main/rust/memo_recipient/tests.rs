@@ -7,15 +7,15 @@ use zcash_protocol::consensus::{MAIN_NETWORK, NetworkType, TEST_NETWORK};
 
 use super::*;
 use crate::send_max::tests::{
-    OUTSIDE_TRANSPARENT, outside_orchard, outside_pq_receiver, outside_sapling, post_quantum_only,
+    OUTSIDE_TRANSPARENT, outside_orchard, outside_sapling, outside_tpq_receiver, post_quantum_only,
     transparent_only_r2,
 };
 
-/// A unified address for `network` with an Orchard receiver beside [`outside_pq_receiver`].
+/// A unified address for `network` with an Orchard receiver beside [`outside_tpq_receiver`].
 fn orchard_and_post_quantum<P: Parameters>(network: &P) -> String {
     UnifiedAddress::from_pq_p2sh_receiver(
         Some(outside_orchard()),
-        outside_pq_receiver(),
+        outside_tpq_receiver(),
         None,
         None,
     )

@@ -38,7 +38,7 @@ use crate::{
     proving::NoSaplingProver,
     send_max::tests::{
         NOTE_VALUE, OUTSIDE_TRANSPARENT, Received, TestWallet, nu8_network, outside_orchard,
-        outside_orchard_key, outside_pq_receiver, outside_sapling, post_quantum_only,
+        outside_orchard_key, outside_sapling, outside_tpq_receiver, post_quantum_only,
         post_quantum_only_recipient, transparent_only_r2, wallet_with,
     },
     size_bound::TransactionSizeBound,
@@ -50,12 +50,12 @@ fn outside_orchard_fvk() -> orchard::keys::FullViewingKey {
     orchard::keys::FullViewingKey::from(&outside_orchard_key())
 }
 
-/// A unified address for `network` with an Orchard receiver beside [`outside_pq_receiver`], the
+/// A unified address for `network` with an Orchard receiver beside [`outside_tpq_receiver`], the
 /// only receiver ZIP 273 lets a producer place beside it.
 fn orchard_and_post_quantum<P: Parameters>(network: &P) -> String {
     UnifiedAddress::from_pq_p2sh_receiver(
         Some(outside_orchard()),
-        outside_pq_receiver(),
+        outside_tpq_receiver(),
         None,
         None,
     )
@@ -174,7 +174,7 @@ fn a_post_quantum_receiver_beside_a_legacy_transparent_receiver_is_not_an_addres
     ] {
         let items = vec![
             unified::Uitem::Data(legacy),
-            unified::Uitem::Data(unified::Receiver::PqP2sh(outside_pq_receiver())),
+            unified::Uitem::Data(unified::Receiver::PqP2sh(outside_tpq_receiver())),
         ];
         let refused = unified::Address::try_from_items(unified::Revision::R2, items.clone());
         assert!(
@@ -191,14 +191,14 @@ fn a_post_quantum_receiver_beside_a_legacy_transparent_receiver_is_not_an_addres
         );
     }
 
-    let pq_only = Address::decode(&TEST_NETWORK, &post_quantum_only(NetworkType::Test));
+    let tpq_only = Address::decode(&TEST_NETWORK, &post_quantum_only(NetworkType::Test));
     assert!(
         matches!(
-            pq_only,
+            tpq_only,
             Some(Address::Unified(ref ua))
                 if ua.has_pq_p2sh() && ua.transparent().is_some_and(|t| t.legacy().is_none())
         ),
-        "the post-quantum receiver fills the address's only transparent slot: {pq_only:?}"
+        "the post-quantum receiver fills the address's only transparent slot: {tpq_only:?}"
     );
 }
 
@@ -321,7 +321,7 @@ fn assert_builds_a_version_7_post_quantum_payment(note: fn(u64) -> Received) {
     assert_eq!(outputs.len(), 1, "exactly one post-quantum output");
     assert_eq!(
         outputs[0].commitment().as_bytes(),
-        outside_pq_receiver().commitment(),
+        outside_tpq_receiver().commitment(),
         "the output pays the recipient's receiver"
     );
     assert_eq!(outputs[0].value(), amount);

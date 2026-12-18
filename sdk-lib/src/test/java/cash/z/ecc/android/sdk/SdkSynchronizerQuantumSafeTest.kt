@@ -7,8 +7,8 @@ import cash.z.ecc.android.sdk.exception.TransactionEncoderException
 import cash.z.ecc.android.sdk.fixture.AccountFixture
 import cash.z.ecc.android.sdk.internal.FastestServerFetcher
 import cash.z.ecc.android.sdk.internal.TypesafeBackend
-import cash.z.ecc.android.sdk.internal.jni.PqMoveRejectedException
 import cash.z.ecc.android.sdk.internal.jni.QuantumSafeUnavailableException
+import cash.z.ecc.android.sdk.internal.jni.TPQMoveRejectedException
 import cash.z.ecc.android.sdk.internal.repository.DerivedDataRepository
 import cash.z.ecc.android.sdk.internal.storage.preference.api.PreferenceProvider
 import cash.z.ecc.android.sdk.internal.transaction.OutboundTransactionManager
@@ -17,10 +17,10 @@ import cash.z.ecc.android.sdk.model.AccountBalance
 import cash.z.ecc.android.sdk.model.AccountUuid
 import cash.z.ecc.android.sdk.model.FirstClassByteArray
 import cash.z.ecc.android.sdk.model.PercentDecimal
-import cash.z.ecc.android.sdk.model.PqDraw
 import cash.z.ecc.android.sdk.model.Proposal
 import cash.z.ecc.android.sdk.model.QuantumSafeConditions
 import cash.z.ecc.android.sdk.model.SdkFlags
+import cash.z.ecc.android.sdk.model.TPQDraw
 import cash.z.ecc.android.sdk.model.TransactionPool
 import cash.z.ecc.android.sdk.model.WalletBalance
 import cash.z.ecc.android.sdk.model.Zatoshi
@@ -52,7 +52,7 @@ import kotlin.test.assertTrue
 
 private const val PORT = 9067
 
-private const val PQ_ADDRESS = "tutest1pqaddress"
+private const val TPQ_ADDRESS = "tutest1pqaddress"
 
 private const val ORDINARY_ADDRESS = "utest1ordinaryaddress"
 
@@ -65,8 +65,8 @@ private const val TRANSPARENT_VALUE = 50_000L
 private const val TRANSPARENT_SPENDABLE = 20_000L
 
 /**
- * [SdkSynchronizer.getPqTransparentAddress], [SdkSynchronizer.provisionPqReceivers],
- * [SdkSynchronizer.proposePqMigration] and [SdkSynchronizer.getPqMoveFee] read the Quantum Safe conditions from the
+ * [SdkSynchronizer.getTPQAddress], [SdkSynchronizer.provisionTPQReceivers],
+ * [SdkSynchronizer.proposeTPQMigration] and [SdkSynchronizer.getTPQMoveFee] read the Quantum Safe conditions from the
  * backend, and a failed read counts as "not available". Provisioning, the address and the move reach the backend only
  * while every condition holds, and the move's refusals arrive as its typed exceptions.
  */
@@ -81,9 +81,9 @@ class SdkSynchronizerQuantumSafeTest {
 
     private val seed = FirstClassByteArray(ByteArray(64))
 
-    private val orchardAll = mapOf(TransactionPool.ORCHARD to PqDraw.All)
+    private val orchardAll = mapOf(TransactionPool.ORCHARD to TPQDraw.All)
 
-    private val transparentAll = mapOf(TransactionPool.TRANSPARENT to PqDraw.All)
+    private val transparentAll = mapOf(TransactionPool.TRANSPARENT to TPQDraw.All)
 
     private fun transparentBalance(unshieldedSpendable: Zatoshi?) =
         AccountBalance(
@@ -163,9 +163,9 @@ class SdkSynchronizerQuantumSafeTest {
         withSynchronizer("pq_provision_on") { synchronizer, backend ->
             `when`(backend.getQuantumSafeConditions(account.accountUuid)).thenReturn(allHold)
 
-            synchronizer.provisionPqReceivers(account, seed)
+            synchronizer.provisionTPQReceivers(account, seed)
 
-            val call = backendCalls(backend, "provisionPqReceivers").single()
+            val call = backendCalls(backend, "provisionTPQReceivers").single()
             assertEquals(account.accountUuid, call.arguments[0])
             assertSame(seed, call.arguments[1])
         }
@@ -175,21 +175,21 @@ class SdkSynchronizerQuantumSafeTest {
         withSynchronizer("pq_provision_inactive") { synchronizer, backend ->
             `when`(backend.getQuantumSafeConditions(account.accountUuid)).thenReturn(upgradeInactive)
 
-            assertFailsWith<TransactionEncoderException.PqMigrationNotActiveException> {
-                synchronizer.provisionPqReceivers(account, seed)
+            assertFailsWith<TransactionEncoderException.TPQMigrationNotActiveException> {
+                synchronizer.provisionTPQReceivers(account, seed)
             }
-            assertTrue(backendCalls(backend, "provisionPqReceivers").isEmpty())
+            assertTrue(backendCalls(backend, "provisionTPQReceivers").isEmpty())
         }
 
     @Test
     fun a_condition_the_backend_finds_broken_is_not_active() =
         withSynchronizer("pq_provision_unavailable") { synchronizer, backend ->
             `when`(backend.getQuantumSafeConditions(account.accountUuid)).thenReturn(allHold)
-            `when`(backend.provisionPqReceivers(account.accountUuid, seed))
+            `when`(backend.provisionTPQReceivers(account.accountUuid, seed))
                 .thenThrow(QuantumSafeUnavailableException("NU8 is not active"))
 
-            assertFailsWith<TransactionEncoderException.PqMigrationNotActiveException> {
-                synchronizer.provisionPqReceivers(account, seed)
+            assertFailsWith<TransactionEncoderException.TPQMigrationNotActiveException> {
+                synchronizer.provisionTPQReceivers(account, seed)
             }
         }
 
@@ -198,11 +198,11 @@ class SdkSynchronizerQuantumSafeTest {
         withSynchronizer("pq_provision_failure") { synchronizer, backend ->
             val failure = RuntimeException("The seed is not the one the account was derived from.")
             `when`(backend.getQuantumSafeConditions(account.accountUuid)).thenReturn(allHold)
-            `when`(backend.provisionPqReceivers(account.accountUuid, seed)).thenThrow(failure)
+            `when`(backend.provisionTPQReceivers(account.accountUuid, seed)).thenThrow(failure)
 
             val thrown =
-                assertFailsWith<RustLayerException.ProvisionPqReceiversException> {
-                    synchronizer.provisionPqReceivers(account, seed)
+                assertFailsWith<RustLayerException.ProvisionTPQReceiversException> {
+                    synchronizer.provisionTPQReceivers(account, seed)
                 }
             assertSame(failure, thrown.cause)
         }
@@ -211,18 +211,18 @@ class SdkSynchronizerQuantumSafeTest {
     fun an_available_move_reads_the_address_from_the_backend() =
         withSynchronizer("pq_address_on") { synchronizer, backend ->
             `when`(backend.getQuantumSafeConditions(account.accountUuid)).thenReturn(allHold)
-            `when`(backend.getPqTransparentAddress(account.accountUuid)).thenReturn(PQ_ADDRESS)
+            `when`(backend.getTPQAddress(account.accountUuid)).thenReturn(TPQ_ADDRESS)
 
-            assertEquals(PQ_ADDRESS, synchronizer.getPqTransparentAddress(account))
+            assertEquals(TPQ_ADDRESS, synchronizer.getTPQAddress(account))
         }
 
     @Test
     fun an_unprovisioned_account_has_no_address() =
         withSynchronizer("pq_address_unprovisioned") { synchronizer, backend ->
             `when`(backend.getQuantumSafeConditions(account.accountUuid)).thenReturn(allHold)
-            `when`(backend.getPqTransparentAddress(account.accountUuid)).thenReturn(null)
+            `when`(backend.getTPQAddress(account.accountUuid)).thenReturn(null)
 
-            assertNull(synchronizer.getPqTransparentAddress(account))
+            assertNull(synchronizer.getTPQAddress(account))
         }
 
     @Test
@@ -230,18 +230,18 @@ class SdkSynchronizerQuantumSafeTest {
         withSynchronizer("pq_address_inactive") { synchronizer, backend ->
             `when`(backend.getQuantumSafeConditions(account.accountUuid)).thenReturn(upgradeInactive)
 
-            assertNull(synchronizer.getPqTransparentAddress(account))
-            assertTrue(backendCalls(backend, "getPqTransparentAddress").isEmpty())
+            assertNull(synchronizer.getTPQAddress(account))
+            assertTrue(backendCalls(backend, "getTPQAddress").isEmpty())
         }
 
     @Test
     fun a_condition_the_backend_finds_broken_has_no_address() =
         withSynchronizer("pq_address_unavailable") { synchronizer, backend ->
             `when`(backend.getQuantumSafeConditions(account.accountUuid)).thenReturn(allHold)
-            `when`(backend.getPqTransparentAddress(account.accountUuid))
+            `when`(backend.getTPQAddress(account.accountUuid))
                 .thenThrow(QuantumSafeUnavailableException("NU8 is not active"))
 
-            assertNull(synchronizer.getPqTransparentAddress(account))
+            assertNull(synchronizer.getTPQAddress(account))
         }
 
     @Test
@@ -249,11 +249,11 @@ class SdkSynchronizerQuantumSafeTest {
         withSynchronizer("pq_address_failure") { synchronizer, backend ->
             val failure = RuntimeException("database is locked")
             `when`(backend.getQuantumSafeConditions(account.accountUuid)).thenReturn(allHold)
-            `when`(backend.getPqTransparentAddress(account.accountUuid)).thenThrow(failure)
+            `when`(backend.getTPQAddress(account.accountUuid)).thenThrow(failure)
 
             val thrown =
                 assertFailsWith<RustLayerException.GetAddressException> {
-                    synchronizer.getPqTransparentAddress(account)
+                    synchronizer.getTPQAddress(account)
                 }
             assertSame(failure, thrown.cause)
         }
@@ -263,16 +263,16 @@ class SdkSynchronizerQuantumSafeTest {
         withSynchronizer("pq_cancellation") { synchronizer, backend ->
             val cancellation = CancellationException("cancelled")
             `when`(backend.getQuantumSafeConditions(account.accountUuid)).thenReturn(allHold)
-            `when`(backend.provisionPqReceivers(account.accountUuid, seed)).thenThrow(cancellation)
-            `when`(backend.getPqTransparentAddress(account.accountUuid)).thenThrow(cancellation)
+            `when`(backend.provisionTPQReceivers(account.accountUuid, seed)).thenThrow(cancellation)
+            `when`(backend.getTPQAddress(account.accountUuid)).thenThrow(cancellation)
 
             val fromProvisioning =
                 assertFailsWith<CancellationException> {
-                    synchronizer.provisionPqReceivers(account, seed)
+                    synchronizer.provisionTPQReceivers(account, seed)
                 }
             val fromAddress =
                 assertFailsWith<CancellationException> {
-                    synchronizer.getPqTransparentAddress(account)
+                    synchronizer.getTPQAddress(account)
                 }
             assertSame(cancellation, fromProvisioning)
             assertSame(cancellation, fromAddress)
@@ -281,14 +281,14 @@ class SdkSynchronizerQuantumSafeTest {
     @Test
     fun the_post_quantum_recipient_check_is_the_backend_answer_for_the_address() =
         withSynchronizer("pq_recipient") { synchronizer, backend ->
-            `when`(backend.isPqTransparentAddr(PQ_ADDRESS)).thenReturn(true)
-            `when`(backend.isPqTransparentAddr(ORDINARY_ADDRESS)).thenReturn(false)
+            `when`(backend.isTPQAddr(TPQ_ADDRESS)).thenReturn(true)
+            `when`(backend.isTPQAddr(ORDINARY_ADDRESS)).thenReturn(false)
 
-            assertTrue(synchronizer.isPqTransparentAddress(PQ_ADDRESS))
-            assertFalse(synchronizer.isPqTransparentAddress(ORDINARY_ADDRESS))
+            assertTrue(synchronizer.isTPQAddress(TPQ_ADDRESS))
+            assertFalse(synchronizer.isTPQAddress(ORDINARY_ADDRESS))
             assertEquals(
-                listOf(PQ_ADDRESS, ORDINARY_ADDRESS),
-                backendCalls(backend, "isPqTransparentAddr").map { it.arguments.single() }
+                listOf(TPQ_ADDRESS, ORDINARY_ADDRESS),
+                backendCalls(backend, "isTPQAddr").map { it.arguments.single() }
             )
         }
 
@@ -296,12 +296,12 @@ class SdkSynchronizerQuantumSafeTest {
     fun the_memo_capability_check_is_the_backend_answer_for_the_address() =
         withSynchronizer("memo_recipient") { synchronizer, backend ->
             `when`(backend.canReceiveMemo(ORDINARY_ADDRESS)).thenReturn(true)
-            `when`(backend.canReceiveMemo(PQ_ADDRESS)).thenReturn(false)
+            `when`(backend.canReceiveMemo(TPQ_ADDRESS)).thenReturn(false)
 
             assertTrue(synchronizer.canReceiveMemo(ORDINARY_ADDRESS))
-            assertFalse(synchronizer.canReceiveMemo(PQ_ADDRESS))
+            assertFalse(synchronizer.canReceiveMemo(TPQ_ADDRESS))
             assertEquals(
-                listOf(ORDINARY_ADDRESS, PQ_ADDRESS),
+                listOf(ORDINARY_ADDRESS, TPQ_ADDRESS),
                 backendCalls(backend, "canReceiveMemo").map { it.arguments.single() }
             )
         }
@@ -310,9 +310,9 @@ class SdkSynchronizerQuantumSafeTest {
     fun a_buildable_move_is_priced_by_the_backend() =
         withSynchronizer("pq_fee_on") { synchronizer, backend ->
             `when`(backend.getQuantumSafeConditions(account.accountUuid)).thenReturn(allHold)
-            `when`(backend.getPqMoveFee(account.accountUuid, orchardAll)).thenReturn(Zatoshi(MOVE_FEE))
+            `when`(backend.getTPQMoveFee(account.accountUuid, orchardAll)).thenReturn(Zatoshi(MOVE_FEE))
 
-            assertEquals(Zatoshi(MOVE_FEE), synchronizer.getPqMoveFee(account, orchardAll))
+            assertEquals(Zatoshi(MOVE_FEE), synchronizer.getTPQMoveFee(account, orchardAll))
         }
 
     @Test
@@ -320,9 +320,9 @@ class SdkSynchronizerQuantumSafeTest {
         withSynchronizer("pq_propose_on") { synchronizer, backend ->
             val proposal = mock(Proposal::class.java)
             `when`(backend.getQuantumSafeConditions(account.accountUuid)).thenReturn(allHold)
-            `when`(backend.proposePqMove(account.accountUuid, orchardAll)).thenReturn(proposal)
+            `when`(backend.proposeTPQMove(account.accountUuid, orchardAll)).thenReturn(proposal)
 
-            assertSame(proposal, synchronizer.proposePqMigration(account, orchardAll))
+            assertSame(proposal, synchronizer.proposeTPQMigration(account, orchardAll))
         }
 
     @Test
@@ -330,14 +330,14 @@ class SdkSynchronizerQuantumSafeTest {
         withSynchronizer("pq_move_inactive") { synchronizer, backend ->
             `when`(backend.getQuantumSafeConditions(account.accountUuid)).thenReturn(upgradeInactive)
 
-            assertFailsWith<TransactionEncoderException.PqMigrationNotActiveException> {
-                synchronizer.proposePqMigration(account, orchardAll)
+            assertFailsWith<TransactionEncoderException.TPQMigrationNotActiveException> {
+                synchronizer.proposeTPQMigration(account, orchardAll)
             }
-            assertFailsWith<TransactionEncoderException.PqMigrationNotActiveException> {
-                synchronizer.getPqMoveFee(account, orchardAll)
+            assertFailsWith<TransactionEncoderException.TPQMigrationNotActiveException> {
+                synchronizer.getTPQMoveFee(account, orchardAll)
             }
-            assertTrue(backendCalls(backend, "proposePqMove").isEmpty())
-            assertTrue(backendCalls(backend, "getPqMoveFee").isEmpty())
+            assertTrue(backendCalls(backend, "proposeTPQMove").isEmpty())
+            assertTrue(backendCalls(backend, "getTPQMoveFee").isEmpty())
         }
 
     @Test
@@ -345,14 +345,14 @@ class SdkSynchronizerQuantumSafeTest {
         withSynchronizer("pq_move_nothing") { synchronizer, backend ->
             `when`(backend.getQuantumSafeConditions(account.accountUuid)).thenReturn(allHold)
 
-            assertFailsWith<TransactionEncoderException.PqMigrationNothingSelectedException> {
-                synchronizer.proposePqMigration(account, mapOf(TransactionPool.SAPLING to PqDraw.All))
+            assertFailsWith<TransactionEncoderException.TPQMigrationNothingSelectedException> {
+                synchronizer.proposeTPQMigration(account, mapOf(TransactionPool.SAPLING to TPQDraw.All))
             }
-            assertFailsWith<TransactionEncoderException.PqMigrationInvalidSourceException> {
-                synchronizer.getPqMoveFee(account, mapOf(TransactionPool.PQ_TRANSPARENT to PqDraw.All))
+            assertFailsWith<TransactionEncoderException.TPQMigrationInvalidSourceException> {
+                synchronizer.getTPQMoveFee(account, mapOf(TransactionPool.TPQ to TPQDraw.All))
             }
-            assertTrue(backendCalls(backend, "proposePqMove").isEmpty())
-            assertTrue(backendCalls(backend, "getPqMoveFee").isEmpty())
+            assertTrue(backendCalls(backend, "proposeTPQMove").isEmpty())
+            assertTrue(backendCalls(backend, "getTPQMoveFee").isEmpty())
         }
 
     @Test
@@ -361,9 +361,9 @@ class SdkSynchronizerQuantumSafeTest {
             `when`(backend.getQuantumSafeConditions(account.accountUuid)).thenReturn(allHold)
 
             assertFailsWith<TransactionEncoderException.ProposalSyncRequiredException> {
-                synchronizer.proposePqMigration(account, orchardAll)
+                synchronizer.proposeTPQMigration(account, orchardAll)
             }
-            assertTrue(backendCalls(backend, "proposePqMove").isEmpty())
+            assertTrue(backendCalls(backend, "proposeTPQMove").isEmpty())
         }
 
     @Test
@@ -372,27 +372,29 @@ class SdkSynchronizerQuantumSafeTest {
             `when`(backend.getQuantumSafeConditions(account.accountUuid)).thenReturn(allHold)
             val refusals =
                 listOf(
-                    rejected(PqMoveRejectedException.NOT_ACTIVE) to
-                        TransactionEncoderException.PqMigrationNotActiveException,
-                    rejected(PqMoveRejectedException.BELOW_FEE) to
-                        TransactionEncoderException.PqMigrationAmountBelowFeeException,
-                    rejected(PqMoveRejectedException.EXCEEDS_SPENDABLE, "ORCHARD") to
-                        TransactionEncoderException.PqMigrationAmountExceedsSpendableException(TransactionPool.ORCHARD),
-                    rejected(PqMoveRejectedException.INVALID_SOURCE, "TRANSPARENT") to
-                        TransactionEncoderException.PqMigrationInvalidSourceException(TransactionPool.TRANSPARENT),
-                    rejected(PqMoveRejectedException.MIXED_INPUTS, message = "ephemeral") to
-                        TransactionEncoderException.PqMigrationMixedInputsUnsupportedException("ephemeral")
+                    rejected(TPQMoveRejectedException.NOT_ACTIVE) to
+                        TransactionEncoderException.TPQMigrationNotActiveException,
+                    rejected(TPQMoveRejectedException.BELOW_FEE) to
+                        TransactionEncoderException.TPQMigrationAmountBelowFeeException,
+                    rejected(TPQMoveRejectedException.EXCEEDS_SPENDABLE, "ORCHARD") to
+                        TransactionEncoderException.TPQMigrationAmountExceedsSpendableException(
+                            TransactionPool.ORCHARD
+                        ),
+                    rejected(TPQMoveRejectedException.INVALID_SOURCE, "TRANSPARENT") to
+                        TransactionEncoderException.TPQMigrationInvalidSourceException(TransactionPool.TRANSPARENT),
+                    rejected(TPQMoveRejectedException.MIXED_INPUTS, message = "ephemeral") to
+                        TransactionEncoderException.TPQMigrationMixedInputsUnsupportedException("ephemeral")
                 )
 
             var current = refusals.first().first
-            `when`(backend.proposePqMove(account.accountUuid, orchardAll)).thenAnswer { throw current }
-            `when`(backend.getPqMoveFee(account.accountUuid, orchardAll)).thenAnswer { throw current }
+            `when`(backend.proposeTPQMove(account.accountUuid, orchardAll)).thenAnswer { throw current }
+            `when`(backend.getTPQMoveFee(account.accountUuid, orchardAll)).thenAnswer { throw current }
 
             refusals.forEach { (refusal, expected) ->
                 current = refusal
 
-                val fromProposal = runCatching { synchronizer.proposePqMigration(account, orchardAll) }
-                val fromFee = runCatching { synchronizer.getPqMoveFee(account, orchardAll) }
+                val fromProposal = runCatching { synchronizer.proposeTPQMigration(account, orchardAll) }
+                val fromFee = runCatching { synchronizer.getTPQMoveFee(account, orchardAll) }
 
                 assertEquals(expected, fromProposal.exceptionOrNull())
                 assertEquals(expected, fromFee.exceptionOrNull())
@@ -402,13 +404,13 @@ class SdkSynchronizerQuantumSafeTest {
     @Test
     fun a_move_too_large_for_a_block_is_a_too_large_proposal() =
         withSynchronizer("pq_move_too_large") { synchronizer, backend ->
-            val refusal = rejected(PqMoveRejectedException.TOO_LARGE)
+            val refusal = rejected(TPQMoveRejectedException.TOO_LARGE)
             `when`(backend.getQuantumSafeConditions(account.accountUuid)).thenReturn(allHold)
-            `when`(backend.proposePqMove(account.accountUuid, orchardAll)).thenThrow(refusal)
+            `when`(backend.proposeTPQMove(account.accountUuid, orchardAll)).thenThrow(refusal)
 
             val thrown =
                 assertFailsWith<TransactionEncoderException.ProposalTooLargeException> {
-                    synchronizer.proposePqMigration(account, orchardAll)
+                    synchronizer.proposeTPQMigration(account, orchardAll)
                 }
             assertSame(refusal, thrown.rootCause)
         }
@@ -421,9 +423,9 @@ class SdkSynchronizerQuantumSafeTest {
         ) { synchronizer, backend ->
             val proposal = mock(Proposal::class.java)
             `when`(backend.getQuantumSafeConditions(account.accountUuid)).thenReturn(allHold)
-            `when`(backend.proposePqMove(account.accountUuid, transparentAll)).thenReturn(proposal)
+            `when`(backend.proposeTPQMove(account.accountUuid, transparentAll)).thenReturn(proposal)
 
-            assertSame(proposal, synchronizer.proposePqMigration(account, transparentAll))
+            assertSame(proposal, synchronizer.proposeTPQMigration(account, transparentAll))
         }
 
     @Test
@@ -434,10 +436,10 @@ class SdkSynchronizerQuantumSafeTest {
         ) { synchronizer, backend ->
             `when`(backend.getQuantumSafeConditions(account.accountUuid)).thenReturn(allHold)
 
-            assertFailsWith<TransactionEncoderException.PqMigrationNothingSelectedException> {
-                synchronizer.proposePqMigration(account, transparentAll)
+            assertFailsWith<TransactionEncoderException.TPQMigrationNothingSelectedException> {
+                synchronizer.proposeTPQMigration(account, transparentAll)
             }
-            assertTrue(backendCalls(backend, "proposePqMove").isEmpty())
+            assertTrue(backendCalls(backend, "proposeTPQMove").isEmpty())
         }
 
     @Test
@@ -449,25 +451,25 @@ class SdkSynchronizerQuantumSafeTest {
             `when`(backend.getQuantumSafeConditions(account.accountUuid)).thenReturn(allHold)
 
             assertFailsWith<TransactionEncoderException.ProposalSyncRequiredException> {
-                synchronizer.proposePqMigration(account, transparentAll)
+                synchronizer.proposeTPQMigration(account, transparentAll)
             }
             assertFailsWith<TransactionEncoderException.ProposalSyncRequiredException> {
-                synchronizer.getPqMoveFee(account, transparentAll)
+                synchronizer.getTPQMoveFee(account, transparentAll)
             }
-            assertTrue(backendCalls(backend, "proposePqMove").isEmpty())
-            assertTrue(backendCalls(backend, "getPqMoveFee").isEmpty())
+            assertTrue(backendCalls(backend, "proposeTPQMove").isEmpty())
+            assertTrue(backendCalls(backend, "getTPQMoveFee").isEmpty())
         }
 
     @Test
     fun a_backend_that_asks_for_a_sync_is_sync_required() =
         withSynchronizer("pq_move_sync") { synchronizer, backend ->
-            val refusal = rejected(PqMoveRejectedException.SYNC_REQUIRED)
+            val refusal = rejected(TPQMoveRejectedException.SYNC_REQUIRED)
             `when`(backend.getQuantumSafeConditions(account.accountUuid)).thenReturn(allHold)
-            `when`(backend.proposePqMove(account.accountUuid, orchardAll)).thenThrow(refusal)
+            `when`(backend.proposeTPQMove(account.accountUuid, orchardAll)).thenThrow(refusal)
 
             val thrown =
                 assertFailsWith<TransactionEncoderException.ProposalSyncRequiredException> {
-                    synchronizer.proposePqMigration(account, orchardAll)
+                    synchronizer.proposeTPQMigration(account, orchardAll)
                 }
             assertSame(refusal, thrown.rootCause)
         }
@@ -476,18 +478,18 @@ class SdkSynchronizerQuantumSafeTest {
     fun any_other_failure_of_the_move_is_a_failed_proposal() =
         withSynchronizer("pq_move_failure") { synchronizer, backend ->
             val failure = RuntimeException("database is locked")
-            val unknownPool = rejected(PqMoveRejectedException.EXCEEDS_SPENDABLE, "NOT_A_POOL")
+            val unknownPool = rejected(TPQMoveRejectedException.EXCEEDS_SPENDABLE, "NOT_A_POOL")
             `when`(backend.getQuantumSafeConditions(account.accountUuid)).thenReturn(allHold)
-            `when`(backend.proposePqMove(account.accountUuid, orchardAll)).thenThrow(failure)
-            `when`(backend.getPqMoveFee(account.accountUuid, orchardAll)).thenThrow(unknownPool)
+            `when`(backend.proposeTPQMove(account.accountUuid, orchardAll)).thenThrow(failure)
+            `when`(backend.getTPQMoveFee(account.accountUuid, orchardAll)).thenThrow(unknownPool)
 
             val fromProposal =
                 assertFailsWith<TransactionEncoderException.ProposalFromParametersException> {
-                    synchronizer.proposePqMigration(account, orchardAll)
+                    synchronizer.proposeTPQMigration(account, orchardAll)
                 }
             val fromFee =
                 assertFailsWith<TransactionEncoderException.ProposalFromParametersException> {
-                    synchronizer.getPqMoveFee(account, orchardAll)
+                    synchronizer.getTPQMoveFee(account, orchardAll)
                 }
             assertSame(failure, fromProposal.rootCause)
             assertSame(unknownPool, fromFee.rootCause)
@@ -497,7 +499,7 @@ class SdkSynchronizerQuantumSafeTest {
         reason: String,
         pool: String? = null,
         message: String = reason
-    ) = PqMoveRejectedException(reason, pool, message)
+    ) = TPQMoveRejectedException(reason, pool, message)
 
     private fun backendCalls(
         backend: TypesafeBackend,

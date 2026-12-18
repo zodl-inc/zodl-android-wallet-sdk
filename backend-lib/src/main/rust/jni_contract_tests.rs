@@ -13,16 +13,16 @@ use zcash_keys::keys::{DerivationError, transparent::pq::PqDerivationError};
 use zcash_protocol::value::Zatoshis;
 
 use crate::migration_gate::{EXPIRED_CODE, SUBMITTABLE_CODE, WRONG_BRANCH_CODE};
-use crate::quantum_safe::pq_move::{DRAW_ALL, DRAW_COUNT, DRAW_OMITTED, MovePool, PqMoveError};
-use crate::quantum_safe::pq_spend::PqSpendError;
-use crate::quantum_safe::receivers::PqReceiversError;
+use crate::quantum_safe::receivers::TpqReceiversError;
+use crate::quantum_safe::tpq_move::{DRAW_ALL, DRAW_COUNT, DRAW_OMITTED, MovePool, TpqMoveError};
+use crate::quantum_safe::tpq_spend::TpqSpendError;
 
-const JNI_PQ_MOVE_DRAWS: &str =
-    include_str!("../java/cash/z/ecc/android/sdk/internal/model/JniPqMoveDraws.kt");
+const JNI_TPQ_MOVE_DRAWS: &str =
+    include_str!("../java/cash/z/ecc/android/sdk/internal/model/JniTPQMoveDraws.kt");
 const JNI_MINED_HEIGHT: &str =
     include_str!("../java/cash/z/ecc/android/sdk/internal/model/JniMinedHeight.kt");
-const PQ_MOVE_REJECTED_EXCEPTION: &str =
-    include_str!("../java/cash/z/ecc/android/sdk/internal/jni/PqMoveRejectedException.kt");
+const TPQ_MOVE_REJECTED_EXCEPTION: &str =
+    include_str!("../java/cash/z/ecc/android/sdk/internal/jni/TPQMoveRejectedException.kt");
 const SEED_SPEND_EXCEPTION: &str =
     include_str!("../java/cash/z/ecc/android/sdk/internal/jni/SeedSpendException.kt");
 const NETWORK_UPGRADE: &str = include_str!(
@@ -90,56 +90,58 @@ fn walk<E>(next: fn(Option<&E>) -> Option<E>) -> Vec<E> {
     all
 }
 
-/// The variant after `error` in a walk over every variant of [`PqMoveError`], or `None` after the
+/// The variant after `error` in a walk over every variant of [`TpqMoveError`], or `None` after the
 /// last. The `match` has no wildcard, so a new variant does not compile until it has an arm here;
 /// give it its place in the walk, so its reason is compared with the Kotlin constants.
-fn next_pq_move_error(error: Option<&PqMoveError>) -> Option<PqMoveError> {
+fn next_tpq_move_error(error: Option<&TpqMoveError>) -> Option<TpqMoveError> {
     match error {
-        None => Some(PqMoveError::NotAvailable),
-        Some(PqMoveError::NotAvailable) => Some(PqMoveError::BelowFee),
-        Some(PqMoveError::BelowFee) => Some(PqMoveError::ExceedsSpendable(MovePool::Transparent)),
-        Some(PqMoveError::ExceedsSpendable(_)) => {
-            Some(PqMoveError::InvalidSource(MovePool::Transparent))
+        None => Some(TpqMoveError::NotAvailable),
+        Some(TpqMoveError::NotAvailable) => Some(TpqMoveError::BelowFee),
+        Some(TpqMoveError::BelowFee) => Some(TpqMoveError::ExceedsSpendable(MovePool::Transparent)),
+        Some(TpqMoveError::ExceedsSpendable(_)) => {
+            Some(TpqMoveError::InvalidSource(MovePool::Transparent))
         }
-        Some(PqMoveError::InvalidSource(_)) => Some(PqMoveError::MixedInputs(
+        Some(TpqMoveError::InvalidSource(_)) => Some(TpqMoveError::MixedInputs(
             ProposalError::EphemeralAddressLinkability,
         )),
-        Some(PqMoveError::MixedInputs(_)) => Some(PqMoveError::SyncRequired),
-        Some(PqMoveError::SyncRequired) => {
-            Some(PqMoveError::TooLarge(ProposalError::ShieldingIncomplete {
+        Some(TpqMoveError::MixedInputs(_)) => Some(TpqMoveError::SyncRequired),
+        Some(TpqMoveError::SyncRequired) => {
+            Some(TpqMoveError::TooLarge(ProposalError::ShieldingIncomplete {
                 value_left: Zatoshis::ZERO,
             }))
         }
-        Some(PqMoveError::TooLarge(_)) => Some(PqMoveError::UnknownAccount),
-        Some(PqMoveError::UnknownAccount) => {
-            Some(PqMoveError::Receivers(PqReceiversError::UnknownAccount))
+        Some(TpqMoveError::TooLarge(_)) => Some(TpqMoveError::UnknownAccount),
+        Some(TpqMoveError::UnknownAccount) => {
+            Some(TpqMoveError::Receivers(TpqReceiversError::UnknownAccount))
         }
-        Some(PqMoveError::Receivers(_)) => Some(PqMoveError::Proposal(
+        Some(TpqMoveError::Receivers(_)) => Some(TpqMoveError::Proposal(
             ProposalError::EphemeralAddressLinkability,
         )),
-        Some(PqMoveError::Proposal(_)) => Some(PqMoveError::Other(String::new())),
-        Some(PqMoveError::Other(_)) => None,
+        Some(TpqMoveError::Proposal(_)) => Some(TpqMoveError::Other(String::new())),
+        Some(TpqMoveError::Other(_)) => None,
     }
 }
 
-/// The variant after `error` in a walk over every variant of [`PqSpendError`], or `None` after the
+/// The variant after `error` in a walk over every variant of [`TpqSpendError`], or `None` after the
 /// last. The `match` has no wildcard, so a new variant does not compile until it has an arm here;
 /// give it its place in the walk, so its reason is compared with the Kotlin constants.
-fn next_pq_spend_error(error: Option<&PqSpendError>) -> Option<PqSpendError> {
+fn next_tpq_spend_error(error: Option<&TpqSpendError>) -> Option<TpqSpendError> {
     match error {
-        None => Some(PqSpendError::UnknownAccount),
-        Some(PqSpendError::UnknownAccount) => Some(PqSpendError::NoSeedDerivation),
-        Some(PqSpendError::NoSeedDerivation) => Some(PqSpendError::SeedMismatch),
-        Some(PqSpendError::SeedMismatch) => Some(PqSpendError::Derivation(DerivationError::Empty)),
-        Some(PqSpendError::Derivation(_)) => {
-            Some(PqSpendError::PqDerivation(PqDerivationError::InvalidSeed))
+        None => Some(TpqSpendError::UnknownAccount),
+        Some(TpqSpendError::UnknownAccount) => Some(TpqSpendError::NoSeedDerivation),
+        Some(TpqSpendError::NoSeedDerivation) => Some(TpqSpendError::SeedMismatch),
+        Some(TpqSpendError::SeedMismatch) => {
+            Some(TpqSpendError::Derivation(DerivationError::Empty))
         }
-        Some(PqSpendError::PqDerivation(_)) => Some(PqSpendError::PqKeyUnavailable),
-        Some(PqSpendError::PqKeyUnavailable) => Some(PqSpendError::PqSigningFailed),
-        Some(PqSpendError::PqSigningFailed) => {
-            Some(PqSpendError::Wallet(SqliteClientError::AccountUnknown))
+        Some(TpqSpendError::Derivation(_)) => {
+            Some(TpqSpendError::TpqDerivation(PqDerivationError::InvalidSeed))
         }
-        Some(PqSpendError::Wallet(_)) => None,
+        Some(TpqSpendError::TpqDerivation(_)) => Some(TpqSpendError::TpqKeyUnavailable),
+        Some(TpqSpendError::TpqKeyUnavailable) => Some(TpqSpendError::TpqSigningFailed),
+        Some(TpqSpendError::TpqSigningFailed) => {
+            Some(TpqSpendError::Wallet(SqliteClientError::AccountUnknown))
+        }
+        Some(TpqSpendError::Wallet(_)) => None,
     }
 }
 
@@ -199,32 +201,35 @@ fn kotlin_ctor_signature(source: &str, class: &str) -> String {
 }
 
 #[test]
-fn the_pq_move_draws_match_the_kotlin_draws() {
-    assert_eq!(kotlin_int_const(JNI_PQ_MOVE_DRAWS, "OMITTED"), DRAW_OMITTED);
-    assert_eq!(kotlin_int_const(JNI_PQ_MOVE_DRAWS, "ALL"), DRAW_ALL);
+fn the_tpq_move_draws_match_the_kotlin_draws() {
     assert_eq!(
-        kotlin_int_const(JNI_PQ_MOVE_DRAWS, "COUNT"),
+        kotlin_int_const(JNI_TPQ_MOVE_DRAWS, "OMITTED"),
+        DRAW_OMITTED
+    );
+    assert_eq!(kotlin_int_const(JNI_TPQ_MOVE_DRAWS, "ALL"), DRAW_ALL);
+    assert_eq!(
+        kotlin_int_const(JNI_TPQ_MOVE_DRAWS, "COUNT"),
         i64::try_from(DRAW_COUNT).unwrap()
     );
     assert_eq!(
         ["TRANSPARENT", "SAPLING", "ORCHARD", "IRONWOOD"]
-            .map(|pool| kotlin_int_const(JNI_PQ_MOVE_DRAWS, pool)),
+            .map(|pool| kotlin_int_const(JNI_TPQ_MOVE_DRAWS, pool)),
         [0, 1, 2, 3],
         "the draws are read in the order transparent, Sapling, Orchard, Ironwood"
     );
 }
 
 #[test]
-fn the_pq_move_reasons_match_the_kotlin_reasons() {
-    let rust = reasons(&walk(next_pq_move_error), PqMoveError::reason);
-    let mut kotlin = kotlin_string_consts(PQ_MOVE_REJECTED_EXCEPTION);
+fn the_tpq_move_reasons_match_the_kotlin_reasons() {
+    let rust = reasons(&walk(next_tpq_move_error), TpqMoveError::reason);
+    let mut kotlin = kotlin_string_consts(TPQ_MOVE_REJECTED_EXCEPTION);
     kotlin.sort();
     assert_eq!(rust, kotlin);
 }
 
 #[test]
-fn the_pq_spend_reasons_match_the_kotlin_reasons() {
-    let rust = reasons(&walk(next_pq_spend_error), PqSpendError::reason);
+fn the_tpq_spend_reasons_match_the_kotlin_reasons() {
+    let rust = reasons(&walk(next_tpq_spend_error), TpqSpendError::reason);
     let mut kotlin = kotlin_string_consts(SEED_SPEND_EXCEPTION);
     kotlin.sort();
     assert_eq!(rust, kotlin);

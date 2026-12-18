@@ -1,4 +1,4 @@
-//! Tests for [`super::propose_pq_move`], [`super::quote_pq_move`] and the reading of the draws
+//! Tests for [`super::propose_tpq_move`], [`super::quote_tpq_move`] and the reading of the draws
 //! the Kotlin SDK sends.
 //!
 //! The wallets are `zcash_client_backend`'s synthetic test wallets on a network where NU8 is
@@ -24,14 +24,14 @@ use zcash_protocol::{PoolType, consensus::BlockHeight};
 
 use super::*;
 use crate::{
-    pq_balance::PqTransparentBalance,
     proving::NoSaplingProver,
-    quantum_safe::{receivers::provision_pq_receivers, tests::network_with_nu8_at},
+    quantum_safe::{receivers::provision_tpq_receivers, tests::network_with_nu8_at},
     send_max::tests::{
         NOTE_VALUE, OVER_THE_ACTION_LIMIT, Received, TestProposal, TestWallet, nu8_network,
         wallet_with, wallet_with_orchard_notes_on,
     },
     system_rng,
+    tpq_balance::TpqBalance,
 };
 
 fn account(st: &TestWallet) -> AccountUuid {
@@ -47,7 +47,7 @@ fn provisioned(notes: &[Received]) -> TestWallet {
 fn provision(mut st: TestWallet) -> TestWallet {
     let account = account(&st);
     let seed = SecretVec::new(st.test_seed().unwrap().expose_secret().clone());
-    provision_pq_receivers(st.wallet_mut().db_mut(), &nu8_network(), account, seed).unwrap();
+    provision_tpq_receivers(st.wallet_mut().db_mut(), &nu8_network(), account, seed).unwrap();
     st
 }
 
@@ -66,12 +66,12 @@ fn exact(value: u64) -> Option<PqTransferAmount> {
     Some(PqTransferAmount::Exact(Zatoshis::const_from_u64(value)))
 }
 
-fn propose(st: &TestWallet, sources: PqTransferSources) -> Result<TestProposal, PqMoveError> {
-    propose_pq_move(st.wallet(), &nu8_network(), account(st), sources)
+fn propose(st: &TestWallet, sources: PqTransferSources) -> Result<TestProposal, TpqMoveError> {
+    propose_tpq_move(st.wallet(), &nu8_network(), account(st), sources)
 }
 
-fn quote(st: &TestWallet, sources: PqTransferSources) -> Result<Zatoshis, PqMoveError> {
-    quote_pq_move(st.wallet(), &nu8_network(), account(st), sources)
+fn quote(st: &TestWallet, sources: PqTransferSources) -> Result<Zatoshis, TpqMoveError> {
+    quote_tpq_move(st.wallet(), &nu8_network(), account(st), sources)
 }
 
 /// The account's own post-quantum receiver at key index zero, as an address.
@@ -197,7 +197,7 @@ fn a_whole_pool_moves_to_the_own_post_quantum_receiver() {
         .get_wallet_summary(ConfirmationsPolicy::MIN)
         .expect("a scanned wallet has a summary");
     let balance = summary.account_balances().get(&account(&st)).unwrap();
-    assert_eq!(PqTransparentBalance::of(balance).unwrap().spendable(), paid);
+    assert_eq!(TpqBalance::of(balance).unwrap().spendable(), paid);
     assert_eq!(balance.total(), paid, "nothing but the moved value is left");
 }
 
@@ -232,7 +232,7 @@ fn a_draw_below_the_fee_is_refused_but_priced() {
 
     let error = propose(&st, sources(None, exact(1_000))).unwrap_err();
 
-    assert!(matches!(error, PqMoveError::BelowFee), "{error:?}");
+    assert!(matches!(error, TpqMoveError::BelowFee), "{error:?}");
     assert_eq!(error.reason(), Some("below_fee"));
 }
 
@@ -245,7 +245,7 @@ fn a_draw_above_the_spendable_value_of_a_pool_names_the_pool() {
     assert!(
         matches!(
             error,
-            PqMoveError::ExceedsSpendable(MovePool::Shielded(ShieldedPool::Orchard))
+            TpqMoveError::ExceedsSpendable(MovePool::Shielded(ShieldedPool::Orchard))
         ),
         "{error:?}"
     );
@@ -255,7 +255,7 @@ fn a_draw_above_the_spendable_value_of_a_pool_names_the_pool() {
     assert!(
         matches!(
             quoted,
-            Err(PqMoveError::ExceedsSpendable(MovePool::Shielded(
+            Err(TpqMoveError::ExceedsSpendable(MovePool::Shielded(
                 ShieldedPool::Orchard
             )))
         ),
@@ -270,7 +270,7 @@ fn an_exact_transparent_draw_is_an_invalid_source() {
     let error = propose(&st, sources(exact(1_000), None)).unwrap_err();
 
     assert!(
-        matches!(error, PqMoveError::InvalidSource(MovePool::Transparent)),
+        matches!(error, TpqMoveError::InvalidSource(MovePool::Transparent)),
         "{error:?}"
     );
     assert_eq!(error.reason(), Some("invalid_source"));
@@ -285,9 +285,9 @@ fn the_move_is_not_available_before_nu8() {
     let network = network_with_nu8_at(None);
 
     let error =
-        propose_pq_move(st.wallet(), &network, account(&st), sources(None, all())).unwrap_err();
+        propose_tpq_move(st.wallet(), &network, account(&st), sources(None, all())).unwrap_err();
 
-    assert!(matches!(error, PqMoveError::NotAvailable), "{error:?}");
+    assert!(matches!(error, TpqMoveError::NotAvailable), "{error:?}");
     assert_eq!(error.reason(), Some("not_active"));
 }
 
@@ -297,9 +297,9 @@ fn an_unknown_account_is_an_error() {
     let unknown = AccountUuid::from_uuid(uuid::Uuid::from_bytes([9; 16]));
 
     let error =
-        propose_pq_move(st.wallet(), &nu8_network(), unknown, sources(None, all())).unwrap_err();
+        propose_tpq_move(st.wallet(), &nu8_network(), unknown, sources(None, all())).unwrap_err();
 
-    assert!(matches!(error, PqMoveError::UnknownAccount), "{error:?}");
+    assert!(matches!(error, TpqMoveError::UnknownAccount), "{error:?}");
     assert_eq!(error.reason(), None, "reported as the generic exception");
 }
 
@@ -316,7 +316,7 @@ type TestError = DataApiError<
 fn a_wallet_that_must_scan_is_sync_required() {
     let error = classify(TestError::ScanRequired);
 
-    assert!(matches!(error, PqMoveError::SyncRequired), "{error:?}");
+    assert!(matches!(error, TpqMoveError::SyncRequired), "{error:?}");
     assert_eq!(error.reason(), Some("sync_required"));
 }
 
@@ -326,7 +326,7 @@ fn an_ephemeral_address_link_is_a_mixed_selection() {
         ProposalError::EphemeralAddressLinkability,
     ));
 
-    assert!(matches!(error, PqMoveError::MixedInputs(_)), "{error:?}");
+    assert!(matches!(error, TpqMoveError::MixedInputs(_)), "{error:?}");
     assert_eq!(error.reason(), Some("mixed_inputs"));
 }
 
@@ -339,7 +339,7 @@ fn a_dust_payment_is_below_the_fee() {
         },
     ));
 
-    assert!(matches!(error, PqMoveError::BelowFee), "{error:?}");
+    assert!(matches!(error, TpqMoveError::BelowFee), "{error:?}");
 }
 
 #[test]
@@ -351,7 +351,7 @@ fn a_transaction_version_the_target_height_cannot_carry_is_not_available() {
         branch,
     )));
 
-    assert!(matches!(error, PqMoveError::NotAvailable), "{error:?}");
+    assert!(matches!(error, TpqMoveError::NotAvailable), "{error:?}");
 }
 
 #[test]
@@ -360,7 +360,7 @@ fn an_account_without_an_ironwood_receiver_for_change_cannot_move() {
         ProposalError::PqTransferNoIronwoodReceiver,
     ));
 
-    assert!(matches!(error, PqMoveError::NotAvailable), "{error:?}");
+    assert!(matches!(error, TpqMoveError::NotAvailable), "{error:?}");
     assert_eq!(error.reason(), Some("not_active"));
 }
 
@@ -374,7 +374,7 @@ fn a_move_that_does_not_fit_in_a_block_is_too_large() {
         ironwood_input_count: 5_000,
     }));
 
-    assert!(matches!(error, PqMoveError::TooLarge(_)), "{error:?}");
+    assert!(matches!(error, TpqMoveError::TooLarge(_)), "{error:?}");
     assert_eq!(error.reason(), Some("too_large"));
     assert_eq!(error.pool(), None);
 }
@@ -390,11 +390,11 @@ fn a_move_over_a_zip_218_action_limit_is_too_large() {
     ));
 
     let error = propose(&st, sources(None, all())).expect_err("the move is refused");
-    assert!(matches!(error, PqMoveError::TooLarge(_)), "{error:?}");
+    assert!(matches!(error, TpqMoveError::TooLarge(_)), "{error:?}");
     assert_eq!(error.reason(), Some("too_large"));
 
     let error = quote(&st, sources(None, all())).expect_err("the quote is refused");
-    assert!(matches!(error, PqMoveError::TooLarge(_)), "{error:?}");
+    assert!(matches!(error, TpqMoveError::TooLarge(_)), "{error:?}");
 }
 
 /// The classification of an upstream ZIP 218 refusal, as a move proposed by another path would
@@ -409,7 +409,7 @@ fn a_move_over_a_zip_218_action_limit_is_classified_as_too_large() {
         ProposalError::ShieldedActionLimitExceeded(exceeded),
     ));
 
-    assert!(matches!(error, PqMoveError::TooLarge(_)), "{error:?}");
+    assert!(matches!(error, TpqMoveError::TooLarge(_)), "{error:?}");
     assert_eq!(error.reason(), Some("too_large"));
 }
 
@@ -422,7 +422,7 @@ fn an_incomplete_shielding_stays_generic() {
     assert!(
         matches!(
             error,
-            PqMoveError::Proposal(ProposalError::ShieldingIncomplete { .. })
+            TpqMoveError::Proposal(ProposalError::ShieldingIncomplete { .. })
         ),
         "{error:?}"
     );

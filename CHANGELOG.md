@@ -11,28 +11,28 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `Zip317.marginalFee(network, targetHeight)` and `Zip317.minimumFee(network, targetHeight)`: the ZIP 317 marginal
   and minimum fee for a transaction expected to be mined at `targetHeight` on `network`, from librustzcash. For a
   transaction built now, pass the block after the chain tip. They follow the ZIP 2009 fee reduction.
-- `Zip317.pqCoinSpendFee(network, targetHeight)`: the ZIP 317 fee of a transaction that spends one post-quantum
+- `Zip317.tpqCoinSpendFee(network, targetHeight)`: the ZIP 317 fee of a transaction that spends one post-quantum
   transparent coin with a single-key body in full to one transparent address, from librustzcash's own PQ input size
   and fee rule: 53 logical actions before NU8, so 265,000 zatoshi before the ZIP 2009 fee reduction and 53,000 from
   it, and 10 logical actions (10,000 zatoshi) from the NU8 activation height, where ZIP 317 Revision 3 counts a PQ
   input byte as one fifth of a legacy input byte. A shielded destination or shielded change costs more and is not
   priced. It fails like `Zip317.marginalFee(network, targetHeight)`.
-- Post-quantum (PQ) transparent migration on `Synchronizer`: `getPqTransparentAddress(account)` (nullable) and
-  `proposePqMigration(account, sources)`, which moves funds of an account to its own PQ transparent address in one
-  transaction. `sources` maps each pool to `PqDraw.All` or `PqDraw.Amount`; submit the returned `Proposal` with
+- Post-quantum (PQ) transparent migration on `Synchronizer`: `getTPQAddress(account)` (nullable) and
+  `proposeTPQMigration(account, sources)`, which moves funds of an account to its own PQ transparent address in one
+  transaction. `sources` maps each pool to `TPQDraw.All` or `TPQDraw.Amount`; submit the returned `Proposal` with
   `createProposedTransactions` (no hardware-wallet path). Both have defaults, so other `Synchronizer`
-  implementations keep compiling; the default of `proposePqMigration` throws
-  `TransactionEncoderException.PqMigrationNotActiveException`. `SdkSynchronizer` builds the move with librustzcash
+  implementations keep compiling; the default of `proposeTPQMigration` throws
+  `TransactionEncoderException.TPQMigrationNotActiveException`. `SdkSynchronizer` builds the move with librustzcash
   (https://github.com/zcash/librustzcash/pull/3679) while it is available for the account (`getQuantumSafeConditions`
   all hold and the receivers are provisioned): one version 7 transaction that pays the account's post-quantum receiver
-  at index 0, with the fee taken from that payment and the change of a partial shielded move in Ironwood. `PqDraw.All`
+  at index 0, with the fee taken from that payment and the change of a partial shielded move in Ironwood. `TPQDraw.All`
   moves everything spendable in its pool. Submit it with `createProposedTransactions(proposal, account, seed)`, which
   derives the account's keys from the seed. Refusals arrive as the documented `TransactionEncoderException`s;
   `ProposalSyncRequiredException` also while the account's balance is not known yet, `ProposalTooLargeException` for a
   move whose transaction would not fit in a block, and any other failure as `ProposalFromParametersException`. The
-  transparent pool offers only its confirmed, unlocked and mature funds to the move. `SlipstreamSynchronizer` still throws `PqMigrationNotActiveException`.
+  transparent pool offers only its confirmed, unlocked and mature funds to the move. `SlipstreamSynchronizer` still throws `TPQMigrationNotActiveException`.
   `PqMockSynchronizer` stands in for development and uses the wrapped synchronizer's PQ address when there is one. On mainnet `PqMockSynchronizer` fakes
-  nothing: `getPqTransparentAddress`, `proposePqMigration`, `getPqMoveFee`, `provisionPqReceivers` and
+  nothing: `getTPQAddress`, `proposeTPQMigration`, `getTPQMoveFee`, `provisionTPQReceivers` and
   `getQuantumSafeConditions` are answered by the wrapped synchronizer, and its `demoTransparent` balance is not added
   there either.
   `docs/pq-core-dependencies.md` lists what core must deliver.
@@ -58,26 +58,26 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   synchronizer (so hardware-wallet and view-only accounts are not movable); when the wrapped synchronizer cannot
   answer, it reports the account as not derived from the seed. On mainnet it returns the wrapped synchronizer's
   conditions.
-- `Synchronizer.provisionPqReceivers(account, seed: FirstClassByteArray)` stores the account's post-quantum receivers,
-  derived under ZIP 333 from the seed the account came from; `getPqTransparentAddress` needs it to have run first.
+- `Synchronizer.provisionTPQReceivers(account, seed: FirstClassByteArray)` stores the account's post-quantum receivers,
+  derived under ZIP 333 from the seed the account came from; `getTPQAddress` needs it to have run first.
   Calling it again is harmless, and the receivers are stored atomically: a failed call stores nothing. The seed is not
   kept; do not log it either: `FirstClassByteArray.toString()` prints every byte as hex. While the move is not
-  available for the account (`getQuantumSafeConditions` does not all hold), `getPqTransparentAddress` answers `null` and `provisionPqReceivers` throws
-  `TransactionEncoderException.PqMigrationNotActiveException`. `SlipstreamSynchronizer` always does;
+  available for the account (`getQuantumSafeConditions` does not all hold), `getTPQAddress` answers `null` and `provisionTPQReceivers` throws
+  `TransactionEncoderException.TPQMigrationNotActiveException`. `SlipstreamSynchronizer` always does;
   `PqMockSynchronizer` succeeds and stores nothing, except on mainnet, where it calls the wrapped synchronizer. Once the move is available,
-  `provisionPqReceivers` throws `RustLayerException.ProvisionPqReceiversException` for a seed the account was not
-  derived from or a wallet failure, and `getPqTransparentAddress`, declared
+  `provisionTPQReceivers` throws `RustLayerException.ProvisionTPQReceiversException` for a seed the account was not
+  derived from or a wallet failure, and `getTPQAddress`, declared
   `@Throws(RustLayerException.GetAddressException::class)`, throws `GetAddressException` for a wallet failure.
-  `getQuantumSafeConditions` and `provisionPqReceivers` have defaults that throw `PqMigrationNotActiveException`, so
+  `getQuantumSafeConditions` and `provisionTPQReceivers` have defaults that throw `TPQMigrationNotActiveException`, so
   other `Synchronizer` implementations keep compiling.
-- `Synchronizer.getPqMoveFee(account, sources: Map<TransactionPool, PqDraw>): Zatoshi` returns the fee
-  `proposePqMigration` would charge for the same sources and amounts, without building a proposal, also for amounts
+- `Synchronizer.getTPQMoveFee(account, sources: Map<TransactionPool, TPQDraw>): Zatoshi` returns the fee
+  `proposeTPQMigration` would charge for the same sources and amounts, without building a proposal, also for amounts
   below that fee. It can differ between pools and amounts, so price exactly what the app shows or proposes. `sources`
-  is checked, and the call throws, like `proposePqMigration`, except for an amount below the fee. The default throws
-  `TransactionEncoderException.PqMigrationNotActiveException`. `SdkSynchronizer` prices the move with librustzcash
+  is checked, and the call throws, like `proposeTPQMigration`, except for an amount below the fee. The default throws
+  `TransactionEncoderException.TPQMigrationNotActiveException`. `SdkSynchronizer` prices the move with librustzcash
   while it is available for the account; `SlipstreamSynchronizer` throws it for every account. `PqMockSynchronizer`
   answers its proposal's fee.
-- `AccountBalance.pqTransparent` (`PqTransparentBalance`), `TransactionOverview.pqTransparentReceived`,
+- `AccountBalance.tpq` (`TPQBalance`), `TransactionOverview.tpqReceived`,
   `Proposal.amountDrawnFrom(pool)` and `Proposal.changeAmount()`. The new constructor parameters default, so existing
   calls keep compiling.
 - `AccountBalance.unshieldedSpendable` (nullable): the confirmed, unlocked and mature part of `unshielded`, the most a
@@ -85,23 +85,23 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `unshielded`, which counts unconfirmed and immature coins too. It is `null` while not known (a balance built without
   it, a Slipstream wallet that is recovering or whose chain tip is not verified yet), and a move that draws from the
   transparent pool then fails with `TransactionEncoderException.ProposalSyncRequiredException` instead of
-  `PqMigrationNothingSelectedException`. `SdkSynchronizer` and `SlipstreamSynchronizer` fill it. The constructor
+  `TPQMigrationNothingSelectedException`. `SdkSynchronizer` and `SlipstreamSynchronizer` fill it. The constructor
   parameter defaults to `null`, so existing calls keep compiling.
 - `ZcashNetwork.nu8ActivationHeight`, read from the consensus rules of the linked librustzcash: 3,685,000 on
   mainnet and 4,726,000 on testnet, and null on a custom network or while the native library is not loaded. It is a property, not a constructor parameter, so the constructor keeps its four parameters. Also
   `ZcashNetwork.NU8_CONSENSUS_BRANCH_ID`.
-- `Synchronizer.supportsPqSpending`: the hook for the warning before a payment spends PQ transparent funds. It is
+- `Synchronizer.supportsTPQSpending`: the hook for the warning before a payment spends PQ transparent funds. It is
   `true` for `SdkSynchronizer` and `SlipstreamSynchronizer` (see the PQ spending entry under Changed) and `false` by
   default. For a payment proposal of an account derived from the seed,
   `Proposal.amountDrawnFrom(TransactionPool.TRANSPARENT)` is its post-quantum draw.
 - `TransactionEncoderException.SeedMismatchException`, `AccountNotSeedDerivedException`,
-  `PqSpendingKeyUnavailableException` and `PqSigningFailedException`: the typed failures of
+  `TPQSpendingKeyUnavailableException` and `TPQSigningFailedException`: the typed failures of
   `createProposedTransactions(proposal, account, seed)` when the seed is not the account's (also for a Ledger or
   Keystone account, which records the hardware wallet's seed), the account records no derivation from a seed (a
   view-only account), a post-quantum coin of the proposal has no key the seed derives, or the post-quantum signer
   fails. None of them carries the seed. `SlipstreamSynchronizer` and its `Broadcaster` throw the same typed
   exceptions.
-- `TransactionEncoderException.PqMigration*Exception` for the typed failures of a PQ migration proposal.
+- `TransactionEncoderException.TPQMigration*Exception` for the typed failures of a PQ migration proposal.
 - `WalletAddress.PqTransparent` wraps an encoded post-quantum transparent address (not validated yet).
 - `RustLayerException.SingleUseAddressGapLimitReachedException`: `Synchronizer.getSingleUseTransparentAddress` throws
   it when the account has reached its gap limit of single-use addresses, so the app can tell the user to wait for
@@ -112,7 +112,7 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and so does a zero payment to a recipient paid only through a transparent output, which consensus forbids (that
   one used to fail with the generic proposal exception). Thrown by `proposeTransfer`, `proposeSendMax` and
   `proposeFulfillingPaymentUri`. Neither the amount nor the recipient is in the message.
-- `Synchronizer.isPqTransparentAddress(address)`: `true` when the wallet pays `address` through a post-quantum
+- `Synchronizer.isTPQAddress(address)`: `true` when the wallet pays `address` through a post-quantum
   (ZIP 333) output, that is a unified address for the synchronizer's network with a post-quantum P2SH receiver and
   neither an Orchard nor a Sapling receiver (an address that also has an Orchard receiver is paid to Orchard, or
   Ironwood once it is active). It is a pure check of the address, does not throw for text that is not an address
@@ -125,7 +125,7 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   librustzcash applies when it refuses one (`ZcashAddress::can_receive_memo`): a Sapling address, or a unified address
   for the synchronizer's network with a Sapling or an Orchard receiver. A unified address whose receivers are all
   transparent, post-quantum or of an unknown type cannot, so a revision 2 transparent-only `tu…` address is refused a
-  memo although `isPqTransparentAddress` returns `false` for it; decide whether to offer a memo with this check. It is
+  memo although `isTPQAddress` returns `false` for it; decide whether to offer a memo with this check. It is
   a pure check of the address and does not throw for text that is not an address for the network (it returns
   `false`). `SdkSynchronizer` and `SlipstreamSynchronizer` answer from the Rust backend, `PqMockSynchronizer` asks the
   synchronizer it wraps, and the interface default returns `true` so other implementations keep compiling.
@@ -239,6 +239,23 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   which is more than transactions pay now. Use `Zip317.marginalFee(network, targetHeight)`.
 
 ### Changed
+- **Breaking: the post-quantum transparent API added in this cycle is renamed to the `TPQ` prefix** (`tpq` at the start
+  of a member). None of these names is in a released version. Old to new:
+  - Types: `PqTransparentBalance` to `TPQBalance`, `PqDraw` to `TPQDraw`, `WalletAddress.PqTransparent` to
+    `WalletAddress.TPQ`, `TransactionPool.PQ_TRANSPARENT` to `TransactionPool.TPQ`.
+  - Exceptions: `TransactionEncoderException.PqMigrationNotActiveException`, `PqMigrationNothingSelectedException`,
+    `PqMigrationInvalidSourceException`, `PqMigrationAmountExceedsSpendableException`,
+    `PqMigrationAmountBelowFeeException`, `PqMigrationMixedInputsUnsupportedException`,
+    `PqSpendingKeyUnavailableException` and `PqSigningFailedException` to the same names with `TPQ` for `Pq`;
+    `RustLayerException.ProvisionPqReceiversException` to `ProvisionTPQReceiversException`.
+  - `Synchronizer`: `getPqTransparentAddress` to `getTPQAddress`, `isPqTransparentAddress` to `isTPQAddress`,
+    `provisionPqReceivers` to `provisionTPQReceivers`, `proposePqMigration` to `proposeTPQMigration`, `getPqMoveFee` to
+    `getTPQMoveFee`, `supportsPqSpending` to `supportsTPQSpending`.
+  - Members: `AccountBalance.pqTransparent` to `tpq`, `TransactionOverview.pqTransparentReceived` to `tpqReceived`,
+    `Zip317.pqCoinSpendFee` to `tpqCoinSpendFee`, `SlipstreamAccountBalance.pqTransparentSpendable` and
+    `pqTransparentPending` to `tpqSpendable` and `tpqPending`.
+  Persisted and wire names do not change: the `pq_received` column, the reason strings of the rejections and the
+  lightwalletd fields keep their values.
 - Transfer, send-max, shielding and PQ move proposals are bounded by librustzcash's relay limit of 320,000 bytes
   (`MaxTransactionSize::default()`, ZIP 273) when proposed, not only by the block size. A proposal the mempool would
   refuse is now rejected as too large before the user confirms. The PQ move also lets librustzcash reselect its sources
@@ -272,32 +289,32 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `send(seed, account, send)`.
 - Payments proposed by `SdkSynchronizer` and `SlipstreamSynchronizer` for an account derived from the wallet's seed
   may now spend the account's post-quantum transparent coins after its shielded funds
-  (`TransparentSpendPolicy::any_account_pq_receiver`), so `supportsPqSpending` is `true` for both. A proposal for a
+  (`TransparentSpendPolicy::any_account_pq_receiver`), so `supportsTPQSpending` is `true` for both. A proposal for a
   hardware-wallet or view-only account never selects them. `proposeSendMax` still spends shielded funds only.
   librustzcash now provisions the post-quantum receivers itself, and registers the spending key of each: when an
   account is created from the seed, and whenever the wallet database is opened with the seed, on every network
   (`SdkSynchronizer` and `SlipstreamSynchronizer` open it with the seed whenever their setup carries one), which also
   registers the key of a stored receiver that has none, such as the receiver at index 0 an earlier build stored; a
   failure there is logged and never stops the wallet opening. librustzcash requests no post-quantum history below
-  NU8, and the PQ address and the move stay unavailable until NU8 is active. `provisionPqReceivers` runs the
+  NU8, and the PQ address and the move stay unavailable until NU8 is active. `provisionTPQReceivers` runs the
   same provisioning on demand, including the key of the receiver at index 0 that a wallet provisioned by an earlier
   build of this SDK holds without it; until then those coins are not selected, so call it once after the update, for
   example when the wallet is unlocked, if the wallet is not opened with the seed. It derives nothing when
   nothing is missing, so calling it on every unlock is cheap. `createProposedTransactions(proposal, account, seed)`
   no longer registers a missing key; it signs with every key the wallet registered for the account.
   `proposeSendMax` and shielding never include post-quantum funds.
-- `SdkSynchronizer` and `SlipstreamSynchronizer` now fill `TransactionOverview.pqTransparentReceived` from
+- `SdkSynchronizer` and `SlipstreamSynchronizer` now fill `TransactionOverview.tpqReceived` from
   librustzcash's `v_transactions.pq_received`: the value of the post-quantum transparent coins the transaction paid to
   the account's own post-quantum receivers, so a move to post-quantum is no longer reported as an ordinary shielded
   send. It is `null` for a transaction that paid none. Before, only `PqMockSynchronizer` filled it.
 - `TransactionPool` has a new `PQ_TRANSPARENT` value, so an exhaustive `when` over it needs a branch.
 - `RustLayerException` has new subclasses, `SingleUseAddressGapLimitReachedException`,
-  `QuantumSafeConditionsException` and `ProvisionPqReceiversException`, so an exhaustive `when` over it stops
+  `QuantumSafeConditionsException` and `ProvisionTPQReceiversException`, so an exhaustive `when` over it stops
   compiling until the new cases are handled.
   Code that catches `GetAddressException` from `Synchronizer.getSingleUseTransparentAddress` no longer sees a reached
   gap limit: catch the new exception for it.
 - **Breaking: `SlipstreamAccountBalance` (`com.zodl.slipstream.model`) has two new required `Long` parameters,
-  `pqTransparentSpendable` and `pqTransparentPending`,** the post-quantum transparent value the engine reports apart
+  `tpqSpendable` and `tpqPending`,** the post-quantum transparent value the engine reports apart
   from `unshielded`. They have no defaults, so code that constructs one must pass both; this breaks source and binary
   compatibility for it.
 - **Breaking: `SlipstreamAccountBalance` (`com.zodl.slipstream.model`) has a new required last `Long` parameter,
@@ -309,18 +326,18 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `[patch.crates-io]` git revisions built against the same releases (`backend-lib/Cargo.toml` is the source of truth
   for the revisions). `zcash_client_sqlite` is built with its `pq-transparent` feature. While that patch block exists
   this state must not be released. The librustzcash crates now carry ZIP 333 post-quantum transparent key derivation, which
-  `provisionPqReceivers` uses. The move also brings:
+  `provisionTPQReceivers` uses. The move also brings:
   - Four wallet database migrations from upstream, `address_reservation_expiry`, `transparent_utxo_queue_backfill`,
     `pq_external_addresses` (the addresses table admits post-quantum receivers) and `pq_transparent_coins` (the
     transparent outputs table admits post-quantum coins), run on the first open. Like the earlier one they are
     irreversible: older builds can no longer open a database a build with them has opened.
   - The wallet stores the coins paid to the account's post-quantum transparent receivers.
-    `SdkSynchronizer` and `SlipstreamSynchronizer` report them in `AccountBalance.pqTransparent` and leave them out of
+    `SdkSynchronizer` and `SlipstreamSynchronizer` report them in `AccountBalance.tpq` and leave them out of
     `AccountBalance.unshielded`, so each coin counts once, as transparent and spendable funds, and never as funds to
     shield: `proposeShielding` shields only the funds at P2PKH and P2SH receivers. The figures are librustzcash's, read
-    as a payment selects coins: a post-quantum coin counts as `pqTransparent.spendable` once it has the confirmations
+    as a payment selects coins: a post-quantum coin counts as `tpq.spendable` once it has the confirmations
     the default policy requires of it, no proposal locks it and the wallet holds the spending key of its receiver;
-    every other post-quantum coin counts as `pqTransparent.pending`. A Quantum Safe move pays the account itself: its
+    every other post-quantum coin counts as `tpq.pending`. A Quantum Safe move pays the account itself: its
     transaction spends an output of the receiving account, so the coin it creates is change and becomes spendable at
     the trusted count (3); only a coin received from someone else waits for the untrusted count (10). `SlipstreamSynchronizer`
     moves the spendable part to pending while the chain tip is stale, as it does for the shielded pools. A post-quantum coin
@@ -354,7 +371,7 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     with `TransactionEncoderException.ProposalTooLargeException`, as a transaction too large for a block does; creating
     the transactions or a PCZT from one keeps its generic exception, with the reason that
     `proposalTooLargeReason()` finds attached. librustzcash also checks the limits, and the block size, when
-    proposing a send-max or a move to the PQ address, so `proposeSendMax`, `proposePqMigration` and `getPqMoveFee`
+    proposing a send-max or a move to the PQ address, so `proposeSendMax`, `proposeTPQMigration` and `getTPQMoveFee`
     throw `ProposalTooLargeException` for one over a limit too, rather than failing only when its transaction is
     created.
   - Unified addresses whose only receiver is post-quantum: after NU8 a send and a Send Max to one are paid in a
@@ -482,12 +499,12 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   certificate checks are unchanged. Nothing to change at a call site. Native code that shares the process and builds its own rustls 0.23 client on the process-wide
   default now gets this provider.
 - The native library is larger with the engine update, the aws-lc-rs cryptography included (stripped, per ABI): arm64-v8a +2.7 MiB, armeabi-v7a +1.5 MiB, x86 +2.2 MiB, x86_64 +3.6 MiB.
-- `SlipstreamSynchronizer` implements `getPqTransparentAddress`, `provisionPqReceivers`, `proposePqMigration` and
-  `getPqMoveFee`, the way `SdkSynchronizer` does, on the backend's `getPqTransparentAddress`, `provisionPqReceivers`,
-  `proposePqMove` and `getPqMoveFee`. It did not override them before, so an app that syncs through Slipstream got the
-  interface defaults: no PQ address, and `PqMigrationNotActiveException` for the move. The Quantum Safe conditions
+- `SlipstreamSynchronizer` implements `getTPQAddress`, `provisionTPQReceivers`, `proposeTPQMigration` and
+  `getTPQMoveFee`, the way `SdkSynchronizer` does, on the backend's `getTPQAddress`, `provisionTPQReceivers`,
+  `proposeTPQMove` and `getTPQMoveFee`. It did not override them before, so an app that syncs through Slipstream got the
+  interface defaults: no PQ address, and `TPQMigrationNotActiveException` for the move. The Quantum Safe conditions
   gate all four, and the move checks its sources against the account's balances before the
-  backend call. The mapping of the backend's `PqMoveRejectedException` to the typed exceptions is shared by both
+  backend call. The mapping of the backend's `TPQMoveRejectedException` to the typed exceptions is shared by both
   synchronizers.
 
 ### Fixed
@@ -497,10 +514,10 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   compares the threshold with the funds a shielding transaction can spend at each address: unconfirmed funds
   included, but not locked funds, immature coinbase outputs or outputs worth no more than the marginal fee.
   `AccountBalance.unshielded` is unchanged.
-- `SlipstreamSynchronizer.proposePqMigration` and `getPqMoveFee` checked a transparent source against the whole
-  unshielded balance, immature and unconfirmed coins included, which the move does not select. A `PqDraw.All` from
+- `SlipstreamSynchronizer.proposeTPQMigration` and `getTPQMoveFee` checked a transparent source against the whole
+  unshielded balance, immature and unconfirmed coins included, which the move does not select. A `TPQDraw.All` from
   the transparent pool of a wallet whose transparent coins are not spendable yet reached the backend instead of
-  failing with `PqMigrationNothingSelectedException`. They now check it against the confirmed, unlocked and mature
+  failing with `TPQMigrationNothingSelectedException`. They now check it against the confirmed, unlocked and mature
   coins, read from the backend's wallet summary, as `SdkSynchronizer` does; a failed read of that summary is
   `ProposalSyncRequiredException`.
 - Submitting a transaction checked its consensus branch against the NU7 boundary only. Past the testnet NU8

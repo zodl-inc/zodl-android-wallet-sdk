@@ -48,9 +48,9 @@ interface Broadcaster {
      *         was derived from.
      * @throws TransactionEncoderException.AccountNotSeedDerivedException if [account] records no
      *         derivation from a seed.
-     * @throws TransactionEncoderException.PqSpendingKeyUnavailableException if a post-quantum coin
+     * @throws TransactionEncoderException.TPQSpendingKeyUnavailableException if a post-quantum coin
      *         of the proposal has no key the seed can sign it with.
-     * @throws TransactionEncoderException.PqSigningFailedException if signing a post-quantum coin
+     * @throws TransactionEncoderException.TPQSigningFailedException if signing a post-quantum coin
      *         failed.
      * @throws TransactionEncoderException.TransactionNotCreatedException if the transactions
      *         could not be created for another reason.

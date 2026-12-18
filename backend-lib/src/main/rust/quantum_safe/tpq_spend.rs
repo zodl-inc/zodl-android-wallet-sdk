@@ -56,7 +56,7 @@ pub(crate) fn spend_policy(source: &AccountSource) -> SpendPolicy {
 /// No variant and no message carries the seed, a key or an outpoint.
 #[derive(Debug)]
 #[non_exhaustive]
-pub(crate) enum PqSpendError {
+pub(crate) enum TpqSpendError {
     /// The wallet has no such account.
     UnknownAccount,
     /// The account records no derivation from a seed, so no seed derives its keys.
@@ -66,17 +66,17 @@ pub(crate) enum PqSpendError {
     /// ZIP 32 refused to derive the account's unified spending key.
     Derivation(DerivationError),
     /// ZIP 333 refused to derive the account's post-quantum signer.
-    PqDerivation(PqDerivationError),
+    TpqDerivation(PqDerivationError),
     /// A post-quantum coin of the proposal has no key the signer could sign it with: the wallet
     /// holds no spending data for it, or its key is not the one the seed derives.
-    PqKeyUnavailable,
+    TpqKeyUnavailable,
     /// The post-quantum signer failed while signing.
-    PqSigningFailed,
+    TpqSigningFailed,
     /// The wallet could not be read.
     Wallet(SqliteClientError),
 }
 
-impl PqSpendError {
+impl TpqSpendError {
     /// The stable category the Kotlin `SeedSpendException.reason` carries for this failure, or
     /// `None` for a failure reported as the generic exception.
     ///
@@ -85,11 +85,11 @@ impl PqSpendError {
         match self {
             Self::NoSeedDerivation => Some("no_seed_derivation"),
             Self::SeedMismatch => Some("seed_mismatch"),
-            Self::PqKeyUnavailable => Some("pq_key_unavailable"),
-            Self::PqSigningFailed => Some("pq_signing_failed"),
+            Self::TpqKeyUnavailable => Some("pq_key_unavailable"),
+            Self::TpqSigningFailed => Some("pq_signing_failed"),
             Self::UnknownAccount
             | Self::Derivation(_)
-            | Self::PqDerivation(_)
+            | Self::TpqDerivation(_)
             | Self::Wallet(_) => None,
         }
     }
@@ -105,17 +105,17 @@ impl PqSpendError {
         match error {
             DataApiError::PqSpendingDataUnavailable(_)
             | DataApiError::PqSignerNotConfigured
-            | DataApiError::PqSigningKeyUnavailable(_) => Some(Self::PqKeyUnavailable),
+            | DataApiError::PqSigningKeyUnavailable(_) => Some(Self::TpqKeyUnavailable),
             DataApiError::PqSigner(error) => match error.downcast_ref::<PqSignError>() {
-                Some(PqSignError::KeyMismatch) => Some(Self::PqKeyUnavailable),
-                _ => Some(Self::PqSigningFailed),
+                Some(PqSignError::KeyMismatch) => Some(Self::TpqKeyUnavailable),
+                _ => Some(Self::TpqSigningFailed),
             },
             _ => None,
         }
     }
 }
 
-impl fmt::Display for PqSpendError {
+impl fmt::Display for TpqSpendError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::UnknownAccount => f.write_str("The wallet has no such account."),
@@ -126,13 +126,13 @@ impl fmt::Display for PqSpendError {
                 f.write_str("The seed is not the one the account was derived from.")
             }
             Self::Derivation(e) => write!(f, "Unable to derive a key of the account: {e}"),
-            Self::PqDerivation(e) => {
+            Self::TpqDerivation(e) => {
                 write!(f, "Unable to derive a post-quantum key of the account: {e}")
             }
-            Self::PqKeyUnavailable => f.write_str(
+            Self::TpqKeyUnavailable => f.write_str(
                 "A post-quantum coin of the proposal has no key the wallet's seed can sign it with.",
             ),
-            Self::PqSigningFailed => {
+            Self::TpqSigningFailed => {
                 f.write_str("The post-quantum signer failed to sign the transaction.")
             }
             Self::Wallet(e) => write!(f, "Error while reading the account: {e}"),
@@ -140,7 +140,7 @@ impl fmt::Display for PqSpendError {
     }
 }
 
-impl std::error::Error for PqSpendError {
+impl std::error::Error for TpqSpendError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Wallet(e) => Some(e),
@@ -149,7 +149,7 @@ impl std::error::Error for PqSpendError {
     }
 }
 
-impl From<SqliteClientError> for PqSpendError {
+impl From<SqliteClientError> for TpqSpendError {
     fn from(e: SqliteClientError) -> Self {
         match e {
             SqliteClientError::AccountUnknown => Self::UnknownAccount,
@@ -158,15 +158,15 @@ impl From<SqliteClientError> for PqSpendError {
     }
 }
 
-impl From<rusqlite::Error> for PqSpendError {
+impl From<rusqlite::Error> for TpqSpendError {
     fn from(e: rusqlite::Error) -> Self {
         Self::Wallet(SqliteClientError::DbError(e))
     }
 }
 
-impl From<PqDerivationError> for PqSpendError {
+impl From<PqDerivationError> for TpqSpendError {
     fn from(e: PqDerivationError) -> Self {
-        Self::PqDerivation(e)
+        Self::TpqDerivation(e)
     }
 }
 
@@ -189,7 +189,7 @@ impl From<PqDerivationError> for PqSpendError {
 /// `PqSigningKeyUnavailable`, as `zcash_client_backend` reports it. Errors: `UnknownAccount`,
 /// `NoSeedDerivation` for an account with no recorded seed derivation, `SeedMismatch` for a seed
 /// whose fingerprint is not the account's (including a seed of a length ZIP 32 gives no
-/// fingerprint), `Derivation`, `PqDerivation` or `Wallet`.
+/// fingerprint), `Derivation`, `TpqDerivation` or `Wallet`.
 ///
 /// Side effects: None. The signer derives each key when it signs, and refuses a key whose public
 /// key is not the registered one.
@@ -198,26 +198,26 @@ pub(crate) fn spending_keys<DbT, P>(
     params: &P,
     account: AccountUuid,
     seed: SecretVec<u8>,
-) -> Result<SpendingKeys, PqSpendError>
+) -> Result<SpendingKeys, TpqSpendError>
 where
     DbT: WalletRead<AccountId = AccountUuid, Error = SqliteClientError>,
     P: Parameters,
 {
     let derivation = db
         .get_account(account)?
-        .ok_or(PqSpendError::UnknownAccount)?
+        .ok_or(TpqSpendError::UnknownAccount)?
         .source()
         .key_derivation()
         .cloned()
-        .ok_or(PqSpendError::NoSeedDerivation)?;
+        .ok_or(TpqSpendError::NoSeedDerivation)?;
     if SeedFingerprint::from_seed(seed.expose_secret()).as_ref()
         != Some(derivation.seed_fingerprint())
     {
-        return Err(PqSpendError::SeedMismatch);
+        return Err(TpqSpendError::SeedMismatch);
     }
     let usk =
         UnifiedSpendingKey::from_seed(params, seed.expose_secret(), derivation.account_index())
-            .map_err(PqSpendError::Derivation)?;
+            .map_err(TpqSpendError::Derivation)?;
 
     let signer = registered_signer(db, account, seed)?;
     Ok(SpendingKeys::from_unified_spending_key(usk).with_pq_signer(signer))
@@ -226,13 +226,13 @@ where
 /// A [`SeedPqSigner`] for `seed` holding every post-quantum key the wallet registered for
 /// `account`, each with the key origin [`WalletRead::get_pq_spending_key_origins`] gives for it.
 ///
-/// Errors: `PqDerivation` for a seed of a length ZIP 32 does not accept, `Wallet` when the origins
+/// Errors: `TpqDerivation` for a seed of a length ZIP 32 does not accept, `Wallet` when the origins
 /// cannot be read.
 fn registered_signer<DbT>(
     db: &DbT,
     account: AccountUuid,
     seed: SecretVec<u8>,
-) -> Result<SeedPqSigner, PqSpendError>
+) -> Result<SeedPqSigner, TpqSpendError>
 where
     DbT: WalletRead<AccountId = AccountUuid, Error = SqliteClientError>,
 {

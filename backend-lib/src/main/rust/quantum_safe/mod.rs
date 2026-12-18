@@ -5,17 +5,17 @@
 //! wallet's seed, and the network upgrade that introduces post-quantum transparent addresses (NU8)
 //! is active. The network is not a condition of its own: mainnet is gated by NU8 like every other
 //! network. This module computes them from the wallet database and the network parameters. [`receivers`] stores the account's post-quantum receivers and
-//! issues its post-quantum address, [`pq_move`] proposes and prices the move itself, and
-//! [`pq_spend`] derives from the seed the keys that spend the account's post-quantum coins.
+//! issues its post-quantum address, [`tpq_move`] proposes and prices the move itself, and
+//! [`tpq_spend`] derives from the seed the keys that spend the account's post-quantum coins.
 
 use std::fmt;
 
 use zcash_client_backend::data_api::{Account, AccountSource, WalletRead};
 use zcash_protocol::consensus::{NetworkUpgrade, Parameters};
 
-pub(crate) mod pq_move;
-pub(crate) mod pq_spend;
 pub(crate) mod receivers;
+pub(crate) mod tpq_move;
+pub(crate) mod tpq_spend;
 
 #[cfg(test)]
 pub(crate) mod tests;

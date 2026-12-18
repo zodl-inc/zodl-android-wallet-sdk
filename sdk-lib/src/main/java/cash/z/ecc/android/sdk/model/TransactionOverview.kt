@@ -66,7 +66,7 @@ data class TransactionOverview(
      * transparent change of a transaction with PQ inputs to the account's PQ receiver, which would set this value on
      * an ordinary send.
      */
-    val pqTransparentReceived: Zatoshi? = null
+    val tpqReceived: Zatoshi? = null
 ) {
     override fun toString() = "TransactionOverview"
 
@@ -108,7 +108,7 @@ data class TransactionOverview(
                 poolCrossingValue = dbTransactionOverview.poolCrossingValue,
                 isTrusted = dbTransactionOverview.isTrusted,
                 zip318Kind = dbTransactionOverview.zip318Kind,
-                pqTransparentReceived = dbTransactionOverview.pqReceived
+                tpqReceived = dbTransactionOverview.tpqReceived
             )
     }
 

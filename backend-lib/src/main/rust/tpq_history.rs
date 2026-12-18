@@ -6,7 +6,7 @@
 //! increasing block height, with each funding transaction before the transactions of the same
 //! block that spend it, and to notify only once the whole response is stored (see
 //! [`TransactionDataRequest::TransactionsInvolvingAddress`]). [`storage_order`] gives that order
-//! and [`notify_pq_history_checked`] records a completed request, or a completed first part of
+//! and [`notify_tpq_history_checked`] records a completed request, or a completed first part of
 //! it.
 //!
 //! Upstream requests a receiver's history from NU8 activation, or from where it was last checked,
@@ -113,7 +113,7 @@ pub(crate) fn storage_order(transactions: &[ResponseTransaction]) -> Vec<usize> 
 /// requests or recording the progress fails.
 ///
 /// Side effects: advances the receiver's checked history in the wallet database.
-pub(crate) fn notify_pq_history_checked<DbT, P>(
+pub(crate) fn notify_tpq_history_checked<DbT, P>(
     db: &mut DbT,
     params: &P,
     lookup_address: &str,

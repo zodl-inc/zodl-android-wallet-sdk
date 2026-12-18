@@ -22,8 +22,8 @@ object JniAccountBalanceFixture {
     const val IRONWOOD_LOCKED_BALANCE: Long = 0L
     const val UNSHIELDED_BALANCE: Long = 0L
     const val UNSHIELDED_SPENDABLE: Long = 0L
-    const val PQ_TRANSPARENT_SPENDABLE: Long = 0L
-    const val PQ_TRANSPARENT_PENDING: Long = 0L
+    const val TPQ_SPENDABLE: Long = 0L
+    const val TPQ_PENDING: Long = 0L
 
     @Suppress("LongParameterList")
     fun new(
@@ -42,8 +42,8 @@ object JniAccountBalanceFixture {
         ironwoodLockedBalance: Long = IRONWOOD_LOCKED_BALANCE,
         unshieldedBalance: Long = UNSHIELDED_BALANCE,
         unshieldedSpendable: Long = UNSHIELDED_SPENDABLE,
-        pqTransparentSpendable: Long = PQ_TRANSPARENT_SPENDABLE,
-        pqTransparentPending: Long = PQ_TRANSPARENT_PENDING,
+        tpqSpendable: Long = TPQ_SPENDABLE,
+        tpqPending: Long = TPQ_PENDING,
     ) = JniAccountBalance(
         accountUuid = accountUuid,
         saplingVerifiedBalance = saplingVerifiedBalance,
@@ -60,7 +60,7 @@ object JniAccountBalanceFixture {
         ironwoodLockedBalance = ironwoodLockedBalance,
         unshieldedBalance = unshieldedBalance,
         unshieldedSpendable = unshieldedSpendable,
-        pqTransparentSpendable = pqTransparentSpendable,
-        pqTransparentPending = pqTransparentPending,
+        tpqSpendable = tpqSpendable,
+        tpqPending = tpqPending,
     )
 }

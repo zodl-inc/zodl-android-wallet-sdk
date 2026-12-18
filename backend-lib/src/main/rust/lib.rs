@@ -146,9 +146,6 @@ mod payment_uri;
 mod pczt_txid;
 #[cfg(test)]
 mod pczt_validation_tests;
-mod pq_balance;
-mod pq_history;
-mod pq_recipient;
 mod proposal_error;
 mod proving;
 mod quantum_safe;
@@ -158,6 +155,9 @@ mod single_use_address;
 mod size_bound;
 mod tor;
 mod tor_http;
+mod tpq_balance;
+mod tpq_history;
+mod tpq_recipient;
 #[cfg(test)]
 mod unified_r0;
 mod utils;
@@ -1343,7 +1343,7 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_quantumSa
 }
 
 /// The JVM class thrown when a Quantum Safe condition does not hold for the account (see
-/// [`quantum_safe::receivers::PqReceiversError::unavailable`]). Its `(String)` constructor is
+/// [`quantum_safe::receivers::TpqReceiversError::unavailable`]). Its `(String)` constructor is
 /// part of the JNI contract with the Kotlin class.
 const QUANTUM_SAFE_UNAVAILABLE_EXCEPTION_CLASS: &str =
     "cash/z/ecc/android/sdk/internal/jni/QuantumSafeUnavailableException";
@@ -1352,7 +1352,7 @@ const QUANTUM_SAFE_UNAVAILABLE_EXCEPTION_CLASS: &str =
 /// available for the account; leaves every other error to the generic `RuntimeException`.
 fn throw_if_quantum_safe_unavailable(
     env: &mut JNIEnv,
-    error: &quantum_safe::receivers::PqReceiversError,
+    error: &quantum_safe::receivers::TpqReceiversError,
 ) {
     if let Some(
         quantum_safe::receivers::Unavailable::NotSeedAccount
@@ -1367,9 +1367,9 @@ fn throw_if_quantum_safe_unavailable(
     }
 }
 
-/// See [`quantum_safe::receivers::provision_pq_receivers`].
+/// See [`quantum_safe::receivers::provision_tpq_receivers`].
 #[unsafe(no_mangle)]
-pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_provisionPqReceivers<
+pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_provisionTPQReceivers<
     'local,
 >(
     mut env: JNIEnv<'local>,
@@ -1380,24 +1380,27 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_provision
     network_id: jint,
 ) {
     let res = catch_unwind(&mut env, |env| {
-        let _span = tracing::info_span!("RustBackend.provisionPqReceivers").entered();
+        let _span = tracing::info_span!("RustBackend.provisionTPQReceivers").entered();
         let network = parse_network(network_id)?;
         let mut db_data = wallet_db_for_write(system_rng(), env, network, db_data)?;
         let account_uuid = account_id_from_jni(env, account_uuid)?;
         let seed = secret_from_jni(env, seed)?;
 
-        quantum_safe::receivers::provision_pq_receivers(&mut db_data, &network, account_uuid, seed)
-            .inspect_err(|e| throw_if_quantum_safe_unavailable(env, e))?;
+        quantum_safe::receivers::provision_tpq_receivers(
+            &mut db_data,
+            &network,
+            account_uuid,
+            seed,
+        )
+        .inspect_err(|e| throw_if_quantum_safe_unavailable(env, e))?;
         Ok(())
     });
     unwrap_exc_or(&mut env, res, ())
 }
 
-/// See [`quantum_safe::receivers::pq_address`]; `None` is `null`.
+/// See [`quantum_safe::receivers::tpq_address`]; `None` is `null`.
 #[unsafe(no_mangle)]
-pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_getPqTransparentAddress<
-    'local,
->(
+pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_getTPQAddress<'local>(
     mut env: JNIEnv<'local>,
     _: JClass<'local>,
     db_data: JString<'local>,
@@ -1405,12 +1408,12 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_getPqTran
     network_id: jint,
 ) -> jstring {
     let res = catch_unwind(&mut env, |env| {
-        let _span = tracing::info_span!("RustBackend.getPqTransparentAddress").entered();
+        let _span = tracing::info_span!("RustBackend.getTPQAddress").entered();
         let network = parse_network(network_id)?;
         let mut db_data = wallet_db_for_write(system_rng(), env, network, db_data)?;
         let account_uuid = account_id_from_jni(env, account_uuid)?;
 
-        let address = quantum_safe::receivers::pq_address(&mut db_data, &network, account_uuid)
+        let address = quantum_safe::receivers::tpq_address(&mut db_data, &network, account_uuid)
             .inspect_err(|e| throw_if_quantum_safe_unavailable(env, e))?;
         match address {
             Some(address) => Ok(env.new_string(address.encode(&network))?.into_raw()),
@@ -1421,19 +1424,19 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_getPqTran
 }
 
 /// The JVM class thrown when the post-quantum move is refused for a reason the Kotlin SDK reports
-/// as a typed exception (see [`quantum_safe::pq_move::PqMoveError::reason`]). Its
+/// as a typed exception (see [`quantum_safe::tpq_move::TpqMoveError::reason`]). Its
 /// `(String, String, String)` constructor, taking the reason, the pool name (or null) and the
 /// message, is part of the JNI contract with the Kotlin class.
-const PQ_MOVE_REJECTED_EXCEPTION_CLASS: &str =
-    "cash/z/ecc/android/sdk/internal/jni/PqMoveRejectedException";
+const TPQ_MOVE_REJECTED_EXCEPTION_CLASS: &str =
+    "cash/z/ecc/android/sdk/internal/jni/TPQMoveRejectedException";
 
-/// Throws the typed `PqMoveRejectedException` for an `error` that has a reason; leaves every
+/// Throws the typed `TPQMoveRejectedException` for an `error` that has a reason; leaves every
 /// other error to the generic `RuntimeException`.
-fn throw_if_pq_move_rejected(env: &mut JNIEnv, error: &quantum_safe::pq_move::PqMoveError) {
+fn throw_if_tpq_move_rejected(env: &mut JNIEnv, error: &quantum_safe::tpq_move::TpqMoveError) {
     let Some(reason) = error.reason() else {
         return;
     };
-    utils::exception::throw_object(env, PQ_MOVE_REJECTED_EXCEPTION_CLASS, |env| {
+    utils::exception::throw_object(env, TPQ_MOVE_REJECTED_EXCEPTION_CLASS, |env| {
         let reason = env.new_string(reason)?;
         let pool = match error.pool() {
             Some(pool) => JObject::from(env.new_string(pool.name())?),
@@ -1441,7 +1444,7 @@ fn throw_if_pq_move_rejected(env: &mut JNIEnv, error: &quantum_safe::pq_move::Pq
         };
         let message = env.new_string(error.to_string())?;
         env.new_object(
-            PQ_MOVE_REJECTED_EXCEPTION_CLASS,
+            TPQ_MOVE_REJECTED_EXCEPTION_CLASS,
             "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V",
             &[
                 JValue::Object(&reason),
@@ -1453,26 +1456,26 @@ fn throw_if_pq_move_rejected(env: &mut JNIEnv, error: &quantum_safe::pq_move::Pq
 }
 
 /// Reads the per-pool draws of the post-quantum move the Kotlin SDK sends (see
-/// [`quantum_safe::pq_move::sources_from_draws`]).
-fn pq_move_sources_from_jni(
+/// [`quantum_safe::tpq_move::sources_from_draws`]).
+fn tpq_move_sources_from_jni(
     env: &mut JNIEnv,
     draws: &JLongArray,
-) -> Result<zcash_client_backend::data_api::wallet::pq_transfer::PqTransferSources, PqMoveDrawsError>
+) -> Result<zcash_client_backend::data_api::wallet::pq_transfer::PqTransferSources, TpqMoveDrawsError>
 {
     if draws.is_null() {
-        return Err(PqMoveDrawsError::Null);
+        return Err(TpqMoveDrawsError::Null);
     }
     let len = env.get_array_length(draws)?;
-    let len = usize::try_from(len).map_err(|_| PqMoveDrawsError::Length(len))?;
+    let len = usize::try_from(len).map_err(|_| TpqMoveDrawsError::Length(len))?;
     let mut values = vec![0i64; len];
     env.get_long_array_region(draws, 0, &mut values)?;
-    Ok(quantum_safe::pq_move::sources_from_draws(&values)?)
+    Ok(quantum_safe::tpq_move::sources_from_draws(&values)?)
 }
 
-/// Why [`pq_move_sources_from_jni`] could not read the draws of the post-quantum move.
+/// Why [`tpq_move_sources_from_jni`] could not read the draws of the post-quantum move.
 #[derive(Debug)]
 #[non_exhaustive]
-enum PqMoveDrawsError {
+enum TpqMoveDrawsError {
     /// The Kotlin SDK passed no array.
     Null,
     /// The JVM reported a negative array length.
@@ -1480,47 +1483,47 @@ enum PqMoveDrawsError {
     /// The array could not be read across JNI.
     Jni(jni::errors::Error),
     /// The draws are not one valid draw per source pool.
-    Invalid(quantum_safe::pq_move::InvalidDraws),
+    Invalid(quantum_safe::tpq_move::InvalidDraws),
 }
 
-impl std::fmt::Display for PqMoveDrawsError {
+impl std::fmt::Display for TpqMoveDrawsError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            PqMoveDrawsError::Null => f.write_str("The post-quantum move draws are null"),
-            PqMoveDrawsError::Length(len) => {
+            TpqMoveDrawsError::Null => f.write_str("The post-quantum move draws are null"),
+            TpqMoveDrawsError::Length(len) => {
                 write!(
                     f,
                     "The post-quantum move draws have an invalid length: {len}"
                 )
             }
-            PqMoveDrawsError::Jni(e) => {
+            TpqMoveDrawsError::Jni(e) => {
                 write!(f, "Unable to read the post-quantum move draws: {e}")
             }
-            PqMoveDrawsError::Invalid(e) => write!(f, "{e}"),
+            TpqMoveDrawsError::Invalid(e) => write!(f, "{e}"),
         }
     }
 }
 
 /// `Display` already carries the text of the inner error (it is the message the Kotlin exception
 /// shows), so `source()` returns `None` rather than print it a second time in an error chain.
-impl std::error::Error for PqMoveDrawsError {}
+impl std::error::Error for TpqMoveDrawsError {}
 
-impl From<jni::errors::Error> for PqMoveDrawsError {
+impl From<jni::errors::Error> for TpqMoveDrawsError {
     fn from(e: jni::errors::Error) -> Self {
-        PqMoveDrawsError::Jni(e)
+        TpqMoveDrawsError::Jni(e)
     }
 }
 
-impl From<quantum_safe::pq_move::InvalidDraws> for PqMoveDrawsError {
-    fn from(e: quantum_safe::pq_move::InvalidDraws) -> Self {
-        PqMoveDrawsError::Invalid(e)
+impl From<quantum_safe::tpq_move::InvalidDraws> for TpqMoveDrawsError {
+    fn from(e: quantum_safe::tpq_move::InvalidDraws) -> Self {
+        TpqMoveDrawsError::Invalid(e)
     }
 }
 
-/// See [`quantum_safe::pq_move::propose_pq_move`]. Returns the encoded proposal, to create with
+/// See [`quantum_safe::tpq_move::propose_tpq_move`]. Returns the encoded proposal, to create with
 /// `createProposedTransactions`.
 #[unsafe(no_mangle)]
-pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_proposePqMove<'local>(
+pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_proposeTPQMove<'local>(
     mut env: JNIEnv<'local>,
     _: JClass<'local>,
     db_data: JString<'local>,
@@ -1529,15 +1532,15 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_proposePq
     network_id: jint,
 ) -> jbyteArray {
     let res = catch_unwind(&mut env, |env| {
-        let _span = tracing::info_span!("RustBackend.proposePqMove").entered();
+        let _span = tracing::info_span!("RustBackend.proposeTPQMove").entered();
         let network = parse_network(network_id)?;
         let db_data = wallet_db(system_rng(), env, network, db_data)?;
         let account_uuid = account_id_from_jni(env, account_uuid)?;
-        let sources = pq_move_sources_from_jni(env, &draws)?;
+        let sources = tpq_move_sources_from_jni(env, &draws)?;
 
         let proposal =
-            quantum_safe::pq_move::propose_pq_move(&db_data, &network, account_uuid, sources)
-                .inspect_err(|e| throw_if_pq_move_rejected(env, e))?;
+            quantum_safe::tpq_move::propose_tpq_move(&db_data, &network, account_uuid, sources)
+                .inspect_err(|e| throw_if_tpq_move_rejected(env, e))?;
 
         Ok(utils::rust_bytes_to_java(
             env,
@@ -1550,9 +1553,9 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_proposePq
     unwrap_exc_or(&mut env, res, ptr::null_mut())
 }
 
-/// See [`quantum_safe::pq_move::quote_pq_move`]. Returns the fee in zatoshis.
+/// See [`quantum_safe::tpq_move::quote_tpq_move`]. Returns the fee in zatoshis.
 #[unsafe(no_mangle)]
-pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_getPqMoveFee<'local>(
+pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_getTPQMoveFee<'local>(
     mut env: JNIEnv<'local>,
     _: JClass<'local>,
     db_data: JString<'local>,
@@ -1561,14 +1564,14 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_getPqMove
     network_id: jint,
 ) -> jlong {
     let res = catch_unwind(&mut env, |env| {
-        let _span = tracing::info_span!("RustBackend.getPqMoveFee").entered();
+        let _span = tracing::info_span!("RustBackend.getTPQMoveFee").entered();
         let network = parse_network(network_id)?;
         let db_data = wallet_db(system_rng(), env, network, db_data)?;
         let account_uuid = account_id_from_jni(env, account_uuid)?;
-        let sources = pq_move_sources_from_jni(env, &draws)?;
+        let sources = tpq_move_sources_from_jni(env, &draws)?;
 
-        let fee = quantum_safe::pq_move::quote_pq_move(&db_data, &network, account_uuid, sources)
-            .inspect_err(|e| throw_if_pq_move_rejected(env, e))?;
+        let fee = quantum_safe::tpq_move::quote_tpq_move(&db_data, &network, account_uuid, sources)
+            .inspect_err(|e| throw_if_tpq_move_rejected(env, e))?;
 
         Ok(jlong::try_from(u64::from(fee))?)
     });
@@ -1928,25 +1931,23 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_isValidTe
     unwrap_exc_or(&mut env, res, JNI_FALSE)
 }
 
-/// See [`pq_recipient::recipient_route`]. Text that is not an address returns false; only a bad
+/// See [`tpq_recipient::recipient_route`]. Text that is not an address returns false; only a bad
 /// network id or string throws.
 #[unsafe(no_mangle)]
-pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_isPqTransparentAddress<
-    'local,
->(
+pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_isTPQAddress<'local>(
     mut env: JNIEnv<'local>,
     _: JClass<'local>,
     addr: JString<'local>,
     network_id: jint,
 ) -> jboolean {
     let res = catch_unwind(&mut env, |env| {
-        let _span = tracing::info_span!("RustBackend.isPqTransparentAddress").entered();
+        let _span = tracing::info_span!("RustBackend.isTPQAddress").entered();
         let network = parse_network(network_id)?;
         let addr = utils::java_string_to_rust(env, &addr)?;
 
-        match pq_recipient::recipient_route(&network, &addr) {
-            pq_recipient::RecipientRoute::PostQuantum => Ok(JNI_TRUE),
-            pq_recipient::RecipientRoute::Other => Ok(JNI_FALSE),
+        match tpq_recipient::recipient_route(&network, &addr) {
+            tpq_recipient::RecipientRoute::PostQuantum => Ok(JNI_TRUE),
+            tpq_recipient::RecipientRoute::Other => Ok(JNI_FALSE),
         }
     });
     unwrap_exc_or(&mut env, res, JNI_FALSE)
@@ -2515,7 +2516,7 @@ fn encode_account_balance<'a>(
     env: &mut JNIEnv<'a>,
     account_uuid: &AccountUuid,
     balance: &AccountBalance,
-    pq: &pq_balance::PqTransparentBalance,
+    pq: &tpq_balance::TpqBalance,
 ) -> jni::errors::Result<JObject<'a>> {
     let sapling_verified_balance = ZatBalance::from(balance.sapling_balance().spendable_value());
     let sapling_change_pending =
@@ -2549,8 +2550,8 @@ fn encode_account_balance<'a>(
     // The part with the confirmations a payment requires, unlocked and mature, which is what a
     // post-quantum move selects.
     let unshielded_spendable = ZatBalance::from(balance.unshielded_balance().spendable_value());
-    let pq_transparent_spendable = ZatBalance::from(pq.spendable());
-    let pq_transparent_pending = ZatBalance::from(pq.pending());
+    let tpq_spendable = ZatBalance::from(pq.spendable());
+    let tpq_pending = ZatBalance::from(pq.pending());
 
     env.new_object(
         JNI_ACCOUNT_BALANCE,
@@ -2571,8 +2572,8 @@ fn encode_account_balance<'a>(
             JValue::Long(ironwood_locked.into()),
             JValue::Long(unshielded.into()),
             JValue::Long(unshielded_spendable.into()),
-            JValue::Long(pq_transparent_spendable.into()),
-            JValue::Long(pq_transparent_pending.into()),
+            JValue::Long(tpq_spendable.into()),
+            JValue::Long(tpq_pending.into()),
         ],
     )
 }
@@ -2591,7 +2592,7 @@ fn encode_wallet_summary<'a>(
         .account_balances()
         .iter()
         .map(|(account_uuid, balance)| {
-            pq_balance::PqTransparentBalance::of(balance)
+            tpq_balance::TpqBalance::of(balance)
                 .map(|pq| (account_uuid, balance, pq))
                 .map_err(|e| anyhow!("{e}"))
         })
@@ -3019,7 +3020,7 @@ const MEMPOOL_HEIGHT: jlong = -1;
 
 /// Returns the positions of the transactions `txs`, mined at `mined_heights` ([`MEMPOOL_HEIGHT`]
 /// for a transaction in the mempool), in the order a post-quantum history response must be stored
-/// in (see [`pq_history::storage_order`]).
+/// in (see [`tpq_history::storage_order`]).
 ///
 /// Fails if the two arrays differ in length, a height is neither [`MEMPOOL_HEIGHT`] nor a block
 /// height, or a transaction does not parse.
@@ -3066,11 +3067,11 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_orderTran
                 // As in `decryptAndStoreTransaction`, the branch ID only matters to transactions
                 // below version 5, and only for what ordering never reads.
                 let tx = Transaction::read(&tx_bytes[..], BranchId::Sapling)?;
-                Ok(pq_history::ResponseTransaction::of(&tx, mined_height))
+                Ok(tpq_history::ResponseTransaction::of(&tx, mined_height))
             })
             .collect::<anyhow::Result<Vec<_>>>()?;
 
-        let order = pq_history::storage_order(&transactions)
+        let order = tpq_history::storage_order(&transactions)
             .into_iter()
             .map(jint::try_from)
             .collect::<Result<Vec<_>, _>>()?;
@@ -3083,12 +3084,12 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_orderTran
 
 /// Records that the post-quantum history of `lookup_address` over the blocks from
 /// `start_height` up to but excluding `end_height` has been evaluated and its whole response
-/// stored (see [`pq_history::notify_pq_history_checked`]).
+/// stored (see [`tpq_history::notify_tpq_history_checked`]).
 ///
 /// Returns whether a request from `start_height` was still pending and its progress recorded. Fails for a height
 /// outside the block height range, and when the wallet cannot record the progress.
 #[unsafe(no_mangle)]
-pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_notifyPqHistoryChecked<
+pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_notifyTPQHistoryChecked<
     'local,
 >(
     mut env: JNIEnv<'local>,
@@ -3100,7 +3101,7 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_notifyPqH
     network_id: jint,
 ) -> jboolean {
     let res = catch_unwind(&mut env, |env| {
-        let _span = tracing::info_span!("RustBackend.notifyPqHistoryChecked").entered();
+        let _span = tracing::info_span!("RustBackend.notifyTPQHistoryChecked").entered();
         let network = parse_network(network_id)?;
         let mut db_data = wallet_db(system_rng(), env, network, db_data)?;
         let lookup_address = java_string_to_rust(env, &lookup_address)?;
@@ -3112,7 +3113,7 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_notifyPqH
             u32::try_from(end_height).map_err(|_| anyhow!("Invalid end height {end_height}"))?,
         );
 
-        let notified = pq_history::notify_pq_history_checked(
+        let notified = tpq_history::notify_tpq_history_checked(
             &mut db_data,
             &network,
             &lookup_address,
@@ -3436,7 +3437,7 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_proposeTr
 
 /// Proposes a ZIP 317 transfer fulfilling the ZIP 321 `payment_uri` from `account_uuid`,
 /// splitting change by the policy [`change_split_policy`] selects for the account's source.
-/// It selects the account's notes under the spend policy [`quantum_safe::pq_spend::spend_policy`]
+/// It selects the account's notes under the spend policy [`quantum_safe::tpq_spend::spend_policy`]
 /// selects for that source: an account derived from the wallet's seed also spends its
 /// post-quantum coins once its shielded funds do not cover the payment.
 ///
@@ -3480,7 +3481,7 @@ where
         &change_strategy,
         request,
         wallet::ConfirmationsPolicy::default(),
-        &quantum_safe::pq_spend::spend_policy(account.source()),
+        &quantum_safe::tpq_spend::spend_policy(account.source()),
         MaxTransactionSize::default(),
         None,
         None,
@@ -3494,7 +3495,7 @@ where
 
 /// Proposes a ZIP 317 transfer of `value` to `to` (with an optional `memo`) from `account_uuid`,
 /// splitting change by the policy [`change_split_policy`] selects for the account's source.
-/// It selects the account's notes under the spend policy [`quantum_safe::pq_spend::spend_policy`]
+/// It selects the account's notes under the spend policy [`quantum_safe::tpq_spend::spend_policy`]
 /// selects for that source: an account derived from the wallet's seed also spends its
 /// post-quantum coins once its shielded funds do not cover the payment.
 ///
@@ -3541,7 +3542,7 @@ where
         &change_strategy,
         request,
         wallet::ConfirmationsPolicy::default(),
-        &quantum_safe::pq_spend::spend_policy(account.source()),
+        &quantum_safe::tpq_spend::spend_policy(account.source()),
         MaxTransactionSize::default(),
         None,
         None,
@@ -4078,7 +4079,7 @@ fn create_transactions_for_proposal(
     };
     txids.map_err(|e| {
         let context = "Error while creating transactions";
-        match quantum_safe::pq_spend::PqSpendError::of_create_error(&e) {
+        match quantum_safe::tpq_spend::TpqSpendError::of_create_error(&e) {
             Some(failure) => {
                 debug!("{context}: {e}");
                 throw_seed_spend_exception(env, &failure);
@@ -4091,13 +4092,13 @@ fn create_transactions_for_proposal(
 
 /// The JVM class thrown when the transactions of a proposal cannot be built from the wallet's
 /// seed for a reason the Kotlin SDK reports as a typed exception (see
-/// [`quantum_safe::pq_spend::PqSpendError::reason`]). Its `(String, String)` constructor, taking
+/// [`quantum_safe::tpq_spend::TpqSpendError::reason`]). Its `(String, String)` constructor, taking
 /// the reason and the message, is part of the JNI contract with the Kotlin class.
 const SEED_SPEND_EXCEPTION_CLASS: &str = "cash/z/ecc/android/sdk/internal/jni/SeedSpendException";
 
 /// Throws the typed `SeedSpendException` for an `error` that has a reason; leaves every other
 /// error to the generic `RuntimeException`. The message carries neither the seed nor a key.
-fn throw_seed_spend_exception(env: &mut JNIEnv, error: &quantum_safe::pq_spend::PqSpendError) {
+fn throw_seed_spend_exception(env: &mut JNIEnv, error: &quantum_safe::tpq_spend::TpqSpendError) {
     let Some(reason) = error.reason() else {
         return;
     };
@@ -4114,7 +4115,7 @@ fn throw_seed_spend_exception(env: &mut JNIEnv, error: &quantum_safe::pq_spend::
 
 /// Creates the transactions of the given proposal for `account_uuid` and stores them in the
 /// wallet, with the keys `seed` derives for the account (see
-/// [`quantum_safe::pq_spend::spending_keys`]): its spending key, and every post-quantum key the
+/// [`quantum_safe::tpq_spend::spending_keys`]): its spending key, and every post-quantum key the
 /// wallet registered for it.
 ///
 /// `seed` is read into a [`SecretVec`], which erases it when it is dropped, and never reaches a
@@ -4158,7 +4159,7 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_createPro
         )?;
 
         let spending_keys =
-            quantum_safe::pq_spend::spending_keys(&db_data, &network, account_uuid, seed)
+            quantum_safe::tpq_spend::spending_keys(&db_data, &network, account_uuid, seed)
                 .inspect_err(|e| throw_seed_spend_exception(env, e))?;
 
         let txids = create_transactions_for_proposal(

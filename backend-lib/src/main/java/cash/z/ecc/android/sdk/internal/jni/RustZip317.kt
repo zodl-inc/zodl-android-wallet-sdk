@@ -40,12 +40,12 @@ object RustZip317 {
      * The native call runs on [Dispatchers.Default].
      */
     @Throws(RuntimeException::class)
-    suspend fun pqCoinSpendFee(
+    suspend fun tpqCoinSpendFee(
         networkId: Int,
         targetHeight: Long
     ): Long {
         RustBackend.loadLibrary()
-        return withContext(Dispatchers.Default) { getPqCoinSpendFee(networkId, targetHeight) }
+        return withContext(Dispatchers.Default) { getTPQCoinSpendFee(networkId, targetHeight) }
     }
 
     @JvmStatic
@@ -64,7 +64,7 @@ object RustZip317 {
 
     @JvmStatic
     @Throws(RuntimeException::class)
-    private external fun getPqCoinSpendFee(
+    private external fun getTPQCoinSpendFee(
         networkId: Int,
         targetHeight: Long
     ): Long

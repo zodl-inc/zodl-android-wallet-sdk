@@ -106,9 +106,9 @@ internal interface TransactionEncoder {
      * at the height the proposal anchors to; sync further, then create a new proposal.
      * @throws TransactionEncoderException.SeedMismatchException if [seed] is not the account's
      * @throws TransactionEncoderException.AccountNotSeedDerivedException if the account records no seed derivation
-     * @throws TransactionEncoderException.PqSpendingKeyUnavailableException if a post-quantum coin has no key the
+     * @throws TransactionEncoderException.TPQSpendingKeyUnavailableException if a post-quantum coin has no key the
      * seed can sign it with
-     * @throws TransactionEncoderException.PqSigningFailedException if signing a post-quantum coin failed
+     * @throws TransactionEncoderException.TPQSigningFailedException if signing a post-quantum coin failed
      * @throws TransactionEncoderException.TransactionNotCreatedException; when a transaction would
      * spend too many notes to fit in a block, [cash.z.ecc.android.sdk.exception.proposalTooLargeReason]
      * recognizes it.
@@ -118,8 +118,8 @@ internal interface TransactionEncoder {
         TransactionEncoderException.AnchorNotFoundException::class,
         TransactionEncoderException.SeedMismatchException::class,
         TransactionEncoderException.AccountNotSeedDerivedException::class,
-        TransactionEncoderException.PqSpendingKeyUnavailableException::class,
-        TransactionEncoderException.PqSigningFailedException::class,
+        TransactionEncoderException.TPQSpendingKeyUnavailableException::class,
+        TransactionEncoderException.TPQSigningFailedException::class,
         TransactionEncoderException.TransactionNotCreatedException::class,
         TransactionEncoderException.TransactionNotFoundException::class,
     )

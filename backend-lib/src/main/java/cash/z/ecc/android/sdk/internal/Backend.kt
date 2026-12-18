@@ -304,7 +304,7 @@ interface Backend {
      * @throws RuntimeException as a common indicator of the operation failure
      */
     @Throws(RuntimeException::class)
-    fun isPqTransparentAddr(addr: String): Boolean
+    fun isTPQAddr(addr: String): Boolean
 
     /**
      * Returns `true` when [addr] is an address for this backend's network that can receive a memo, by core's
@@ -348,49 +348,49 @@ interface Backend {
      * cannot be read or written
      */
     @Throws(RuntimeException::class)
-    suspend fun provisionPqReceivers(
+    suspend fun provisionTPQReceivers(
         accountUuid: ByteArray,
         seed: ByteArray
     )
 
     /**
      * Returns the account's most recently issued post-quantum-only unified address, issuing the first one from its
-     * stored receivers when none is issued yet, or `null` when [provisionPqReceivers] has not stored them.
+     * stored receivers when none is issued yet, or `null` when [provisionTPQReceivers] has not stored them.
      *
      * @throws cash.z.ecc.android.sdk.internal.jni.QuantumSafeUnavailableException when a Quantum Safe condition does
      * not hold for the account (see [getQuantumSafeConditions])
      * @throws RuntimeException when the account is not in the wallet, or the wallet cannot be read or written
      */
     @Throws(RuntimeException::class)
-    suspend fun getPqTransparentAddress(accountUuid: ByteArray): String?
+    suspend fun getTPQAddress(accountUuid: ByteArray): String?
 
     /**
      * Proposes moving funds of the account to its own post-quantum address in one transaction, the fee taken from
-     * the payment. [draws] holds one draw per source pool as [cash.z.ecc.android.sdk.internal.model.JniPqMoveDraws]
+     * the payment. [draws] holds one draw per source pool as [cash.z.ecc.android.sdk.internal.model.JniTPQMoveDraws]
      * describes.
      *
-     * @throws cash.z.ecc.android.sdk.internal.jni.PqMoveRejectedException when the move is refused for one of its
+     * @throws cash.z.ecc.android.sdk.internal.jni.TPQMoveRejectedException when the move is refused for one of its
      * reasons
      * @throws RuntimeException when the account is not in the wallet, [draws] are malformed, or the wallet cannot be
      * read
      */
     @Throws(RuntimeException::class)
-    suspend fun proposePqMove(
+    suspend fun proposeTPQMove(
         accountUuid: ByteArray,
         draws: LongArray
     ): ProposalUnsafe
 
     /**
-     * Returns the fee in zatoshis that [proposePqMove] would charge for the same arguments, also when that fee would
+     * Returns the fee in zatoshis that [proposeTPQMove] would charge for the same arguments, also when that fee would
      * leave nothing to arrive.
      *
-     * @throws cash.z.ecc.android.sdk.internal.jni.PqMoveRejectedException when the move is refused for one of its
+     * @throws cash.z.ecc.android.sdk.internal.jni.TPQMoveRejectedException when the move is refused for one of its
      * reasons
      * @throws RuntimeException when the account is not in the wallet, [draws] are malformed, or the wallet cannot be
      * read
      */
     @Throws(RuntimeException::class)
-    suspend fun getPqMoveFee(
+    suspend fun getTPQMoveFee(
         accountUuid: ByteArray,
         draws: LongArray
     ): Long
@@ -567,7 +567,7 @@ interface Backend {
      * @throws RuntimeException as a common indicator of the operation failure
      */
     @Throws(RuntimeException::class)
-    suspend fun notifyPqHistoryChecked(
+    suspend fun notifyTPQHistoryChecked(
         lookupAddress: String,
         startHeight: Long,
         endHeight: Long

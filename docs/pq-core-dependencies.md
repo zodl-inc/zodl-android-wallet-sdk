@@ -1,7 +1,7 @@
 # Post-quantum migration: what we wait for from core
 
-The PQ members of `Synchronizer` (`getPqTransparentAddress`, `proposePqMigration`, `getPqMoveFee`,
-`provisionPqReceivers`, `AccountBalance.pqTransparent`, `TransactionOverview.pqTransparentReceived`) are backed by
+The PQ members of `Synchronizer` (`getTPQAddress`, `proposeTPQMigration`, `getTPQMoveFee`,
+`provisionTPQReceivers`, `AccountBalance.tpq`, `TransactionOverview.tpqReceived`) are backed by
 librustzcash in `SdkSynchronizer` and `SlipstreamSynchronizer`. Nothing is mocked. What is still open, and the facts
 the app has to know, is listed here. Places that wait on librustzcash carry an `UPSTREAM(lrz): ...` comment:
 
@@ -12,11 +12,11 @@ git grep -n "UPSTREAM(lrz)"
 | Topic | Where | Status |
 |---|---|---|
 | PCZT for PQ receivers (Ledger, Keystone) | `CreatePcztFromProposalException`, `UPSTREAM(lrz)` in `backend-lib/src/main/rust/lib.rs` | Open: librustzcash fails with `PcztError::PqReceiverNotSupported`, so a hardware-wallet account cannot pay a PQ receiver or move to one |
-| No PQ pool in core | `TransactionPool.PQ_TRANSPARENT`, `Proposal.amountDrawnFrom` | PQ coins are transparent-pool coins received on PQ P2SH receivers, so `proposal.proto` never has a PQ pool and the SDK cannot mark a PQ input; `amountDrawnFrom(PQ_TRANSPARENT)` is always zero. The payment proposal of a seed account takes transparent inputs only from PQ receivers (`quantum_safe::pq_spend::spend_policy`), so an app reads the transparent draw of a payment proposal as its PQ draw. Shielded and transparent inputs can share one transaction |
+| No PQ pool in core | `TransactionPool.PQ_TRANSPARENT`, `Proposal.amountDrawnFrom` | PQ coins are transparent-pool coins received on PQ P2SH receivers, so `proposal.proto` never has a PQ pool and the SDK cannot mark a PQ input; `amountDrawnFrom(PQ_TRANSPARENT)` is always zero. The payment proposal of a seed account takes transparent inputs only from PQ receivers (`quantum_safe::tpq_spend::spend_policy`), so an app reads the transparent draw of a payment proposal as its PQ draw. Shielded and transparent inputs can share one transaction |
 
 ## Availability gate
 
-`SdkSynchronizer.getPqTransparentAddress`, `proposePqMigration` and `getPqMoveFee` ask one gate before they
+`SdkSynchronizer.getTPQAddress`, `proposeTPQMigration` and `getTPQMoveFee` ask one gate before they
 answer. The backend's `quantumSafeConditions` (JNI, `backend-lib/src/main/rust/quantum_safe/`) reports two
 conditions for the account:
 
@@ -29,7 +29,7 @@ PQ history lookup are available on mainnet once NU8 is active there.
 `Synchronizer.getQuantumSafeConditions(account)` returns them as the public `QuantumSafeConditions` (the read fails
 with `RustLayerException.QuantumSafeConditionsException` for an unknown account or an unreadable wallet).
 `SdkSynchronizer.isQuantumSafeAvailable` and `SlipstreamSynchronizer` allow the move only when both hold;
-`provisionPqReceivers` asks the same gate. The wallet keeps what the move delivers as its own PQ coins and the SDK
+`provisionTPQReceivers` asks the same gate. The wallet keeps what the move delivers as its own PQ coins and the SDK
 builds the move with librustzcash. The places that still wait on librustzcash carry an `UPSTREAM(lrz): ...` marker:
 
 ```
@@ -94,7 +94,7 @@ Still missing:
 - Spending PQ coins with send-max: `propose_send_max_transfer` takes shielded pools only, so `proposeSendMax` leaves
   them out.
 - A helper that services a PQ history request end to end: the caller must still store the response in block order,
-  funding transactions first, and then call `notify_address_checked`, so the SDK keeps its own `pq_history`.
+  funding transactions first, and then call `notify_address_checked`, so the SDK keeps its own `tpq_history`.
 - PCZT v3 stabilisation: https://github.com/zcash/librustzcash/issues/3674 (open).
 - Paying an external PQ receiver works: since e7a3eb01 the wallet
   layer pays an external `TransparentReceiver::PqP2sh` in a V7 transaction after NU8. Before NU8 the input selector
@@ -103,7 +103,7 @@ Still missing:
   `ProposalError::PqReceiverRequiresV7` fires only for a proposal pinned to a version other than V7, which the wallet
   never does. The SDK maps the address refusals to `ProposalUnsupportedRecipientException` and the dust refusal to
   `ProposalInvalidAmountException` (as it does a zero payment, `PaymentError::ZeroValuedTransparentOutput`).
-  `Synchronizer.isPqTransparentAddress(address)` (`pq_recipient` in `backend-lib`) tells the app which addresses the
+  `Synchronizer.isTPQAddress(address)` (`tpq_recipient` in `backend-lib`) tells the app which addresses the
   wallet pays this way, so it can hide the memo and warn hardware-wallet accounts; the recipient's wallet stores such a
   payment (#3614) and, since https://github.com/zcash/librustzcash/pull/3673, can spend it.
 - Wallet DB storage of PQ keys, receivers and coins: https://github.com/zcash/librustzcash/issues/3536 (open).
@@ -134,8 +134,8 @@ So an account created before NU8 needs the seed once after the update. Core deri
 
 librustzcash takes it whenever the wallet database is opened with the seed, which the SDK does on every start whose
 setup carries the seed: `init_wallet_db` then stores the PQ receivers of every account of that seed that lacks them
-and registers their keys. `Synchronizer.provisionPqReceivers(account, seed)` runs the same provisioning on demand,
-while the move is available (otherwise it throws `PqMigrationNotActiveException`); a seed whose fingerprint is not
+and registers their keys. `Synchronizer.provisionTPQReceivers(account, seed)` runs the same provisioning on demand,
+while the move is available (otherwise it throws `TPQMigrationNotActiveException`); a seed whose fingerprint is not
 the account's is refused before anything is stored. `init_wallet_db` also registers the key of the receiver at
 index 0 that a wallet provisioned by an earlier SDK build holds without it: apps that do not open the wallet with the
 seed call it once after the update, for example on unlock. When nothing is missing it derives nothing, so repeating it is cheap. Spending

@@ -1,13 +1,13 @@
 //! The move of an account's funds to its own post-quantum P2SH receiver (zcash/librustzcash#3679).
 //!
-//! [`propose_pq_move`] proposes the move as one version 7 transaction that pays the receiver at
-//! external key index zero, and [`quote_pq_move`] returns the fee that proposal would charge.
+//! [`propose_tpq_move`] proposes the move as one version 7 transaction that pays the receiver at
+//! external key index zero, and [`quote_tpq_move`] returns the fee that proposal would charge.
 //! Both are `zcash_client_backend`'s `propose_move_to_pq_receiver` and
 //! `quote_move_to_pq_receiver`, run only while the account's Quantum Safe conditions hold, and
 //! with their failures sorted into the categories the Kotlin SDK reports as typed exceptions
-//! ([`PqMoveError::reason`]). Upstream's selection refuses a move over a ZIP 218 shielded action
+//! ([`TpqMoveError::reason`]). Upstream's selection refuses a move over a ZIP 218 shielded action
 //! limit for both, and the proposal also a transaction too large for a block
-//! (zcash/librustzcash#3715, #3737); both are [`PqMoveError::TooLarge`].
+//! (zcash/librustzcash#3715, #3737); both are [`TpqMoveError::TooLarge`].
 //!
 //! The fee comes out of the post-quantum payment, and the change of a partial shielded move goes
 //! to the account's Ironwood pool. The move spends no post-quantum coin, so the post-quantum
@@ -34,7 +34,7 @@ use zcash_client_backend::{
 use zcash_client_sqlite::{AccountUuid, error::SqliteClientError};
 use zcash_protocol::{ShieldedPool, consensus::Parameters, value::Zatoshis};
 
-use super::receivers::{PqReceiversError, require_conditions};
+use super::receivers::{TpqReceiversError, require_conditions};
 
 #[cfg(test)]
 mod tests;
@@ -111,7 +111,7 @@ impl std::error::Error for InvalidDraws {}
 /// No variant and no message carries an address or a key.
 #[derive(Debug)]
 #[non_exhaustive]
-pub(crate) enum PqMoveError {
+pub(crate) enum TpqMoveError {
     /// The move is not available for the account: a Quantum Safe condition does not hold, NU8 is
     /// not active at the target height, the account's post-quantum receiver at index zero is not
     /// provisioned, or the account has no Ironwood receiver for the change of the move.
@@ -137,7 +137,7 @@ pub(crate) enum PqMoveError {
     UnknownAccount,
     /// The account's receivers or conditions could not be read for another reason than a
     /// condition that does not hold.
-    Receivers(PqReceiversError),
+    Receivers(TpqReceiversError),
     /// Upstream refused the proposal for a reason no other variant covers.
     Proposal(ProposalError),
     /// Any other failure of `zcash_client_backend`'s post-quantum transfer, described by it. The
@@ -146,11 +146,11 @@ pub(crate) enum PqMoveError {
     Other(String),
 }
 
-impl PqMoveError {
-    /// The stable category the Kotlin `PqMoveRejectedException.reason` carries for this failure,
+impl TpqMoveError {
+    /// The stable category the Kotlin `TPQMoveRejectedException.reason` carries for this failure,
     /// or `None` for a failure reported as the generic exception.
     ///
-    /// These strings are the JNI contract with the `PqMoveRejectedException` constants.
+    /// These strings are the JNI contract with the `TPQMoveRejectedException` constants.
     pub(crate) fn reason(&self) -> Option<&'static str> {
         match self {
             Self::NotAvailable => Some("not_active"),
@@ -173,7 +173,7 @@ impl PqMoveError {
     }
 }
 
-impl fmt::Display for PqMoveError {
+impl fmt::Display for TpqMoveError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NotAvailable => f.write_str("The post-quantum move is not available."),
@@ -204,12 +204,12 @@ impl fmt::Display for PqMoveError {
 
 /// `Display` already carries the text of the inner error (it is the message the Kotlin exception
 /// shows), so `source()` returns `None` rather than print it a second time in an error chain.
-impl std::error::Error for PqMoveError {}
+impl std::error::Error for TpqMoveError {}
 
-impl From<PqReceiversError> for PqMoveError {
-    fn from(e: PqReceiversError) -> Self {
+impl From<TpqReceiversError> for TpqMoveError {
+    fn from(e: TpqReceiversError) -> Self {
         match e {
-            PqReceiversError::UnknownAccount => Self::UnknownAccount,
+            TpqReceiversError::UnknownAccount => Self::UnknownAccount,
             e if e.unavailable().is_some() => Self::NotAvailable,
             e => Self::Receivers(e),
         }
@@ -230,16 +230,16 @@ impl From<PqReceiversError> for PqMoveError {
 ///
 /// Outputs: a single-step proposal whose only payment is to the receiver, carrying what the
 /// sources draw minus the fee, with any change of an exact shielded draw in one Ironwood note.
-/// Errors: any [`PqMoveError`] variant; [`PqMoveError::TooLarge`] also from NU7 for a move over
+/// Errors: any [`TpqMoveError`] variant; [`TpqMoveError::TooLarge`] also from NU7 for a move over
 /// a ZIP 218 shielded action limit.
 ///
 /// Side effects: none; the wallet is only read.
-pub(crate) fn propose_pq_move<DbT, P>(
+pub(crate) fn propose_tpq_move<DbT, P>(
     db: &DbT,
     params: &P,
     account: AccountUuid,
     sources: PqTransferSources,
-) -> Result<Proposal<StandardFeeRule, DbT::NoteRef>, PqMoveError>
+) -> Result<Proposal<StandardFeeRule, DbT::NoteRef>, TpqMoveError>
 where
     DbT: WalletRead<AccountId = AccountUuid, Error = SqliteClientError>
         + InputSource<AccountId = AccountUuid, Error = SqliteClientError>,
@@ -258,17 +258,17 @@ where
     .map_err(classify)
 }
 
-/// Returns the fee [`propose_pq_move`] would charge for the same arguments, also when that fee
+/// Returns the fee [`propose_tpq_move`] would charge for the same arguments, also when that fee
 /// would leave no payment.
 ///
-/// Preconditions, inputs and side effects are those of [`propose_pq_move`]. Errors: any
-/// [`PqMoveError`] variant but [`PqMoveError::BelowFee`].
-pub(crate) fn quote_pq_move<DbT, P>(
+/// Preconditions, inputs and side effects are those of [`propose_tpq_move`]. Errors: any
+/// [`TpqMoveError`] variant but [`TpqMoveError::BelowFee`].
+pub(crate) fn quote_tpq_move<DbT, P>(
     db: &DbT,
     params: &P,
     account: AccountUuid,
     sources: PqTransferSources,
-) -> Result<Zatoshis, PqMoveError>
+) -> Result<Zatoshis, TpqMoveError>
 where
     DbT: WalletRead<AccountId = AccountUuid, Error = SqliteClientError>
         + InputSource<AccountId = AccountUuid, Error = SqliteClientError>,
@@ -287,41 +287,41 @@ where
     .map_err(classify)
 }
 
-/// Sorts a failure of `zcash_client_backend`'s post-quantum transfer into the [`PqMoveError`] it
+/// Sorts a failure of `zcash_client_backend`'s post-quantum transfer into the [`TpqMoveError`] it
 /// describes.
 pub(crate) fn classify<DE, TE, SE, FE, CE, N>(
     error: DataApiError<DE, TE, SE, FE, CE, N>,
-) -> PqMoveError
+) -> TpqMoveError
 where
     DataApiError<DE, TE, SE, FE, CE, N>: fmt::Display,
 {
     match error {
-        DataApiError::ScanRequired => PqMoveError::SyncRequired,
+        DataApiError::ScanRequired => TpqMoveError::SyncRequired,
         DataApiError::InsufficientFunds { .. }
-        | DataApiError::Change(ChangeError::InsufficientFunds { .. }) => PqMoveError::BelowFee,
+        | DataApiError::Change(ChangeError::InsufficientFunds { .. }) => TpqMoveError::BelowFee,
         DataApiError::Proposal(error) => classify_proposal_error(error),
-        other => PqMoveError::Other(other.to_string()),
+        other => TpqMoveError::Other(other.to_string()),
     }
 }
 
-fn classify_proposal_error(error: ProposalError) -> PqMoveError {
+fn classify_proposal_error(error: ProposalError) -> TpqMoveError {
     match error {
         ProposalError::IncompatibleTxVersion(_)
         | ProposalError::PqTransferNoReceiver
-        | ProposalError::PqTransferNoIronwoodReceiver => PqMoveError::NotAvailable,
-        ProposalError::PqPaymentBelowDustThreshold { .. } => PqMoveError::BelowFee,
+        | ProposalError::PqTransferNoIronwoodReceiver => TpqMoveError::NotAvailable,
+        ProposalError::PqPaymentBelowDustThreshold { .. } => TpqMoveError::BelowFee,
         ProposalError::PqTransferInsufficientSource { pool, .. } => {
-            PqMoveError::ExceedsSpendable(MovePool::Shielded(pool))
+            TpqMoveError::ExceedsSpendable(MovePool::Shielded(pool))
         }
         ProposalError::PqTransferExactLegacyUnsupported => {
-            PqMoveError::InvalidSource(MovePool::Transparent)
+            TpqMoveError::InvalidSource(MovePool::Transparent)
         }
         ProposalError::PqTransferSourceUnsupported(pool) => {
-            PqMoveError::InvalidSource(MovePool::Shielded(pool))
+            TpqMoveError::InvalidSource(MovePool::Shielded(pool))
         }
-        error @ ProposalError::EphemeralAddressLinkability => PqMoveError::MixedInputs(error),
+        error @ ProposalError::EphemeralAddressLinkability => TpqMoveError::MixedInputs(error),
         error @ (ProposalError::TransactionTooLarge { .. }
-        | ProposalError::ShieldedActionLimitExceeded(_)) => PqMoveError::TooLarge(error),
-        other => PqMoveError::Proposal(other),
+        | ProposalError::ShieldedActionLimitExceeded(_)) => TpqMoveError::TooLarge(error),
+        other => TpqMoveError::Proposal(other),
     }
 }

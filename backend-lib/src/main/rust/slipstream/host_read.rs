@@ -473,7 +473,7 @@ mod list_transactions_execution_tests {
     }
 
     #[test]
-    fn pq_received_is_carried_for_a_move_to_the_accounts_own_pq_receiver() {
+    fn tpq_received_is_carried_for_a_move_to_the_accounts_own_tpq_receiver() {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(
             "CREATE VIEW v_transactions AS
@@ -496,8 +496,8 @@ mod list_transactions_execution_tests {
             .unwrap()
             .map(Result::unwrap)
             .collect();
-        let pq_move = rows.iter().find(|r| r.tx_id == vec![0xaa]).unwrap();
-        assert_eq!(pq_move.pq_received, 50_000);
+        let tpq_move = rows.iter().find(|r| r.tx_id == vec![0xaa]).unwrap();
+        assert_eq!(tpq_move.pq_received, 50_000);
         let ordinary = rows.iter().find(|r| r.tx_id == vec![0xbb]).unwrap();
         assert_eq!(ordinary.pq_received, 0);
     }

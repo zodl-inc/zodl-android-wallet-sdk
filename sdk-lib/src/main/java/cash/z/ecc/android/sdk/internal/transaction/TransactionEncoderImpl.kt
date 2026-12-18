@@ -207,8 +207,8 @@ internal class TransactionEncoderImpl(
         TransactionEncoderException.AnchorNotFoundException::class,
         TransactionEncoderException.SeedMismatchException::class,
         TransactionEncoderException.AccountNotSeedDerivedException::class,
-        TransactionEncoderException.PqSpendingKeyUnavailableException::class,
-        TransactionEncoderException.PqSigningFailedException::class,
+        TransactionEncoderException.TPQSpendingKeyUnavailableException::class,
+        TransactionEncoderException.TPQSigningFailedException::class,
         TransactionEncoderException.TransactionNotCreatedException::class,
         TransactionEncoderException.TransactionNotFoundException::class,
     )

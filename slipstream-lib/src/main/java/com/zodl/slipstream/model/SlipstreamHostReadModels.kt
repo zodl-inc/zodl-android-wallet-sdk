@@ -50,7 +50,7 @@ data class SlipstreamTransactionRow(
      * `v_transactions.pq_received`: the zatoshis this transaction paid to the account's own PQ
      * transparent receivers, `0` when it paid none.
      */
-    val pqReceived: Long = 0L
+    val tpqReceived: Long = 0L
 )
 
 /**

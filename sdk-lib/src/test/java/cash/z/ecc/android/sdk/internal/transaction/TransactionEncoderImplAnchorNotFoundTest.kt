@@ -95,9 +95,10 @@ class TransactionEncoderImplAnchorNotFoundTest {
                     SeedSpendException.SEED_MISMATCH to TransactionEncoderException.SeedMismatchException::class,
                     SeedSpendException.NO_SEED_DERIVATION to
                         TransactionEncoderException.AccountNotSeedDerivedException::class,
-                    SeedSpendException.PQ_KEY_UNAVAILABLE to
-                        TransactionEncoderException.PqSpendingKeyUnavailableException::class,
-                    SeedSpendException.PQ_SIGNING_FAILED to TransactionEncoderException.PqSigningFailedException::class
+                    SeedSpendException.TPQ_KEY_UNAVAILABLE to
+                        TransactionEncoderException.TPQSpendingKeyUnavailableException::class,
+                    SeedSpendException.TPQ_SIGNING_FAILED to
+                        TransactionEncoderException.TPQSigningFailedException::class
                 )
             expected.forEach { (reason, type) ->
                 val failure = SeedSpendException(reason, "refused: $reason")

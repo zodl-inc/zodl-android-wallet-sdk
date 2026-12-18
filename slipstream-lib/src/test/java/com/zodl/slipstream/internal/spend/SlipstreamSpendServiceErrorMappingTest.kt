@@ -3,10 +3,10 @@ package com.zodl.slipstream.internal.spend
 import cash.z.ecc.android.sdk.exception.PcztException
 import cash.z.ecc.android.sdk.exception.TransactionEncoderException
 import cash.z.ecc.android.sdk.internal.Backend
-import cash.z.ecc.android.sdk.internal.jni.PqMoveRejectedException
 import cash.z.ecc.android.sdk.internal.jni.ProposalInsufficientFundsException
 import cash.z.ecc.android.sdk.internal.jni.ProposalRejectedException
 import cash.z.ecc.android.sdk.internal.jni.SeedSpendException
+import cash.z.ecc.android.sdk.internal.jni.TPQMoveRejectedException
 import cash.z.ecc.android.sdk.internal.model.ProposalUnsafe
 import cash.z.ecc.android.sdk.model.Account
 import cash.z.ecc.android.sdk.model.AccountUuid
@@ -305,25 +305,25 @@ class SlipstreamSpendServiceErrorMappingTest {
     fun theMoveFeeIsTheBackendAnswer() =
         runBlocking<Unit> {
             val backend = mock(Backend::class.java)
-            `when`(backend.getPqMoveFee(account.accountUuid.value, DRAWS)).thenReturn(FEE)
+            `when`(backend.getTPQMoveFee(account.accountUuid.value, DRAWS)).thenReturn(FEE)
 
-            assertEquals(Zatoshi(FEE), service(backend).quotePqMoveFee(account, DRAWS))
+            assertEquals(Zatoshi(FEE), service(backend).quoteTPQMoveFee(account, DRAWS))
         }
 
     @Test
     fun theMoveMapsARejectionToTheTypedExceptionOfItsReason() =
         runBlocking<Unit> {
             val backend = mock(Backend::class.java)
-            `when`(backend.proposePqMove(account.accountUuid.value, DRAWS))
-                .thenThrow(PqMoveRejectedException(PqMoveRejectedException.BELOW_FEE, null, "below the fee"))
-            `when`(backend.getPqMoveFee(account.accountUuid.value, DRAWS))
-                .thenThrow(PqMoveRejectedException(PqMoveRejectedException.NOT_ACTIVE, null, "not active"))
+            `when`(backend.proposeTPQMove(account.accountUuid.value, DRAWS))
+                .thenThrow(TPQMoveRejectedException(TPQMoveRejectedException.BELOW_FEE, null, "below the fee"))
+            `when`(backend.getTPQMoveFee(account.accountUuid.value, DRAWS))
+                .thenThrow(TPQMoveRejectedException(TPQMoveRejectedException.NOT_ACTIVE, null, "not active"))
 
-            assertFailsWith<TransactionEncoderException.PqMigrationAmountBelowFeeException> {
-                service(backend).proposePqMove(account, DRAWS)
+            assertFailsWith<TransactionEncoderException.TPQMigrationAmountBelowFeeException> {
+                service(backend).proposeTPQMove(account, DRAWS)
             }
-            assertFailsWith<TransactionEncoderException.PqMigrationNotActiveException> {
-                service(backend).quotePqMoveFee(account, DRAWS)
+            assertFailsWith<TransactionEncoderException.TPQMigrationNotActiveException> {
+                service(backend).quoteTPQMoveFee(account, DRAWS)
             }
         }
 
@@ -331,16 +331,16 @@ class SlipstreamSpendServiceErrorMappingTest {
     fun theMoveMapsOtherFailuresToTheParametersWrapperAndLetsCancellationThrough() =
         runBlocking<Unit> {
             val backend = mock(Backend::class.java)
-            `when`(backend.proposePqMove(account.accountUuid.value, DRAWS)).thenThrow(unrelated)
-            `when`(backend.getPqMoveFee(account.accountUuid.value, DRAWS))
+            `when`(backend.proposeTPQMove(account.accountUuid.value, DRAWS)).thenThrow(unrelated)
+            `when`(backend.getTPQMoveFee(account.accountUuid.value, DRAWS))
                 .thenThrow(CancellationException("cancelled"))
 
             val failure =
                 assertFailsWith<TransactionEncoderException.ProposalFromParametersException> {
-                    service(backend).proposePqMove(account, DRAWS)
+                    service(backend).proposeTPQMove(account, DRAWS)
                 }
             assertSame(unrelated, failure.rootCause)
-            assertFailsWith<CancellationException> { service(backend).quotePqMoveFee(account, DRAWS) }
+            assertFailsWith<CancellationException> { service(backend).quoteTPQMoveFee(account, DRAWS) }
         }
 
     private fun proposal(transactionCount: Int): Proposal {

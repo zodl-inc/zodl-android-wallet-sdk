@@ -239,16 +239,16 @@ pub(crate) fn outside_sapling() -> sapling::PaymentAddress {
 pub(crate) const OUTSIDE_TRANSPARENT: [u8; 20] = [7; 20];
 
 /// The post-quantum P2SH receiver (ZIP 273) of nobody in the test wallet.
-pub(crate) fn outside_pq_receiver() -> unified::PqP2shReceiver {
+pub(crate) fn outside_tpq_receiver() -> unified::PqP2shReceiver {
     unified::PqP2shReceiver::from_parts(unified::PqScheme::BONSAI, [0x5A; 32])
 }
 
-/// A revision 2 unified address for `network` whose only receiver is [`outside_pq_receiver`].
+/// A revision 2 unified address for `network` whose only receiver is [`outside_tpq_receiver`].
 pub(crate) fn post_quantum_only(network: NetworkType) -> String {
     unified::Address::try_from_items(
         unified::Revision::R2,
         vec![unified::Uitem::Data(unified::Receiver::PqP2sh(
-            outside_pq_receiver(),
+            outside_tpq_receiver(),
         ))],
     )
     .expect("a post-quantum P2SH receiver alone is valid at revision 2")

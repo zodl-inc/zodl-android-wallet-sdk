@@ -77,7 +77,7 @@ class Proposal(
     /**
      * Returns the value this proposal draws from [pool], before the fee.
      *
-     * [TransactionPool.PQ_TRANSPARENT] always returns zero: librustzcash's proposal has no post-quantum pool, so a
+     * [TransactionPool.TPQ] always returns zero: librustzcash's proposal has no post-quantum pool, so a
      * post-quantum coin a proposal spends is counted under [TransactionPool.TRANSPARENT]. A payment proposal of an
      * account derived from the seed takes transparent inputs only from the account's post-quantum receivers, so its
      * [TransactionPool.TRANSPARENT] draw is its post-quantum draw; for a shielding proposal or a Quantum Safe move the
@@ -94,7 +94,7 @@ class Proposal(
                 TransactionPool.SAPLING -> inner.valueDrawnFrom(ProposalUnsafe.SourcePool.SAPLING)
                 TransactionPool.ORCHARD -> inner.valueDrawnFrom(ProposalUnsafe.SourcePool.ORCHARD)
                 TransactionPool.IRONWOOD -> inner.valueDrawnFrom(ProposalUnsafe.SourcePool.IRONWOOD)
-                TransactionPool.PQ_TRANSPARENT -> 0L
+                TransactionPool.TPQ -> 0L
             }
         )
 

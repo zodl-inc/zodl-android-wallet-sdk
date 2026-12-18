@@ -51,7 +51,7 @@ use zcash_protocol::consensus::Network;
 use zcash_protocol::value::ZatBalance;
 
 use super::JniSlipstreamHandle;
-use crate::pq_balance::PqTransparentBalance;
+use crate::tpq_balance::TpqBalance;
 
 pub(crate) const JNI_POOL_BALANCE: &str = "com/zodl/slipstream/model/SlipstreamPoolBalance";
 pub(crate) const JNI_ACCOUNT_BALANCE: &str = "com/zodl/slipstream/model/SlipstreamAccountBalance";
@@ -224,7 +224,7 @@ pub(crate) fn wallet_summary_object<'local>(
                     total: 0,
                     spendable: 0,
                 },
-                PqParts {
+                TpqParts {
                     spendable: 0,
                     pending: 0,
                 },
@@ -256,7 +256,7 @@ pub(crate) fn wallet_summary_object<'local>(
             )?;
             // Upstream reports the post-quantum coins on their own, outside the unshielded
             // balance, so each coin counts once and none is offered for shielding.
-            let pq = PqTransparentBalance::of(balance)?;
+            let pq = TpqBalance::of(balance)?;
             account_balance(
                 env,
                 uuid_bytes,
@@ -267,7 +267,7 @@ pub(crate) fn wallet_summary_object<'local>(
                     total: zat(balance.unshielded_balance().total()),
                     spendable: zat(balance.unshielded_balance().spendable_value()),
                 },
-                PqParts {
+                TpqParts {
                     spendable: zat(pq.spendable()),
                     pending: zat(pq.pending()),
                 },
@@ -392,7 +392,7 @@ struct UnshieldedParts {
 }
 
 /// The post-quantum transparent part of an account balance, as signed zatoshi.
-struct PqParts {
+struct TpqParts {
     spendable: i64,
     pending: i64,
 }
@@ -404,7 +404,7 @@ fn account_balance<'local>(
     orchard: &JObject,
     ironwood: &JObject,
     unshielded: UnshieldedParts,
-    pq: PqParts,
+    pq: TpqParts,
 ) -> anyhow::Result<JObject<'local>> {
     let uuid_arr = env.byte_array_from_slice(uuid)?;
     Ok(env.new_object(
