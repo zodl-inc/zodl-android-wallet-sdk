@@ -102,7 +102,7 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   fails. None of them carries the seed. `SlipstreamSynchronizer` and its `Broadcaster` throw the same typed
   exceptions.
 - `TransactionEncoderException.TPQMigration*Exception` for the typed failures of a PQ migration proposal.
-- `WalletAddress.PqTransparent` wraps an encoded post-quantum transparent address (not validated yet).
+- `WalletAddress.TPQ` wraps an encoded post-quantum transparent address (not validated yet).
 - `RustLayerException.SingleUseAddressGapLimitReachedException`: `Synchronizer.getSingleUseTransparentAddress` throws
   it when the account has reached its gap limit of single-use addresses, so the app can tell the user to wait for
   earlier deposits to confirm. Every other failure of that call keeps `RustLayerException.GetAddressException`
@@ -239,23 +239,6 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   which is more than transactions pay now. Use `Zip317.marginalFee(network, targetHeight)`.
 
 ### Changed
-- **Breaking: the post-quantum transparent API added in this cycle is renamed to the `TPQ` prefix** (`tpq` at the start
-  of a member). None of these names is in a released version. Old to new:
-  - Types: `PqTransparentBalance` to `TPQBalance`, `PqDraw` to `TPQDraw`, `WalletAddress.PqTransparent` to
-    `WalletAddress.TPQ`, `TransactionPool.PQ_TRANSPARENT` to `TransactionPool.TPQ`.
-  - Exceptions: `TransactionEncoderException.PqMigrationNotActiveException`, `PqMigrationNothingSelectedException`,
-    `PqMigrationInvalidSourceException`, `PqMigrationAmountExceedsSpendableException`,
-    `PqMigrationAmountBelowFeeException`, `PqMigrationMixedInputsUnsupportedException`,
-    `PqSpendingKeyUnavailableException` and `PqSigningFailedException` to the same names with `TPQ` for `Pq`;
-    `RustLayerException.ProvisionPqReceiversException` to `ProvisionTPQReceiversException`.
-  - `Synchronizer`: `getPqTransparentAddress` to `getTPQAddress`, `isPqTransparentAddress` to `isTPQAddress`,
-    `provisionPqReceivers` to `provisionTPQReceivers`, `proposePqMigration` to `proposeTPQMigration`, `getPqMoveFee` to
-    `getTPQMoveFee`, `supportsPqSpending` to `supportsTPQSpending`.
-  - Members: `AccountBalance.pqTransparent` to `tpq`, `TransactionOverview.pqTransparentReceived` to `tpqReceived`,
-    `Zip317.pqCoinSpendFee` to `tpqCoinSpendFee`, `SlipstreamAccountBalance.pqTransparentSpendable` and
-    `pqTransparentPending` to `tpqSpendable` and `tpqPending`.
-  Persisted and wire names do not change: the `pq_received` column, the reason strings of the rejections and the
-  lightwalletd fields keep their values.
 - Transfer, send-max, shielding and PQ move proposals are bounded by librustzcash's relay limit of 320,000 bytes
   (`MaxTransactionSize::default()`, ZIP 273) when proposed, not only by the block size. A proposal the mempool would
   refuse is now rejected as too large before the user confirms. The PQ move also lets librustzcash reselect its sources
@@ -307,7 +290,7 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   librustzcash's `v_transactions.pq_received`: the value of the post-quantum transparent coins the transaction paid to
   the account's own post-quantum receivers, so a move to post-quantum is no longer reported as an ordinary shielded
   send. It is `null` for a transaction that paid none. Before, only `PqMockSynchronizer` filled it.
-- `TransactionPool` has a new `PQ_TRANSPARENT` value, so an exhaustive `when` over it needs a branch.
+- `TransactionPool` has a new `TPQ` value, so an exhaustive `when` over it needs a branch.
 - `RustLayerException` has new subclasses, `SingleUseAddressGapLimitReachedException`,
   `QuantumSafeConditionsException` and `ProvisionTPQReceiversException`, so an exhaustive `when` over it stops
   compiling until the new cases are handled.
