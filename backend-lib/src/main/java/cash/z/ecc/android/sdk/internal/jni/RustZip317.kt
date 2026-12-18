@@ -34,6 +34,17 @@ object RustZip317 {
     }
 
     /**
+     * The ZIP 317 grace actions, as `zcash_primitives` defines them (`zip317::GRACE_ACTIONS`): the logical actions the
+     * minimum fee covers. The same at every height. Loads the native library first if needed. The native call runs on
+     * [Dispatchers.Default].
+     */
+    @Throws(RuntimeException::class)
+    suspend fun graceActions(): Int {
+        RustBackend.loadLibrary()
+        return withContext(Dispatchers.Default) { getGraceActions() }
+    }
+
+    /**
      * The ZIP 317 fee in zatoshis of a transaction expected to be mined at [targetHeight] on the network [networkId]
      * that spends one coin of a post-quantum transparent address with a single-key (Bonsai) body, in full, to one
      * transparent address. The input size and the fee are librustzcash's. Loads the native library first if needed.
@@ -68,4 +79,8 @@ object RustZip317 {
         networkId: Int,
         targetHeight: Long
     ): Long
+
+    @JvmStatic
+    @Throws(RuntimeException::class)
+    private external fun getGraceActions(): Int
 }

@@ -1032,15 +1032,23 @@ fn a_transfer_from_a_wallet_that_has_not_scanned_requires_sync() {
 
 // The Kotlin `Proposal.totalPaymentAmount()` formula
 
-/// The payment total the Kotlin SDK derives from a proposal's protobuf
+/// The amount the Kotlin SDK derives from a proposal's protobuf
 /// (`ProposalUnsafe.totalPaymentAmount`): what the steps spend from the wallet's own notes, less
 /// the fees and less the non-ephemeral change. Inputs that refer to an earlier step are not
 /// counted as spent. Signed, as the Kotlin arithmetic is, so that a corrupt proposal shows as a
 /// negative value rather than wrapping.
 fn kotlin_total_payment_amount(proposal: &TestProposal) -> i128 {
-    use zcash_client_backend::proto::proposal::{Proposal as ProtoProposal, proposed_input::Value};
+    kotlin_total_payment_amount_of_proto(
+        &zcash_client_backend::proto::proposal::Proposal::from_standard_proposal(proposal),
+    )
+}
 
-    let proto = ProtoProposal::from_standard_proposal(proposal);
+/// [`kotlin_total_payment_amount`] of a proposal already encoded as the JNI encodes it.
+fn kotlin_total_payment_amount_of_proto(
+    proto: &zcash_client_backend::proto::proposal::Proposal,
+) -> i128 {
+    use zcash_client_backend::proto::proposal::proposed_input::Value;
+
     let balances = proto.steps.iter().map(|step| step.balance.clone().unwrap());
     let spent: i128 = proto
         .steps
@@ -1110,4 +1118,69 @@ fn the_kotlin_payment_total_equals_the_request_total_with_change() {
         assert_eq!(payment_total(&payment), amount, "{shape}: pays the amount");
         assert_kotlin_formula_matches_request_total(shape, &payment);
     }
+}
+
+/// Gives the test wallet's account `value` zatoshis at the transparent receiver of its default
+/// address, mined in the last block it scanned.
+fn receive_transparent(st: &mut TestWallet, value: u64) {
+    use transparent::{
+        bundle::{OutPoint, TxOut},
+        keys::TransparentKeyScope,
+    };
+    use zcash_client_backend::{
+        data_api::{WalletRead, WalletWrite},
+        wallet::WalletTransparentOutput,
+    };
+    use zcash_keys::keys::UnifiedAddressRequest;
+
+    let account = st.test_account().unwrap().id();
+    let address = st
+        .wallet()
+        .get_last_generated_address_matching(account, UnifiedAddressRequest::AllAvailableKeys)
+        .expect("the account's addresses are readable")
+        .expect("the account has a default address");
+    let taddr = *address
+        .transparent()
+        .expect("the test account has a transparent receiver");
+    let height = st
+        .wallet()
+        .chain_height()
+        .expect("the chain height is readable")
+        .expect("the wallet has scanned blocks");
+    let utxo = WalletTransparentOutput::from_parts(
+        OutPoint::new([1; 32], 0),
+        TxOut::new(Zatoshis::const_from_u64(value), taddr.script().into()),
+        Some(height),
+        Some(account),
+        Some(TransparentKeyScope::EXTERNAL),
+        None,
+    )
+    .expect("a transparent receiver's script has an address");
+    st.wallet_mut()
+        .put_received_transparent_utxo(&utxo)
+        .expect("the transparent output stores");
+}
+
+/// A shielding proposal pays no recipient: every shielded output it creates is change. The
+/// Kotlin formula must come out at exactly zero for it, never below, or every shielding
+/// proposal would be rejected as corrupt when it crosses the JNI.
+#[test]
+fn the_kotlin_payment_total_of_a_shielding_proposal_is_zero() {
+    let mut st = funded_wallet(Received::Orchard);
+    receive_transparent(&mut st, 250_000);
+    let account = st.test_account().unwrap().id();
+    let network = *st.network();
+
+    let proposal = crate::propose_shielding_inner(
+        st.wallet_mut(),
+        &network,
+        account,
+        Zatoshis::const_from_u64(100_000),
+        None,
+        None,
+    )
+    .unwrap_or_else(|e| panic!("the shielding must propose: {e:#}"))
+    .expect("the wallet holds transparent funds to shield");
+
+    assert_eq!(kotlin_total_payment_amount_of_proto(&proposal), 0);
 }
