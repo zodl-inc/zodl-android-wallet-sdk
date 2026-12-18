@@ -232,7 +232,7 @@ fn a_draw_below_the_fee_is_refused_but_priced() {
 
     let error = propose(&st, sources(None, exact(1_000))).unwrap_err();
 
-    assert_eq!(error, PqMoveError::BelowFee);
+    assert!(matches!(error, PqMoveError::BelowFee), "{error:?}");
     assert_eq!(error.reason(), Some("below_fee"));
 }
 
@@ -242,13 +242,25 @@ fn a_draw_above_the_spendable_value_of_a_pool_names_the_pool() {
 
     let error = propose(&st, sources(None, exact(NOTE_VALUE + 1))).unwrap_err();
 
-    assert_eq!(
-        error,
-        PqMoveError::ExceedsSpendable(MovePool::Shielded(ShieldedPool::Orchard))
+    assert!(
+        matches!(
+            error,
+            PqMoveError::ExceedsSpendable(MovePool::Shielded(ShieldedPool::Orchard))
+        ),
+        "{error:?}"
     );
     assert_eq!(error.reason(), Some("exceeds_spendable"));
     assert_eq!(error.pool().map(MovePool::name), Some("ORCHARD"));
-    assert_eq!(quote(&st, sources(None, exact(NOTE_VALUE + 1))), Err(error));
+    let quoted = quote(&st, sources(None, exact(NOTE_VALUE + 1)));
+    assert!(
+        matches!(
+            quoted,
+            Err(PqMoveError::ExceedsSpendable(MovePool::Shielded(
+                ShieldedPool::Orchard
+            )))
+        ),
+        "{quoted:?}"
+    );
 }
 
 #[test]
@@ -257,7 +269,10 @@ fn an_exact_transparent_draw_is_an_invalid_source() {
 
     let error = propose(&st, sources(exact(1_000), None)).unwrap_err();
 
-    assert_eq!(error, PqMoveError::InvalidSource(MovePool::Transparent));
+    assert!(
+        matches!(error, PqMoveError::InvalidSource(MovePool::Transparent)),
+        "{error:?}"
+    );
     assert_eq!(error.reason(), Some("invalid_source"));
     assert_eq!(error.pool().map(MovePool::name), Some("TRANSPARENT"));
 }
@@ -272,7 +287,7 @@ fn the_move_is_not_available_before_nu8() {
     let error =
         propose_pq_move(st.wallet(), &network, account(&st), sources(None, all())).unwrap_err();
 
-    assert_eq!(error, PqMoveError::NotAvailable);
+    assert!(matches!(error, PqMoveError::NotAvailable), "{error:?}");
     assert_eq!(error.reason(), Some("not_active"));
 }
 
@@ -284,7 +299,7 @@ fn an_unknown_account_is_an_error() {
     let error =
         propose_pq_move(st.wallet(), &nu8_network(), unknown, sources(None, all())).unwrap_err();
 
-    assert_eq!(error, PqMoveError::UnknownAccount);
+    assert!(matches!(error, PqMoveError::UnknownAccount), "{error:?}");
     assert_eq!(error.reason(), None, "reported as the generic exception");
 }
 
@@ -301,7 +316,7 @@ type TestError = DataApiError<
 fn a_wallet_that_must_scan_is_sync_required() {
     let error = classify(TestError::ScanRequired);
 
-    assert_eq!(error, PqMoveError::SyncRequired);
+    assert!(matches!(error, PqMoveError::SyncRequired), "{error:?}");
     assert_eq!(error.reason(), Some("sync_required"));
 }
 
@@ -324,7 +339,7 @@ fn a_dust_payment_is_below_the_fee() {
         },
     ));
 
-    assert_eq!(error, PqMoveError::BelowFee);
+    assert!(matches!(error, PqMoveError::BelowFee), "{error:?}");
 }
 
 #[test]
@@ -332,12 +347,11 @@ fn a_transaction_version_the_target_height_cannot_carry_is_not_available() {
     let branch =
         zcash_protocol::consensus::BranchId::for_height(&nu8_network(), BlockHeight::from_u32(1));
 
-    assert_eq!(
-        classify(TestError::Proposal(ProposalError::IncompatibleTxVersion(
-            branch
-        ))),
-        PqMoveError::NotAvailable
-    );
+    let error = classify(TestError::Proposal(ProposalError::IncompatibleTxVersion(
+        branch,
+    )));
+
+    assert!(matches!(error, PqMoveError::NotAvailable), "{error:?}");
 }
 
 #[test]
@@ -346,7 +360,7 @@ fn an_account_without_an_ironwood_receiver_for_change_cannot_move() {
         ProposalError::PqTransferNoIronwoodReceiver,
     ));
 
-    assert_eq!(error, PqMoveError::NotAvailable);
+    assert!(matches!(error, PqMoveError::NotAvailable), "{error:?}");
     assert_eq!(error.reason(), Some("not_active"));
 }
 
@@ -405,6 +419,12 @@ fn an_incomplete_shielding_stays_generic() {
         value_left: Zatoshis::const_from_u64(1),
     }));
 
-    assert!(matches!(error, PqMoveError::Other(_)), "{error:?}");
+    assert!(
+        matches!(
+            error,
+            PqMoveError::Proposal(ProposalError::ShieldingIncomplete { .. })
+        ),
+        "{error:?}"
+    );
     assert_eq!(error.reason(), None);
 }

@@ -157,3 +157,17 @@ fn the_pq_coin_spend_fee_is_10_logical_actions_from_nu8() {
         assert_eq!(fee(nu8 - 1), 53 * marginal_fee_zatoshis(&network, nu8 - 1));
     }
 }
+
+/// A target height that is not a block height fails with the typed error, which names it.
+#[test]
+fn a_target_height_that_is_not_a_block_height_is_named() {
+    for invalid in [-1, i64::from(u32::MAX) + 1] {
+        let error = target_height_from_jni(invalid).unwrap_err();
+        assert_eq!(error, InvalidTargetHeight(invalid));
+        assert!(error.to_string().contains(&invalid.to_string()), "{error}");
+    }
+    assert_eq!(
+        target_height_from_jni(3_685_000),
+        Ok(BlockHeight::from_u32(3_685_000))
+    );
+}

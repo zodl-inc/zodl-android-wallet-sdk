@@ -1286,8 +1286,7 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_getSingle
         let (addr, gap_position, gap_limit) =
             single_use_address::reserve_single_use_address(&mut db_data, account_uuid)
                 .inspect_err(|e| {
-                    if let Some(gap_limit_reached) =
-                        e.downcast_ref::<single_use_address::GapLimitReached>()
+                    if let single_use_address::ReserveError::GapLimitReached(gap_limit_reached) = e
                     {
                         throw_gap_limit_reached(env, gap_limit_reached);
                     }
@@ -1456,14 +1455,70 @@ fn throw_if_pq_move_rejected(env: &mut JNIEnv, error: &quantum_safe::pq_move::Pq
 fn pq_move_sources_from_jni(
     env: &mut JNIEnv,
     draws: &JLongArray,
-) -> anyhow::Result<zcash_client_backend::data_api::wallet::pq_transfer::PqTransferSources> {
+) -> Result<zcash_client_backend::data_api::wallet::pq_transfer::PqTransferSources, PqMoveDrawsError>
+{
     if draws.is_null() {
-        return Err(anyhow!("The post-quantum move draws are null"));
+        return Err(PqMoveDrawsError::Null);
     }
-    let len = usize::try_from(env.get_array_length(draws)?)?;
+    let len = env.get_array_length(draws)?;
+    let len = usize::try_from(len).map_err(|_| PqMoveDrawsError::Length(len))?;
     let mut values = vec![0i64; len];
     env.get_long_array_region(draws, 0, &mut values)?;
     Ok(quantum_safe::pq_move::sources_from_draws(&values)?)
+}
+
+/// Why [`pq_move_sources_from_jni`] could not read the draws of the post-quantum move.
+#[derive(Debug)]
+#[non_exhaustive]
+enum PqMoveDrawsError {
+    /// The Kotlin SDK passed no array.
+    Null,
+    /// The JVM reported a negative array length.
+    Length(jni::sys::jsize),
+    /// The array could not be read across JNI.
+    Jni(jni::errors::Error),
+    /// The draws are not one valid draw per source pool.
+    Invalid(quantum_safe::pq_move::InvalidDraws),
+}
+
+impl std::fmt::Display for PqMoveDrawsError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            PqMoveDrawsError::Null => f.write_str("The post-quantum move draws are null"),
+            PqMoveDrawsError::Length(len) => {
+                write!(
+                    f,
+                    "The post-quantum move draws have an invalid length: {len}"
+                )
+            }
+            PqMoveDrawsError::Jni(e) => {
+                write!(f, "Unable to read the post-quantum move draws: {e}")
+            }
+            PqMoveDrawsError::Invalid(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl std::error::Error for PqMoveDrawsError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            PqMoveDrawsError::Jni(e) => Some(e),
+            PqMoveDrawsError::Invalid(e) => Some(e),
+            PqMoveDrawsError::Null | PqMoveDrawsError::Length(_) => None,
+        }
+    }
+}
+
+impl From<jni::errors::Error> for PqMoveDrawsError {
+    fn from(e: jni::errors::Error) -> Self {
+        PqMoveDrawsError::Jni(e)
+    }
+}
+
+impl From<quantum_safe::pq_move::InvalidDraws> for PqMoveDrawsError {
+    fn from(e: quantum_safe::pq_move::InvalidDraws) -> Self {
+        PqMoveDrawsError::Invalid(e)
+    }
 }
 
 /// See [`quantum_safe::pq_move::propose_pq_move`]. Returns the encoded proposal, to create with
@@ -2962,12 +3017,16 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_transacti
     unwrap_exc_or(&mut env, res, ptr::null_mut())
 }
 
-/// Returns the positions of the transactions `txs`, mined at `mined_heights` (`-1` for a
-/// transaction in the mempool), in the order a post-quantum history response must be stored in
-/// (see [`pq_history::storage_order`]).
+/// The mined height `orderTransactionsForStorage` receives for a transaction in the mempool. JNI
+/// contract with the Kotlin `JniMinedHeight.MEMPOOL`.
+const MEMPOOL_HEIGHT: jlong = -1;
+
+/// Returns the positions of the transactions `txs`, mined at `mined_heights` ([`MEMPOOL_HEIGHT`]
+/// for a transaction in the mempool), in the order a post-quantum history response must be stored
+/// in (see [`pq_history::storage_order`]).
 ///
-/// Fails if the two arrays differ in length, a height is neither `-1` nor a block height, or a
-/// transaction does not parse.
+/// Fails if the two arrays differ in length, a height is neither [`MEMPOOL_HEIGHT`] nor a block
+/// height, or a transaction does not parse.
 #[unsafe(no_mangle)]
 pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_orderTransactionsForStorage<
     'local,
@@ -2998,7 +3057,7 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_orderTran
             .zip(0..count)
             .map(|(height, i)| {
                 let mined_height = match height {
-                    -1 => None,
+                    MEMPOOL_HEIGHT => None,
                     height => Some(BlockHeight::from(u32::try_from(height).map_err(|_| {
                         anyhow!("Invalid mined height {height} of a transaction to order")
                     })?)),
@@ -3764,7 +3823,7 @@ where
         .into_iter()
         .map(TransparentReceiver::from)
         .collect::<Vec<_>>();
-    let marginal_fee = zip317_fee::marginal_fee_zatoshis(network, BlockHeight::from(target_height));
+    let marginal_fee = zip317_fee::marginal_fee(network, BlockHeight::from(target_height));
     let outputs = db_data
         .get_spendable_transparent_outputs_for_addresses(
             &receivers,
@@ -3789,11 +3848,11 @@ where
 /// and outputs at a post-quantum receiver.
 fn sum_shieldable_values<E>(
     outputs: impl IntoIterator<Item = (TransparentReceiver, Zatoshis)>,
-    marginal_fee: u64,
+    marginal_fee: Zatoshis,
 ) -> Result<std::collections::HashMap<TransparentAddress, Zatoshis>, ShieldableValuesError<E>> {
     let mut values = std::collections::HashMap::new();
     for (recipient, output_value) in outputs {
-        if u64::from(output_value) <= marginal_fee {
+        if output_value <= marginal_fee {
             continue;
         }
         let Some(addr) = recipient.legacy().copied() else {
@@ -7645,7 +7704,7 @@ mod tests {
             ),
         ];
 
-        let result = sum_shieldable_values::<Infallible>(outputs, 5_000);
+        let result = sum_shieldable_values::<Infallible>(outputs, Zatoshis::const_from_u64(5_000));
 
         assert!(matches!(result, Err(ShieldableValuesError::Overflow)));
     }
@@ -7669,7 +7728,8 @@ mod tests {
             ),
         ];
 
-        let values = sum_shieldable_values::<Infallible>(outputs, 5_000).unwrap();
+        let values =
+            sum_shieldable_values::<Infallible>(outputs, Zatoshis::const_from_u64(5_000)).unwrap();
 
         assert_eq!(
             values,

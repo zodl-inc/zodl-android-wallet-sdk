@@ -547,9 +547,9 @@ interface Backend {
     suspend fun transactionDataRequests(): List<JniTransactionDataRequest>
 
     /**
-     * The positions of [txs], mined at [minedHeights] (`-1` for a transaction in the mempool), in the order a
-     * post-quantum history response must be stored in: by increasing height, and within one block each transaction
-     * after the transactions whose outputs it spends.
+     * The positions of [txs], mined at [minedHeights] ([cash.z.ecc.android.sdk.internal.model.JniMinedHeight.MEMPOOL]
+     * for a transaction in the mempool), in the order a post-quantum history response must be stored in: by
+     * increasing height, and within one block each transaction after the transactions whose outputs it spends.
      *
      * @throws RuntimeException if the two arrays differ in length, a height is invalid, or a transaction does not parse
      */

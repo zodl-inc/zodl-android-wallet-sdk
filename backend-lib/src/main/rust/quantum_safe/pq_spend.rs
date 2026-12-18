@@ -26,7 +26,7 @@ use zcash_client_backend::data_api::{
 };
 use zcash_client_sqlite::{AccountUuid, error::SqliteClientError};
 use zcash_keys::keys::{
-    UnifiedSpendingKey,
+    DerivationError, UnifiedSpendingKey,
     transparent::pq::{PqDerivationError, PqSignError, SeedPqSigner},
 };
 use zcash_protocol::consensus::Parameters;
@@ -63,8 +63,10 @@ pub(crate) enum PqSpendError {
     NoSeedDerivation,
     /// The seed is not the one the account was derived from.
     SeedMismatch,
-    /// ZIP 32 or ZIP 333 refused to derive a key of the account.
-    Derivation(String),
+    /// ZIP 32 refused to derive the account's unified spending key.
+    Derivation(DerivationError),
+    /// ZIP 333 refused to derive the account's post-quantum signer.
+    PqDerivation(PqDerivationError),
     /// A post-quantum coin of the proposal has no key the signer could sign it with: the wallet
     /// holds no spending data for it, or its key is not the one the seed derives.
     PqKeyUnavailable,
@@ -85,7 +87,10 @@ impl PqSpendError {
             Self::SeedMismatch => Some("seed_mismatch"),
             Self::PqKeyUnavailable => Some("pq_key_unavailable"),
             Self::PqSigningFailed => Some("pq_signing_failed"),
-            Self::UnknownAccount | Self::Derivation(_) | Self::Wallet(_) => None,
+            Self::UnknownAccount
+            | Self::Derivation(_)
+            | Self::PqDerivation(_)
+            | Self::Wallet(_) => None,
         }
     }
 
@@ -121,6 +126,9 @@ impl fmt::Display for PqSpendError {
                 f.write_str("The seed is not the one the account was derived from.")
             }
             Self::Derivation(e) => write!(f, "Unable to derive a key of the account: {e}"),
+            Self::PqDerivation(e) => {
+                write!(f, "Unable to derive a post-quantum key of the account: {e}")
+            }
             Self::PqKeyUnavailable => f.write_str(
                 "A post-quantum coin of the proposal has no key the wallet's seed can sign it with.",
             ),
@@ -135,6 +143,8 @@ impl fmt::Display for PqSpendError {
 impl std::error::Error for PqSpendError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
+            Self::Derivation(e) => Some(e),
+            Self::PqDerivation(e) => Some(e),
             Self::Wallet(e) => Some(e),
             _ => None,
         }
@@ -158,7 +168,7 @@ impl From<rusqlite::Error> for PqSpendError {
 
 impl From<PqDerivationError> for PqSpendError {
     fn from(e: PqDerivationError) -> Self {
-        Self::Derivation(e.to_string())
+        Self::PqDerivation(e)
     }
 }
 
@@ -181,7 +191,7 @@ impl From<PqDerivationError> for PqSpendError {
 /// `PqSigningKeyUnavailable`, as `zcash_client_backend` reports it. Errors: `UnknownAccount`,
 /// `NoSeedDerivation` for an account with no recorded seed derivation, `SeedMismatch` for a seed
 /// whose fingerprint is not the account's (including a seed of a length ZIP 32 gives no
-/// fingerprint), `Derivation` or `Wallet`.
+/// fingerprint), `Derivation`, `PqDerivation` or `Wallet`.
 ///
 /// Side effects: None. The signer derives each key when it signs, and refuses a key whose public
 /// key is not the registered one.
@@ -209,7 +219,7 @@ where
     }
     let usk =
         UnifiedSpendingKey::from_seed(params, seed.expose_secret(), derivation.account_index())
-            .map_err(|e| PqSpendError::Derivation(e.to_string()))?;
+            .map_err(PqSpendError::Derivation)?;
 
     let signer = registered_signer(db, account, seed)?;
     Ok(SpendingKeys::from_unified_spending_key(usk).with_pq_signer(signer))
@@ -218,7 +228,7 @@ where
 /// A [`SeedPqSigner`] for `seed` holding every post-quantum key the wallet registered for
 /// `account`, each with the key origin [`WalletRead::get_pq_spending_key_origins`] gives for it.
 ///
-/// Errors: `Derivation` for a seed of a length ZIP 32 does not accept, `Wallet` when the origins
+/// Errors: `PqDerivation` for a seed of a length ZIP 32 does not accept, `Wallet` when the origins
 /// cannot be read.
 fn registered_signer<DbT>(
     db: &DbT,

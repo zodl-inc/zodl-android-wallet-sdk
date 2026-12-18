@@ -5,6 +5,7 @@ import cash.z.ecc.android.sdk.exception.RustLayerException
 import cash.z.ecc.android.sdk.internal.ext.clearContents
 import cash.z.ecc.android.sdk.internal.ext.toSingleUseAddressException
 import cash.z.ecc.android.sdk.internal.model.JniBlockMeta
+import cash.z.ecc.android.sdk.internal.model.JniMinedHeight
 import cash.z.ecc.android.sdk.internal.model.JniSubtreeRoot
 import cash.z.ecc.android.sdk.internal.model.RewindResult
 import cash.z.ecc.android.sdk.internal.model.ScanRange
@@ -455,7 +456,7 @@ internal class TypesafeBackendImpl(
         backend
             .orderTransactionsForStorage(
                 txs = transactions.map { it.data },
-                minedHeights = LongArray(transactions.size) { transactions[it].height?.value ?: -1L }
+                minedHeights = LongArray(transactions.size) { transactions[it].height?.value ?: JniMinedHeight.MEMPOOL }
             ).map { transactions[it] }
 
     override suspend fun notifyPqHistoryChecked(request: TransactionDataRequest.TransactionsInvolvingAddress): Boolean {

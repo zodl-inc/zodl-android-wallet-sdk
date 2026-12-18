@@ -36,13 +36,21 @@ use crate::utils::{catch_unwind, exception::unwrap_exc_or};
 #[cfg(test)]
 mod tests;
 
-/// The ZIP 317 marginal fee, in zatoshis: the fee per logical action of a transaction that is
-/// expected to be mined at `target_height` on the network `params` describes.
+/// The ZIP 317 marginal fee: the fee per logical action of a transaction that is expected to be
+/// mined at `target_height` on the network `params` describes.
+pub(crate) fn marginal_fee<P: consensus::Parameters>(
+    params: &P,
+    target_height: BlockHeight,
+) -> Zatoshis {
+    zip317::marginal_fee(params, target_height)
+}
+
+/// [`marginal_fee`] in zatoshis, as the JNI returns it.
 pub(crate) fn marginal_fee_zatoshis<P: consensus::Parameters>(
     params: &P,
     target_height: BlockHeight,
 ) -> u64 {
-    zip317::marginal_fee(params, target_height).into_u64()
+    marginal_fee(params, target_height).into_u64()
 }
 
 /// The ZIP 317 minimum fee, in zatoshis: the smallest fee of a transaction that is expected to
@@ -124,6 +132,26 @@ pub(crate) fn pq_coin_spend_fee<P: consensus::Parameters>(
         .map_err(PqCoinSpendFeeError::Fee)
 }
 
+/// A target height the Kotlin SDK passed that is not a block height.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct InvalidTargetHeight(pub(crate) jlong);
+
+impl fmt::Display for InvalidTargetHeight {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Invalid target height: {}", self.0)
+    }
+}
+
+impl std::error::Error for InvalidTargetHeight {}
+
+/// Converts the target height a ZIP 317 JNI entry point receives, failing with
+/// [`InvalidTargetHeight`], which names the value, for one that is not a block height.
+pub(crate) fn target_height_from_jni(
+    target_height: jlong,
+) -> Result<BlockHeight, InvalidTargetHeight> {
+    BlockHeight::try_from(target_height).map_err(|_| InvalidTargetHeight(target_height))
+}
+
 /// Returns `zcash_primitives::transaction::fees::zip317::marginal_fee` for the network
 /// `network_id` and the height `target_height`, in zatoshis.
 #[unsafe(no_mangle)]
@@ -135,7 +163,7 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustZip317_getMargina
 ) -> jlong {
     let res = catch_unwind(&mut env, |_| {
         let network = crate::parse_network(network_id)?;
-        let target_height = BlockHeight::try_from(target_height)?;
+        let target_height = target_height_from_jni(target_height)?;
         // The marginal fee is far below `i64::MAX`.
         Ok(jlong::try_from(marginal_fee_zatoshis(
             &network,
@@ -156,7 +184,7 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustZip317_getMinimum
 ) -> jlong {
     let res = catch_unwind(&mut env, |_| {
         let network = crate::parse_network(network_id)?;
-        let target_height = BlockHeight::try_from(target_height)?;
+        let target_height = target_height_from_jni(target_height)?;
         // The minimum fee is far below `i64::MAX`.
         Ok(jlong::try_from(minimum_fee_zatoshis(
             &network,
@@ -178,7 +206,7 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustZip317_getPqCoinS
 ) -> jlong {
     let res = catch_unwind(&mut env, |_| {
         let network = crate::parse_network(network_id)?;
-        let target_height = BlockHeight::try_from(target_height)?;
+        let target_height = target_height_from_jni(target_height)?;
         let fee = pq_coin_spend_fee(&network, target_height)?;
         // The fee is far below `i64::MAX`.
         Ok(jlong::try_from(fee.into_u64())?)

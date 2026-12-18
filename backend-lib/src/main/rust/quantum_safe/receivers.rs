@@ -54,9 +54,10 @@ pub(crate) enum PqReceiversError {
     UpgradeInactive,
     /// The seed is not the one the account was derived from.
     SeedMismatch,
-    /// `init_wallet_db` failed while it provisioned the receivers. The text is upstream's
-    /// description of the failure, which carries no seed or key.
-    Provisioning(String),
+    /// `init_wallet_db` failed while it provisioned the receivers. The source is upstream's
+    /// migrator error (`schemerz::MigratorError`, which this crate does not name), whose
+    /// description carries no seed or key.
+    Provisioning(Box<dyn std::error::Error + Send + Sync + 'static>),
     /// The wallet could not be read or written.
     Wallet(SqliteClientError),
 }
@@ -110,6 +111,7 @@ impl fmt::Display for PqReceiversError {
 impl std::error::Error for PqReceiversError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
+            Self::Provisioning(e) => Some(e.as_ref()),
             Self::Wallet(e) => Some(e),
             _ => None,
         }
@@ -213,7 +215,7 @@ where
 /// Inputs: `db` is the wallet; `seed` the seed the wallet was opened with. It is erased when this
 /// returns and never reaches a log or an error.
 ///
-/// Outputs: `Ok(())`, or `Provisioning` with upstream's description of the failure. Unlike
+/// Outputs: `Ok(())`, or `Provisioning` with upstream's failure. Unlike
 /// [`provision_pq_receivers`] this checks no Quantum Safe condition: the caller decides on which
 /// networks it runs.
 ///
@@ -227,7 +229,7 @@ where
     CL: Clock + Clone + 'static,
     R: rand::Rng + Clone + 'static,
 {
-    init_wallet_db(db, Some(seed)).map_err(|e| PqReceiversError::Provisioning(e.to_string()))
+    init_wallet_db(db, Some(seed)).map_err(|e| PqReceiversError::Provisioning(Box::new(e)))
 }
 
 /// Fails unless `seed` is the seed `account` was derived from.

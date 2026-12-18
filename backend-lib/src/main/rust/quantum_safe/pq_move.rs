@@ -47,7 +47,7 @@ pub(crate) const DRAW_ALL: i64 = -2;
 
 /// The number of draws the Kotlin SDK sends: one per source pool, in the order transparent
 /// (P2PKH and P2SH), Sapling, Orchard, Ironwood.
-const DRAW_COUNT: usize = 4;
+pub(crate) const DRAW_COUNT: usize = 4;
 
 /// A source pool of the move.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -109,7 +109,7 @@ impl std::error::Error for InvalidDraws {}
 /// Why the move could not be proposed or priced.
 ///
 /// No variant and no message carries an address or a key.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 #[non_exhaustive]
 pub(crate) enum PqMoveError {
     /// The move is not available for the account: a Quantum Safe condition does not hold, NU8 is
@@ -125,16 +125,24 @@ pub(crate) enum PqMoveError {
     /// pool this build cannot spend.
     InvalidSource(MovePool),
     /// The selection cannot be spent in one transaction without linking an ephemeral address to
-    /// other wallet activity.
-    MixedInputs(String),
+    /// other wallet activity (upstream's `ProposalError::EphemeralAddressLinkability`).
+    MixedInputs(ProposalError),
     /// The wallet has not scanned enough of the chain.
     SyncRequired,
     /// The move's transaction would not fit in a block, or from NU7 exceeds a ZIP 218 shielded
-    /// action limit, with the upstream description.
-    TooLarge(String),
+    /// action limit (upstream's `ProposalError::TransactionTooLarge` or
+    /// `ProposalError::ShieldedActionLimitExceeded`).
+    TooLarge(ProposalError),
     /// The wallet has no such account.
     UnknownAccount,
-    /// Any other failure, described by `zcash_client_backend`.
+    /// The account's receivers or conditions could not be read for another reason than a
+    /// condition that does not hold.
+    Receivers(PqReceiversError),
+    /// Upstream refused the proposal for a reason no other variant covers.
+    Proposal(ProposalError),
+    /// Any other failure of `zcash_client_backend`'s post-quantum transfer, described by it. The
+    /// text stands in for upstream's `data_api::error::Error`, which is generic over the wallet's
+    /// error types, so no single type names it here.
     Other(String),
 }
 
@@ -152,7 +160,7 @@ impl PqMoveError {
             Self::MixedInputs(_) => Some("mixed_inputs"),
             Self::SyncRequired => Some("sync_required"),
             Self::TooLarge(_) => Some("too_large"),
-            Self::UnknownAccount | Self::Other(_) => None,
+            Self::UnknownAccount | Self::Receivers(_) | Self::Proposal(_) | Self::Other(_) => None,
         }
     }
 
@@ -180,11 +188,13 @@ impl fmt::Display for PqMoveError {
                 "{} cannot be a source of the post-quantum move with this amount.",
                 pool.name()
             ),
-            Self::MixedInputs(detail) | Self::TooLarge(detail) => f.write_str(detail),
+            Self::MixedInputs(e) | Self::TooLarge(e) => write!(f, "{e}"),
             Self::SyncRequired => {
                 f.write_str("The wallet must sync before proposing the post-quantum move.")
             }
             Self::UnknownAccount => f.write_str("The wallet has no such account."),
+            Self::Receivers(e) => write!(f, "Error proposing the post-quantum move: {e}"),
+            Self::Proposal(e) => write!(f, "Error proposing the post-quantum move: {e}"),
             Self::Other(description) => {
                 write!(f, "Error proposing the post-quantum move: {description}")
             }
@@ -192,14 +202,22 @@ impl fmt::Display for PqMoveError {
     }
 }
 
-impl std::error::Error for PqMoveError {}
+impl std::error::Error for PqMoveError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::MixedInputs(e) | Self::TooLarge(e) | Self::Proposal(e) => Some(e),
+            Self::Receivers(e) => Some(e),
+            _ => None,
+        }
+    }
+}
 
 impl From<PqReceiversError> for PqMoveError {
     fn from(e: PqReceiversError) -> Self {
         match e {
             PqReceiversError::UnknownAccount => Self::UnknownAccount,
             e if e.unavailable().is_some() => Self::NotAvailable,
-            e => Self::Other(e.to_string()),
+            e => Self::Receivers(e),
         }
     }
 }
@@ -307,13 +325,9 @@ fn classify_proposal_error(error: ProposalError) -> PqMoveError {
         ProposalError::PqTransferSourceUnsupported(pool) => {
             PqMoveError::InvalidSource(MovePool::Shielded(pool))
         }
-        error @ ProposalError::EphemeralAddressLinkability => {
-            PqMoveError::MixedInputs(error.to_string())
-        }
+        error @ ProposalError::EphemeralAddressLinkability => PqMoveError::MixedInputs(error),
         error @ (ProposalError::TransactionTooLarge { .. }
-        | ProposalError::ShieldedActionLimitExceeded(_)) => {
-            PqMoveError::TooLarge(error.to_string())
-        }
-        other => PqMoveError::Other(other.to_string()),
+        | ProposalError::ShieldedActionLimitExceeded(_)) => PqMoveError::TooLarge(error),
+        other => PqMoveError::Proposal(other),
     }
 }
