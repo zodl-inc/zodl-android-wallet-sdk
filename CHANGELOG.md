@@ -7,6 +7,8 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [9.0.0] - 2026-12-18
+
 ### Added
 - `Zip317.marginalFee(network, targetHeight)` and `Zip317.minimumFee(network, targetHeight)`: the ZIP 317 marginal
   and minimum fee for a transaction expected to be mined at `targetHeight` on `network`, from librustzcash. For a
