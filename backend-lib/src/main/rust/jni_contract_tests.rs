@@ -19,6 +19,8 @@ use crate::quantum_safe::tpq_spend::TpqSpendError;
 
 const JNI_TPQ_MOVE_DRAWS: &str =
     include_str!("../java/cash/z/ecc/android/sdk/internal/model/JniTPQMoveDraws.kt");
+const JNI_ACCOUNT_BALANCE: &str =
+    include_str!("../java/cash/z/ecc/android/sdk/internal/model/JniAccountBalance.kt");
 const JNI_MINED_HEIGHT: &str =
     include_str!("../java/cash/z/ecc/android/sdk/internal/model/JniMinedHeight.kt");
 const TPQ_MOVE_REJECTED_EXCEPTION: &str =
@@ -157,7 +159,6 @@ fn reasons<E>(all: &[E], reason: fn(&E) -> Option<&'static str>) -> Vec<String> 
 }
 
 /// The descriptor JNI gives a parameter of the Kotlin type `ty`, declared in `package`.
-#[cfg(feature = "slipstream")]
 fn jni_descriptor(package: &str, ty: &str) -> String {
     match ty.trim_end_matches('?') {
         "Long" => "J".to_owned(),
@@ -171,9 +172,8 @@ fn jni_descriptor(package: &str, ty: &str) -> String {
     }
 }
 
-/// The JNI signature of the primary constructor of the Kotlin `data class <class>(...)` in
+/// The JNI signature of the primary constructor of the Kotlin `class <class>(...)` in
 /// `source`, read from its `val <name>: <Type>` parameters.
-#[cfg(feature = "slipstream")]
 fn kotlin_ctor_signature(source: &str, class: &str) -> String {
     let package = source
         .lines()
@@ -181,7 +181,7 @@ fn kotlin_ctor_signature(source: &str, class: &str) -> String {
         .expect("a Kotlin package")
         .trim()
         .replace('.', "/");
-    let header = format!("data class {class}(");
+    let header = format!("class {class}(");
     let start = source
         .find(&header)
         .unwrap_or_else(|| panic!("no `{header}` in the Kotlin source"))
@@ -264,6 +264,25 @@ fn the_mempool_height_matches_the_kotlin_mined_height() {
     assert_eq!(
         kotlin_int_const(JNI_MINED_HEIGHT, "MEMPOOL"),
         crate::MEMPOOL_HEIGHT
+    );
+}
+
+#[test]
+fn the_account_balance_constructor_matches_the_kotlin_class() {
+    assert_eq!(
+        kotlin_ctor_signature(JNI_ACCOUNT_BALANCE, "JniAccountBalance"),
+        crate::ACCOUNT_BALANCE_CTOR
+    );
+    assert!(
+        JNI_ACCOUNT_BALANCE.contains(&format!(
+            "package {}\n",
+            crate::JNI_ACCOUNT_BALANCE
+                .rsplit_once('/')
+                .expect("a qualified class name")
+                .0
+                .replace('/', ".")
+        )),
+        "JniAccountBalance is not in the package the Rust layer names"
     );
 }
 

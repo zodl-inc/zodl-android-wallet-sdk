@@ -2512,6 +2512,32 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_getChainT
 
 const JNI_ACCOUNT_BALANCE: &str = "cash/z/ecc/android/sdk/internal/model/JniAccountBalance";
 
+/// The constructor signature of `JniAccountBalance`. JNI contract with the Kotlin class, pinned by
+/// `jni_contract_tests`.
+const ACCOUNT_BALANCE_CTOR: &str = "([BJJJJJJJJJJJJJJJJ)V";
+
+/// The transparent figures of an account that `JniAccountBalance` carries, from the balance
+/// `getWalletSummary` reads under the default confirmations policy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct UnshieldedFigures {
+    /// Every coin at the account's P2PKH and P2SH receivers. Upstream reports the post-quantum
+    /// coins on their own, outside this figure, so each coin counts once and none is offered for
+    /// shielding.
+    total: Zatoshis,
+    /// The part of [`Self::total`] with the confirmations a payment requires, unlocked and
+    /// mature, which is what a post-quantum move selects.
+    spendable: Zatoshis,
+}
+
+impl UnshieldedFigures {
+    fn of(balance: &AccountBalance) -> Self {
+        Self {
+            total: balance.unshielded_balance().total(),
+            spendable: balance.unshielded_balance().spendable_value(),
+        }
+    }
+}
+
 fn encode_account_balance<'a>(
     env: &mut JNIEnv<'a>,
     account_uuid: &AccountUuid,
@@ -2544,18 +2570,15 @@ fn encode_account_balance<'a>(
         ZatBalance::from(balance.ironwood_balance().value_pending_spendability());
     let ironwood_locked = ZatBalance::from(balance.ironwood_balance().locked_value());
 
-    // Upstream reports the post-quantum coins on their own, outside the unshielded balance, so
-    // each coin counts once and none is offered for shielding.
-    let unshielded = ZatBalance::from(balance.unshielded_balance().total());
-    // The part with the confirmations a payment requires, unlocked and mature, which is what a
-    // post-quantum move selects.
-    let unshielded_spendable = ZatBalance::from(balance.unshielded_balance().spendable_value());
+    let unshielded_figures = UnshieldedFigures::of(balance);
+    let unshielded = ZatBalance::from(unshielded_figures.total);
+    let unshielded_spendable = ZatBalance::from(unshielded_figures.spendable);
     let tpq_spendable = ZatBalance::from(pq.spendable());
     let tpq_pending = ZatBalance::from(pq.pending());
 
     env.new_object(
         JNI_ACCOUNT_BALANCE,
-        "([BJJJJJJJJJJJJJJJJ)V",
+        ACCOUNT_BALANCE_CTOR,
         &[
             (&env.byte_array_from_slice(account_uuid.expose_uuid().as_bytes())?).into(),
             JValue::Long(sapling_verified_balance.into()),
