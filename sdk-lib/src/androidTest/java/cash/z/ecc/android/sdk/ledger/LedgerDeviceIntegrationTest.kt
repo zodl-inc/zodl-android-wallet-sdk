@@ -242,6 +242,10 @@ class LedgerDeviceIntegrationTest {
             }
         }
 
+    /**
+     * The sibling accounts are read across JNI before the identity is checked, so this also exercises the sibling
+     * account's field reads.
+     */
     @Test
     @SmallTest
     fun a_signing_session_refuses_an_invalid_device_identity_before_reading_the_wallet() =
@@ -256,8 +260,6 @@ class LedgerDeviceIntegrationTest {
                     deviceIdentity = LedgerDeviceIdentity("tpk0-invalid"),
                     zip32AccountIndex = account,
                     firmwareVersionReply = byteArrayOf(0x38, 0x30, 3, 12, 0, 2, 3, 22, 0x90.toByte(), 0x00),
-                    // Read across JNI before the identity is checked, so this also exercises the
-                    // sibling account's field reads.
                     siblingAccounts =
                         listOf(
                             LedgerSiblingAccount(
