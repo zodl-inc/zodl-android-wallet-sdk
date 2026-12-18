@@ -501,7 +501,8 @@ fn seed_not_relevant<E: std::error::Error + 'static>(e: &E) -> bool {
 ///
 /// Upstream requests no post-quantum history below NU8, and the post-quantum address and the move
 /// stay unavailable until NU8 is active, by the Quantum Safe conditions. The Slipstream engine
-/// skips post-quantum history requests on every network.
+/// serves post-quantum history requests from a server that advertises post-quantum transparent
+/// support and skips them otherwise.
 fn init_data_db<P, CL, R>(
     db: &mut WalletDb<rusqlite::Connection, P, CL, R>,
     seed: Option<SecretVec<u8>>,
@@ -3647,7 +3648,7 @@ where
     // Upstream `propose_shielding` still refuses when there are funds to shield and no anchor.
     let target_height = transparent_target_height(db_data)?;
     // Only P2PKH and P2SH funds are shielded: post-quantum coins count as spendable transparent
-    // funds and are never offered for shielding (the wallet cannot spend them yet either). The
+    // funds and are never offered for shielding; a payment spends them instead. The
     // balances name the receivers that hold funds, with their key origins; what counts towards
     // the threshold is what a shielding transaction can spend there, not the balances' spendable
     // value, which since zcash_client_sqlite 0.24 follows the payment rule and so leaves out

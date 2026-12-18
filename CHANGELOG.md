@@ -302,15 +302,12 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking: `SlipstreamAccountBalance` (`com.zodl.slipstream.model`) has a new required last `Long` parameter,
   `unshieldedSpendable`,** the confirmed, unlocked and mature part of `unshielded`. It has no default, so code that
   constructs one must pass it.
-- The Rust backend builds on the unreleased librustzcash NU8 generation (librustzcash `6727ff87`, the head of the
-  `nu8-optimistic` integration branch:
-  `zcash_protocol` 0.12.0, `zcash_keys` 0.18.0, `zcash_primitives` 0.32.0, `zcash_transparent` 0.13.0,
-  `zcash_address` 0.15.0, `zcash_client_backend` 0.25.0, `zcash_client_sqlite` 0.23.0, `zip321` 0.11.0, on the
-  released `orchard` 0.17.0, `sapling-crypto` 0.10.0 and `zcash_script` 0.7.1), with
-  `zodl-slipstream` 0.8.0, `pczt_ledger` and `zcash_voting` taken by `[patch.crates-io]` git revisions that
-  compile against `6727ff87`. `voting-circuits`, `voting-crypto-deps` and `zakura-wallet-lib` come from git the same way.
-  `zcash_client_sqlite` is built with its `pq-transparent` feature. This state must
-  not be released. The pinned crates now carry ZIP 333 post-quantum transparent key derivation, which
+- The Rust backend builds on the librustzcash NU8 generation, from the crates.io releases named above, on the
+  released `orchard` 0.17.0, `sapling-crypto` 0.10.0 and `zcash_script` 0.7.1, with `zodl-slipstream` 0.8.0,
+  `pczt_ledger`, `zcash_voting`, `voting-circuits`, `voting-crypto-deps` and `zakura-wallet-lib` taken by
+  `[patch.crates-io]` git revisions built against the same releases (`backend-lib/Cargo.toml` is the source of truth
+  for the revisions). `zcash_client_sqlite` is built with its `pq-transparent` feature. While that patch block exists
+  this state must not be released. The librustzcash crates now carry ZIP 333 post-quantum transparent key derivation, which
   `provisionPqReceivers` uses. The move also brings:
   - Four wallet database migrations from upstream, `address_reservation_expiry`, `transparent_utxo_queue_backfill`,
     `pq_external_addresses` (the addresses table admits post-quantum receivers) and `pq_transparent_coins` (the
@@ -437,10 +434,10 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   device I/O, with the new `LedgerException.UserAddressRefused`, when an output records an address the user entered
   (as `createPcztFromProposal` records the address of each payment) that is not a Zcash address for the network, or
   does not contain the receiver the output pays.
-- The Ledger engine (`pczt_ledger`) comes from zodl-inc/pczt-ledger `b3830a47`, the merge of pull request #34
-  (https://github.com/zodl-inc/pczt-ledger/pull/34) moved to librustzcash `766afb2b`: the firmware pin at Zcash app
-  3.12.0, built against the same librustzcash revision (`766afb2b`) as the rest of the backend, with the refusal of unreviewed zero-valued outputs.
-  This revision is not released. With it,
+- The Ledger engine (`pczt_ledger`) carries the firmware pin at Zcash app 3.12.0 from zodl-inc/pczt-ledger pull
+  request #34 (https://github.com/zodl-inc/pczt-ledger/pull/34), with the refusal of unreviewed zero-valued outputs,
+  at the revision `backend-lib/Cargo.toml` pins, built against the same librustzcash releases as the rest of the
+  backend. This revision is not released. With it,
   `Synchronizer.signPcztWithLedger` refuses with `LedgerException.TransactionNotSignable`, before any device I/O:
   - a transaction that moves value into the Orchard pool under NU6.3, NU7 or NU8, which close the pool to deposits;
   - a zero-valued output to another address, because the app doesn't show it: from Zcash app 3.11.1 the device

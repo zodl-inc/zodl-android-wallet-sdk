@@ -1125,7 +1125,8 @@ interface Synchronizer {
      * - cannot be made from a hardware-wallet (Keystone or Ledger) account yet: creating the PCZT fails, because
      * librustzcash does not put post-quantum receivers in a PCZT yet (zcash/librustzcash#3540).
      *
-     * The recipient's wallet cannot detect or spend the funds until upstream post-quantum wallet support lands.
+     * The recipient detects and spends the funds only with a wallet that supports post-quantum (ZIP 333) receivers.
+     * This SDK does, for an account derived from the seed (see [supportsPqSpending]).
      *
      * Text that is not an address for this network returns false instead of throwing. The default implementation
      * returns false, so other `Synchronizer` implementations keep compiling.

@@ -871,7 +871,10 @@ sealed class TransactionEncoderException(
         private fun readResolve(): Any = PqMigrationAmountBelowFeeException
     }
 
-    /** PQ migration is not available: NU8 is not active, or this wallet cannot do it yet. */
+    /**
+     * PQ migration is not available for the account: NU8 is not active at the block after the chain tip, the account
+     * is not derived from the wallet's seed, or the `Synchronizer` implementation does not offer it.
+     */
     data object PqMigrationNotActiveException : TransactionEncoderException(
         "The PQ migration is not available yet"
     ) {

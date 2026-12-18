@@ -65,7 +65,7 @@ Merged since this API was written, and all in the releases the SDK builds on (se
 - https://github.com/zcash/librustzcash/pull/3679 "propose PQ transfer" (closes https://github.com/zcash/librustzcash/issues/3542):
   `propose_move_to_pq_receiver` and `quote_move_to_pq_receiver`, which the SDK's move uses.
 
-Open, and in the pin through the `nu8-optimistic` integration branch:
+Merged later, and in the same releases:
 
 - https://github.com/zcash/librustzcash/pull/3703 and https://github.com/zcash/librustzcash/pull/3707: provisioning
   of PQ receivers and their keys in `init_wallet_db` and on account creation.
@@ -82,8 +82,9 @@ Open, and in the pin through the `nu8-optimistic` integration branch:
   proposals itself.
 - https://github.com/zcash/librustzcash/pull/3737: `propose_send_max_transfer` and `propose_move_to_pq_receiver`
   refuse a transaction too large for a block when proposing it.
-- https://github.com/zcash/librustzcash/pull/3717: payments select a transparent coin only once it has the policy's
-  untrusted confirmations.
+- https://github.com/zcash/librustzcash/pull/3728 (which replaced the closed
+  https://github.com/zcash/librustzcash/pull/3717): payments select a transparent or PQ coin only once it has the
+  trusted or untrusted confirmations the policy requires of it, and the balances report it as spendable from then on.
 
 Issue https://github.com/zcash/librustzcash/issues/3433 (Bonsai signing) is closed as completed. Issue https://github.com/zcash/librustzcash/issues/3435 (PQ inputs and outputs in the
 builders) is still open.
@@ -107,7 +108,7 @@ Still missing:
   payment (#3614) and, since https://github.com/zcash/librustzcash/pull/3673, can spend it.
 - Wallet DB storage of PQ keys, receivers and coins: https://github.com/zcash/librustzcash/issues/3536 (open).
 - PCZT support for V7 and PQ: https://github.com/zcash/librustzcash/pull/3462 (open), https://github.com/zcash/librustzcash/pull/3572 (draft), https://github.com/zcash/librustzcash/issues/3532 (open).
-  At 6727ff87 creating a PCZT for a PQ receiver still fails with `PcztError::PqReceiverNotSupported`; the SDK reports it as
+  In the releases the SDK builds on, creating a PCZT for a PQ receiver still fails with `PcztError::PqReceiverNotSupported`; the SDK reports it as
   a clear `CreatePcztFromProposalException` (`UPSTREAM(lrz): PCZT support for post-quantum receivers`), so Ledger and
   Keystone cannot pay a PQ receiver yet.
 - Light client protocol: https://github.com/zcash/lightwallet-protocol/pull/39 and https://github.com/zcash/zips/pull/1530
@@ -115,13 +116,12 @@ Still missing:
 
 ## The SDK's pin
 
-`backend-lib/Cargo.toml` pins librustzcash at 6727ff87, the head of the `nu8-optimistic` integration branch (`main`
-with the open NU8 wallet-support pull requests above merged on top), the NU8 crate generation
-(`zcash_protocol` 0.12.0, `zcash_keys` 0.18.0, `orchard` 0.17, `sapling-crypto` 0.10, see
-https://github.com/zcash/librustzcash/pull/3525), through `[patch.crates-io]` git revisions. The manifest is the
-source of truth for the pin; this page can go stale. `zodl-slipstream`, `pczt_ledger`, `zcash_voting`,
-`voting-circuits` and `zakura-wallet-lib` are pinned to revisions built against the same generation, so the build
-graph holds one copy of each `zcash_*` crate. Nothing on this generation may be released while the patch block exists.
+`backend-lib/Cargo.toml` is the source of truth for the pin; this page can go stale. It takes the librustzcash NU8
+crate generation from crates.io (`zcash_client_backend` 0.26.0, `zcash_client_sqlite` 0.24.0 and the matching
+`zcash_protocol`, `zcash_keys`, `zcash_primitives` releases, on `orchard` 0.17 and `sapling-crypto` 0.10) and patches
+no librustzcash crate. `zodl-slipstream`, `pczt_ledger`, `zcash_voting`, `voting-circuits`, `voting-crypto-deps` and
+`zakura-wallet-lib` come from `[patch.crates-io]` git revisions built against the same generation, so the build graph
+holds one copy of each `zcash_*` crate. Nothing may be released while that patch block exists.
 
 So the PQ code above is in the build. What stays open is the "Still missing" list: PCZT support and the
 light client protocol. The SDK enables the `pq-transparent` feature of `zcash_keys` (which turns on `pq-signing` of
