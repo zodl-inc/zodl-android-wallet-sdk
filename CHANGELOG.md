@@ -254,10 +254,11 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   0.3.0, zcash_primitives 0.32.1, zcash_keys 0.18.1, zcash_protocol 0.12.1, zcash_transparent 0.13.1 and
   zcash_address 0.15.1 come from the same releases. Proposals keep refusing only a transaction that would not fit in
   a block; a stricter `sizeBound` is applied as before.
-- `zodl-slipstream` and `pczt_ledger` are pinned at the merge commits of their 0.26.0 moves (slipstream-internal
-  pull request #126 and pczt-ledger pull request #42, https://github.com/zodl-inc/pczt-ledger/pull/42). The Slipstream
-  pin now reads a lightwalletd `GetLightdInfo` reply of `Unimplemented` as "no PQ support", as zcash_client_backend
-  0.26.0 does, instead of failing the transparent refresh with a retried transport error.
+- `zodl-slipstream` is pinned at the merge commit of its 0.9.0 release (slipstream-internal pull request #127, tag
+  `zodl_slipstream-0.9.0`), and `pczt_ledger` at the merge commit of its 0.26.0 move (pczt-ledger pull request #42,
+  https://github.com/zodl-inc/pczt-ledger/pull/42). The Slipstream engine reads a lightwalletd `GetLightdInfo` reply
+  of `Unimplemented` as "no PQ support", as zcash_client_backend 0.26.0 does, instead of failing the transparent
+  refresh with a retried transport error.
 - **Breaking: `Synchronizer.createProposedTransactions` and `Broadcaster.createProposedTransactions` take the account
   and the wallet's seed instead of a `UnifiedSpendingKey`:** `createProposedTransactions(proposal, account, seed:
   FirstClassByteArray, ovkPolicy, sizeBound)`. The overload taking a `UnifiedSpendingKey` is removed, so this breaks
@@ -304,7 +305,7 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `unshieldedSpendable`,** the confirmed, unlocked and mature part of `unshielded`. It has no default, so code that
   constructs one must pass it.
 - The Rust backend builds on the librustzcash NU8 generation, from the crates.io releases named above, on the
-  released `orchard` 0.17.0, `sapling-crypto` 0.10.0 and `zcash_script` 0.7.1, with `zodl-slipstream` 0.8.0,
+  released `orchard` 0.17.0, `sapling-crypto` 0.10.0 and `zcash_script` 0.7.1, with `zodl-slipstream` 0.9.0,
   `pczt_ledger`, `zcash_voting`, `voting-circuits`, `voting-crypto-deps` and `zakura-wallet-lib` taken by
   `[patch.crates-io]` git revisions built against the same releases (`backend-lib/Cargo.toml` is the source of truth
   for the revisions). `zcash_client_sqlite` is built with its `pq-transparent` feature. While that patch block exists
@@ -465,7 +466,7 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `SlipstreamOhttpEnvelopeStateException`), so an app that depends on the Slipstream artifact alone now compiles
   against them without declaring the SDK artifact itself. No dependency is added or removed, and the native
   backend stays a runtime dependency only.
-- The sync engine (`zodl-slipstream`) moves to the 0.8 line with its post-quantum client. With a network whose
+- The sync engine (`zodl-slipstream`) moves to the 0.9 line with its post-quantum client. With a network whose
   relay URL is a relay list, the engine's own OHTTP routes now use every relay of the list as the SDK's transport
   does (a relay drawn for each post, the key configuration fetched through each relay in turn, then DNS), where
   they used only the first relay. An outer `400`/`422` no longer makes the engine fetch the key configuration and
