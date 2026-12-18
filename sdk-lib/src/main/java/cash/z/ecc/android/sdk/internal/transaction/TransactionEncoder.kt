@@ -5,13 +5,13 @@ import cash.z.ecc.android.sdk.internal.model.EncodedTransaction
 import cash.z.ecc.android.sdk.model.Account
 import cash.z.ecc.android.sdk.model.AccountUuid
 import cash.z.ecc.android.sdk.model.BlockHeight
+import cash.z.ecc.android.sdk.model.FirstClassByteArray
 import cash.z.ecc.android.sdk.model.MemoContent
 import cash.z.ecc.android.sdk.model.OvkPolicy
 import cash.z.ecc.android.sdk.model.Pczt
 import cash.z.ecc.android.sdk.model.Proposal
 import cash.z.ecc.android.sdk.model.RecipientAddress
 import cash.z.ecc.android.sdk.model.TransactionSizeBound
-import cash.z.ecc.android.sdk.model.UnifiedSpendingKey
 import cash.z.ecc.android.sdk.model.Zatoshi
 
 @Suppress("TooManyFunctions")
@@ -56,8 +56,14 @@ internal interface TransactionEncoder {
 
     /**
      * Creates a proposal migrating the account's entire Orchard balance into Ironwood.
+     *
+     * @throws TransactionEncoderException.ProposalTooLargeException if the migration would not fit in a block
+     * @throws TransactionEncoderException.ProposalFromParametersException for any other failure
      */
-    @Throws(TransactionEncoderException.ProposalFromParametersException::class)
+    @Throws(
+        TransactionEncoderException.ProposalTooLargeException::class,
+        TransactionEncoderException.ProposalFromParametersException::class
+    )
     suspend fun proposeOrchardToIronwoodMigration(account: Account): Proposal
 
     /**
@@ -90,12 +96,19 @@ internal interface TransactionEncoder {
      * Creates the transactions in the given proposal.
      *
      * @param proposal the proposal to create.
-     * @param usk the unified spending key associated with the notes that will be spent.
+     * @param account the account the proposal was made for.
+     * @param seed the seed [account] was derived from; it derives the account's spending key and the post-quantum
+     * keys of the post-quantum coins the proposal spends.
      *
      * @return the successfully encoded transactions or an exception
      *
      * @throws TransactionEncoderException.AnchorNotFoundException if no anchor was computable
      * at the height the proposal anchors to; sync further, then create a new proposal.
+     * @throws TransactionEncoderException.SeedMismatchException if [seed] is not the account's
+     * @throws TransactionEncoderException.AccountNotSeedDerivedException if the account records no seed derivation
+     * @throws TransactionEncoderException.TPQSpendingKeyUnavailableException if a post-quantum coin has no key the
+     * seed can sign it with
+     * @throws TransactionEncoderException.TPQSigningFailedException if signing a post-quantum coin failed
      * @throws TransactionEncoderException.TransactionNotCreatedException; when a transaction would
      * spend too many notes to fit in a block, [cash.z.ecc.android.sdk.exception.proposalTooLargeReason]
      * recognizes it.
@@ -103,12 +116,17 @@ internal interface TransactionEncoder {
      */
     @Throws(
         TransactionEncoderException.AnchorNotFoundException::class,
+        TransactionEncoderException.SeedMismatchException::class,
+        TransactionEncoderException.AccountNotSeedDerivedException::class,
+        TransactionEncoderException.TPQSpendingKeyUnavailableException::class,
+        TransactionEncoderException.TPQSigningFailedException::class,
         TransactionEncoderException.TransactionNotCreatedException::class,
         TransactionEncoderException.TransactionNotFoundException::class,
     )
     suspend fun createProposedTransactions(
         proposal: Proposal,
-        usk: UnifiedSpendingKey,
+        account: Account,
+        seed: FirstClassByteArray,
         ovkPolicy: OvkPolicy = OvkPolicy.Sender,
         sizeBound: TransactionSizeBound = TransactionSizeBound.CONSENSUS
     ): List<EncodedTransaction>
@@ -136,6 +154,7 @@ internal interface TransactionEncoder {
         TransactionEncoderException.ProposalSyncRequiredException::class,
         TransactionEncoderException.ProposalRecipientCannotReceiveMemoException::class,
         TransactionEncoderException.ProposalUnsupportedRecipientException::class,
+        TransactionEncoderException.ProposalInvalidAmountException::class,
         TransactionEncoderException.ProposalFromParametersException::class
     )
     suspend fun proposeSendMax(

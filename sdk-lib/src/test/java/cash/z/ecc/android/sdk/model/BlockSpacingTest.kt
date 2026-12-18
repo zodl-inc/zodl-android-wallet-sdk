@@ -1,5 +1,7 @@
 package cash.z.ecc.android.sdk.model
 
+import cash.z.ecc.android.sdk.internal.MAINNET_NU7_HEIGHT
+import cash.z.ecc.android.sdk.internal.TESTNET_NU7_HEIGHT
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
@@ -11,11 +13,15 @@ class BlockSpacingTest {
     private fun h(value: Long) = BlockHeight(value)
 
     @Test
-    fun activation_heights_match_zcash_protocol() {
-        assertEquals(3_543_405L, nu7)
+    fun blossom_heights_match_zcash_protocol() {
         assertEquals(653_600L, blossom)
-        assertEquals(4_465_026L, BlockSpacing.nu7ActivationHeight(ZcashNetwork.Testnet)!!.value)
         assertEquals(584_000L, BlockSpacing.blossomActivationHeight(ZcashNetwork.Testnet)!!.value)
+    }
+
+    @Test
+    fun nu7_heights_match_the_consensus_branch_table() {
+        assertEquals(BlockHeight(MAINNET_NU7_HEIGHT), BlockSpacing.nu7ActivationHeight(ZcashNetwork.Mainnet))
+        assertEquals(BlockHeight(TESTNET_NU7_HEIGHT), BlockSpacing.nu7ActivationHeight(ZcashNetwork.Testnet))
     }
 
     @Test

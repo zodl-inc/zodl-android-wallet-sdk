@@ -51,16 +51,19 @@ use zcash_protocol::consensus::Network;
 use zcash_protocol::value::ZatBalance;
 
 use super::JniSlipstreamHandle;
+use crate::tpq_balance::TpqBalance;
 
-const JNI_POOL_BALANCE: &str = "com/zodl/slipstream/model/SlipstreamPoolBalance";
-const JNI_ACCOUNT_BALANCE: &str = "com/zodl/slipstream/model/SlipstreamAccountBalance";
-const JNI_SCAN_PROGRESS: &str = "com/zodl/slipstream/model/SlipstreamScanProgress";
-const JNI_WALLET_SUMMARY: &str = "com/zodl/slipstream/model/SlipstreamWalletSummary";
+pub(crate) const JNI_POOL_BALANCE: &str = "com/zodl/slipstream/model/SlipstreamPoolBalance";
+pub(crate) const JNI_ACCOUNT_BALANCE: &str = "com/zodl/slipstream/model/SlipstreamAccountBalance";
+pub(crate) const JNI_SCAN_PROGRESS: &str = "com/zodl/slipstream/model/SlipstreamScanProgress";
+pub(crate) const JNI_WALLET_SUMMARY: &str = "com/zodl/slipstream/model/SlipstreamWalletSummary";
 
-const POOL_BALANCE_CTOR: &str = "(JJJJ)V";
-const ACCOUNT_BALANCE_CTOR: &str = "([BLcom/zodl/slipstream/model/SlipstreamPoolBalance;Lcom/zodl/slipstream/model/SlipstreamPoolBalance;Lcom/zodl/slipstream/model/SlipstreamPoolBalance;J)V";
-const SCAN_PROGRESS_CTOR: &str = "(JJ)V";
-const WALLET_SUMMARY_CTOR: &str = "([Lcom/zodl/slipstream/model/SlipstreamAccountBalance;JJLcom/zodl/slipstream/model/SlipstreamScanProgress;Lcom/zodl/slipstream/model/SlipstreamScanProgress;JJJ)V";
+/// The constructor signatures of the Kotlin model classes above. JNI contract with
+/// `SlipstreamWalletSummary.kt`, pinned by `jni_contract_tests`.
+pub(crate) const POOL_BALANCE_CTOR: &str = "(JJJJ)V";
+pub(crate) const ACCOUNT_BALANCE_CTOR: &str = "([BLcom/zodl/slipstream/model/SlipstreamPoolBalance;Lcom/zodl/slipstream/model/SlipstreamPoolBalance;Lcom/zodl/slipstream/model/SlipstreamPoolBalance;JJJJ)V";
+pub(crate) const SCAN_PROGRESS_CTOR: &str = "(JJ)V";
+pub(crate) const WALLET_SUMMARY_CTOR: &str = "([Lcom/zodl/slipstream/model/SlipstreamAccountBalance;JJLcom/zodl/slipstream/model/SlipstreamScanProgress;Lcom/zodl/slipstream/model/SlipstreamScanProgress;JJJ)V";
 
 /// [E-1] One cached upstream wallet summary + the engine facts it was captured under. Refresh
 /// triggers: a range boundary (`ranges_completed` moved), a state change, or — outside a scan
@@ -211,7 +214,21 @@ pub(crate) fn wallet_summary_object<'local>(
             let sapling = pool_balance(env, 0, 0, 0, 0)?;
             let orchard = pool_balance(env, net.max(0), 0, 0, 0)?;
             let ironwood = pool_balance(env, 0, 0, 0, 0)?;
-            account_balance(env, uuid_bytes, &sapling, &orchard, &ironwood, 0)?
+            account_balance(
+                env,
+                uuid_bytes,
+                &sapling,
+                &orchard,
+                &ironwood,
+                UnshieldedParts {
+                    total: 0,
+                    spendable: 0,
+                },
+                TpqParts {
+                    spendable: 0,
+                    pending: 0,
+                },
+            )?
         } else {
             let sapling = pool_balance(
                 env,
@@ -237,8 +254,24 @@ pub(crate) fn wallet_summary_object<'local>(
                 zat(balance.ironwood_balance().value_pending_spendability()),
                 zat(balance.ironwood_balance().locked_value()),
             )?;
-            let unshielded = zat(balance.unshielded_balance().total());
-            account_balance(env, uuid_bytes, &sapling, &orchard, &ironwood, unshielded)?
+            // Upstream reports the post-quantum coins on their own, outside the unshielded
+            // balance, so each coin counts once and none is offered for shielding.
+            let pq = TpqBalance::of(balance)?;
+            account_balance(
+                env,
+                uuid_bytes,
+                &sapling,
+                &orchard,
+                &ironwood,
+                UnshieldedParts {
+                    total: zat(balance.unshielded_balance().total()),
+                    spendable: zat(balance.unshielded_balance().spendable_value()),
+                },
+                TpqParts {
+                    spendable: zat(pq.spendable()),
+                    pending: zat(pq.pending()),
+                },
+            )?
         };
         env.set_object_array_element(&acc_array, i as i32, &obj)?;
     }
@@ -351,13 +384,27 @@ fn pool_balance<'local>(
     )?)
 }
 
+/// The legacy (P2PKH and P2SH) transparent part of an account balance, as signed zatoshi:
+/// everything the account holds there, and the confirmed, unlocked and mature part of it.
+struct UnshieldedParts {
+    total: i64,
+    spendable: i64,
+}
+
+/// The post-quantum transparent part of an account balance, as signed zatoshi.
+struct TpqParts {
+    spendable: i64,
+    pending: i64,
+}
+
 fn account_balance<'local>(
     env: &mut JNIEnv<'local>,
     uuid: &[u8; 16],
     sapling: &JObject,
     orchard: &JObject,
     ironwood: &JObject,
-    unshielded: i64,
+    unshielded: UnshieldedParts,
+    pq: TpqParts,
 ) -> anyhow::Result<JObject<'local>> {
     let uuid_arr = env.byte_array_from_slice(uuid)?;
     Ok(env.new_object(
@@ -369,7 +416,10 @@ fn account_balance<'local>(
             JValue::Object(sapling),
             JValue::Object(orchard),
             JValue::Object(ironwood),
-            JValue::Long(unshielded),
+            JValue::Long(unshielded.total),
+            JValue::Long(pq.spendable),
+            JValue::Long(pq.pending),
+            JValue::Long(unshielded.spendable),
         ],
     )?)
 }

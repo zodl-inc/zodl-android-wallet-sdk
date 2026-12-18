@@ -47,7 +47,7 @@ pub(crate) mod envelope;
 mod health;
 mod host_read;
 mod read_query;
-mod summary;
+pub(crate) mod summary;
 
 use std::any::Any;
 use std::panic::{self, AssertUnwindSafe, UnwindSafe};

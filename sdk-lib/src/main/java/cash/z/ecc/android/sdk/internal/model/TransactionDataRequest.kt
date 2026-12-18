@@ -100,6 +100,12 @@ sealed interface TransactionDataRequest {
          * that conform to the specified output status filter.
          */
         val outputStatusFilter: OutputStatusFilter,
+        /**
+         * Whether [address] is the Revision 2 unified address of a post-quantum P2SH receiver. Such a request asks for
+         * the receiver's complete mined history in the range; the caller stores the response in the order
+         * `TypesafeBackend.orderForStorage` gives and then reports it with `TypesafeBackend.notifyTPQHistoryChecked`.
+         */
+        val isPostQuantum: Boolean = false,
     ) : TransactionDataRequest {
         init {
             if (endHeight != null) {
@@ -143,7 +149,8 @@ sealed interface TransactionDataRequest {
                         when (jni.outputStatusFilter) {
                             is JniOutputStatusFilter.Unspent -> OutputStatusFilter.Unspent
                             is JniOutputStatusFilter.All -> OutputStatusFilter.All
-                        }
+                        },
+                        jni.isPostQuantum
                     )
                 }
             }

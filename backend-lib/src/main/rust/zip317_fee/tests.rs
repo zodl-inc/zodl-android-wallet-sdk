@@ -1,18 +1,44 @@
-//! Tests for the ZIP 317 fee constants.
+//! Tests for the ZIP 317 fees.
 
 use zcash_client_backend::fees::StandardFeeRule;
-use zcash_primitives::transaction::fees::{FeeRule, transparent::InputSize};
-use zcash_protocol::consensus::{BlockHeight, MAIN_NETWORK};
+use zcash_primitives::transaction::fees::{FeeRule, transparent::InputSize, zip317::GRACE_ACTIONS};
+use zcash_protocol::consensus::{BlockHeight, Network, NetworkUpgrade, Parameters as _};
 
 use super::*;
 
+/// The height from which ZIP 2009 applies on Mainnet (`FEE_REDUCTION_HEIGHT`).
+const MAINNET_REDUCTION_HEIGHT: u32 = 3_590_000;
+
+/// The height from which ZIP 2009 applies on Testnet: the Testnet NU7 activation height.
+const TESTNET_REDUCTION_HEIGHT: u32 = 4_465_026;
+
+/// For each network: the last height before the fee reduction, and the first height of it.
+fn heights_around_the_reduction() -> [(Network, BlockHeight, BlockHeight); 2] {
+    [
+        (Network::MainNetwork, MAINNET_REDUCTION_HEIGHT),
+        (Network::TestNetwork, TESTNET_REDUCTION_HEIGHT),
+    ]
+    .map(|(network, reduction)| {
+        (
+            network,
+            BlockHeight::from_u32(reduction - 1),
+            BlockHeight::from_u32(reduction),
+        )
+    })
+}
+
 /// The fee [`StandardFeeRule::Zip317`], the rule every proposal in this backend is built with,
-/// requires for a transaction of `orchard_actions` Orchard actions and nothing else.
-fn standard_fee_for_orchard_actions(orchard_actions: usize) -> u64 {
+/// requires at `target_height` for a transaction of `orchard_actions` Orchard actions and nothing
+/// else.
+fn standard_fee_for_orchard_actions(
+    network: &Network,
+    target_height: BlockHeight,
+    orchard_actions: usize,
+) -> u64 {
     StandardFeeRule::Zip317
         .fee_required(
-            &MAIN_NETWORK,
-            BlockHeight::from_u32(3_000_000),
+            network,
+            target_height,
             std::iter::empty::<InputSize>(),
             std::iter::empty::<usize>(),
             0,
@@ -25,89 +51,131 @@ fn standard_fee_for_orchard_actions(orchard_actions: usize) -> u64 {
 }
 
 #[test]
-fn the_constants_are_the_zip_317_values() {
-    assert_eq!(marginal_fee_zatoshis(), zip317::MARGINAL_FEE.into_u64());
-    assert_eq!(minimum_fee_zatoshis(), zip317::MINIMUM_FEE.into_u64());
-    assert_eq!(grace_actions(), zip317::GRACE_ACTIONS);
-}
-
-/// The minimum fee is the marginal fee times the grace actions, as ZIP 317 defines it.
-#[test]
-fn the_minimum_fee_is_the_marginal_fee_times_the_grace_actions() {
-    assert_eq!(
-        minimum_fee_zatoshis(),
-        marginal_fee_zatoshis() * u64::try_from(grace_actions()).unwrap()
-    );
-}
-
-/// The minimum fee exposed to Kotlin is what the proposals' fee rule actually charges for every
-/// transaction within the grace actions, including one with no action at all.
-#[test]
-fn the_minimum_fee_is_what_the_standard_fee_rule_charges_within_the_grace_actions() {
-    for actions in 0..=grace_actions() {
+fn the_marginal_fee_is_5000_zatoshis_before_zip_2009_and_1000_from_it() {
+    for (network, before, from) in heights_around_the_reduction() {
         assert_eq!(
-            standard_fee_for_orchard_actions(actions),
-            minimum_fee_zatoshis(),
-            "{actions} actions"
+            marginal_fee_zatoshis(&network, before),
+            5_000,
+            "{network:?}"
         );
+        assert_eq!(marginal_fee_zatoshis(&network, from), 1_000, "{network:?}");
     }
-    assert!(standard_fee_for_orchard_actions(grace_actions() + 1) > minimum_fee_zatoshis());
 }
 
 /// The value exposed to Kotlin is what the proposals' fee rule actually charges per logical
-/// action beyond the grace actions, not merely a constant that happens to share its name.
+/// action beyond the grace actions at the same height, not merely a value that shares its name.
 #[test]
 fn the_marginal_fee_is_what_the_standard_fee_rule_charges_per_action() {
-    for actions in 2..6 {
-        assert_eq!(
-            standard_fee_for_orchard_actions(actions + 1)
-                - standard_fee_for_orchard_actions(actions),
-            marginal_fee_zatoshis(),
-            "between {actions} and {} actions",
-            actions + 1
-        );
+    for (network, before, from) in heights_around_the_reduction() {
+        for height in [before, from] {
+            for actions in 2..6 {
+                assert_eq!(
+                    standard_fee_for_orchard_actions(&network, height, actions + 1)
+                        - standard_fee_for_orchard_actions(&network, height, actions),
+                    marginal_fee_zatoshis(&network, height),
+                    "{network:?} at {height:?}, between {actions} and {} actions",
+                    actions + 1
+                );
+            }
+        }
     }
-}
-
-#[test]
-fn the_marginal_fee_fits_the_jni_return_type() {
-    let fee = marginal_fee_zatoshis();
-
-    assert_eq!(
-        fee, 5_000,
-        "ZIP 317 fixes the marginal fee at 5000 zatoshis"
-    );
-    assert!(fee <= jlong::MAX as u64);
-    assert_eq!(jlong::try_from(fee).unwrap(), 5_000);
 }
 
 /// The grace actions are charged as if they were used: a transaction of up to two logical actions
-/// costs two marginal fees, and the fee only grows with the third.
+/// costs the minimum fee, and the fee only grows with the third.
 #[test]
-fn the_grace_actions_cost_two_marginal_fees() {
-    for actions in 0..=2 {
-        assert_eq!(
-            standard_fee_for_orchard_actions(actions),
-            2 * marginal_fee_zatoshis(),
-            "{actions} actions"
-        );
+fn the_minimum_fee_is_what_the_standard_fee_rule_charges_for_the_grace_actions() {
+    for (network, before, from) in heights_around_the_reduction() {
+        for height in [before, from] {
+            let marginal = marginal_fee_zatoshis(&network, height);
+            let minimum = minimum_fee_zatoshis(&network, height);
+            assert_eq!(minimum, marginal * GRACE_ACTIONS as u64);
+            for actions in 0..=GRACE_ACTIONS {
+                assert_eq!(
+                    standard_fee_for_orchard_actions(&network, height, actions),
+                    minimum,
+                    "{network:?} at {height:?}, {actions} actions"
+                );
+            }
+            assert_eq!(
+                standard_fee_for_orchard_actions(&network, height, GRACE_ACTIONS + 1),
+                minimum + marginal
+            );
+        }
+    }
+}
+
+#[test]
+fn the_fees_fit_the_jni_return_type() {
+    for (network, before, from) in heights_around_the_reduction() {
+        for height in [before, from] {
+            assert!(jlong::try_from(marginal_fee_zatoshis(&network, height)).is_ok());
+            assert!(jlong::try_from(minimum_fee_zatoshis(&network, height)).is_ok());
+        }
+    }
+}
+
+/// One single-key PQ coin spent in full to one transparent address costs ZIP 273's 53 logical
+/// actions before NU8: 265,000 zatoshis before ZIP 2009 and 53,000 from it, on both networks. Both
+/// heights are before the NU8 activation height of either network.
+#[test]
+fn the_tpq_coin_spend_fee_is_53_logical_actions() {
+    for (network, before, from) in heights_around_the_reduction() {
+        let fee = |height| {
+            tpq_coin_spend_fee(&network, height)
+                .expect("the fee is computable")
+                .into_u64()
+        };
+        assert_eq!(fee(before), 265_000, "{network:?}");
+        assert_eq!(fee(from), 53_000, "{network:?}");
+        for height in [before, from] {
+            assert_eq!(
+                fee(height),
+                53 * marginal_fee_zatoshis(&network, height),
+                "{network:?} at {height:?}"
+            );
+        }
+    }
+}
+
+/// From NU8, ZIP 317 Revision 3 counts a post-quantum input byte as one fifth of a legacy input
+/// byte, against 160 legacy input bytes per logical action: the 7,903-byte single-key input counts
+/// as 10 logical actions, so the coin costs 10,000 zatoshis, and 53 actions at the block before.
+#[test]
+fn the_tpq_coin_spend_fee_is_10_logical_actions_from_nu8() {
+    for network in [Network::MainNetwork, Network::TestNetwork] {
+        let nu8 = network
+            .activation_height(NetworkUpgrade::Nu8)
+            .expect("NU8 has an activation height on both networks");
+        let fee = |height| {
+            tpq_coin_spend_fee(&network, height)
+                .expect("the fee is computable")
+                .into_u64()
+        };
+        assert_eq!(fee(nu8), 10_000, "{network:?}");
+        assert_eq!(fee(nu8), 10 * marginal_fee_zatoshis(&network, nu8));
+        assert_eq!(fee(nu8 - 1), 53 * marginal_fee_zatoshis(&network, nu8 - 1));
+    }
+}
+
+/// A target height that is not a block height fails with the typed error, which names it.
+#[test]
+fn a_target_height_that_is_not_a_block_height_is_named() {
+    for invalid in [-1, i64::from(u32::MAX) + 1] {
+        let error = target_height_from_jni(invalid).unwrap_err();
+        assert_eq!(error, InvalidTargetHeight(invalid));
+        assert!(error.to_string().contains(&invalid.to_string()), "{error}");
     }
     assert_eq!(
-        standard_fee_for_orchard_actions(3),
-        3 * marginal_fee_zatoshis()
+        target_height_from_jni(3_685_000),
+        Ok(BlockHeight::from_u32(3_685_000))
     );
 }
 
-/// The minimum fee and the grace actions reach Kotlin unchanged: each converts to its JNI return
-/// type (`jlong` for the fee, `jint` for the grace actions) without loss.
+/// The grace actions reach Kotlin unchanged: they are the ZIP 317 value and convert to the JNI
+/// return type (`jint`) without loss.
 #[test]
-fn the_minimum_fee_and_the_grace_actions_fit_their_jni_return_types() {
-    let minimum = jlong::try_from(minimum_fee_zatoshis()).expect("fits a jlong");
-    assert_eq!(
-        minimum, 10_000,
-        "ZIP 317 fixes the minimum fee at 10000 zatoshis"
-    );
-
-    let grace = jint::try_from(grace_actions()).expect("fits a jint");
-    assert_eq!(grace, 2, "ZIP 317 fixes the grace actions at 2");
+fn the_grace_actions_are_the_zip_317_value_and_fit_the_jni_return_type() {
+    assert_eq!(grace_actions(), GRACE_ACTIONS);
+    assert_eq!(jint::try_from(grace_actions()).unwrap(), 2);
 }

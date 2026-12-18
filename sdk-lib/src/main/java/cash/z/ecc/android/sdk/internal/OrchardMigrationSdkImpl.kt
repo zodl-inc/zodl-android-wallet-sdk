@@ -41,9 +41,11 @@ import cash.z.ecc.android.sdk.TransferAttemptOutcome
 import cash.z.ecc.android.sdk.TransferProposal
 import cash.z.ecc.android.sdk.TransferResult
 import cash.z.ecc.android.sdk.UnsignedPreparationPczt
+import cash.z.ecc.android.sdk.exception.proposalTooLargeReason
 import cash.z.ecc.android.sdk.internal.db.DatabaseCoordinator
 import cash.z.ecc.android.sdk.internal.ext.clearContents
 import cash.z.ecc.android.sdk.internal.ext.toHexReversed
+import cash.z.ecc.android.sdk.internal.jni.ProposalRejectedException
 import cash.z.ecc.android.sdk.internal.jni.RustBackend
 import cash.z.ecc.android.sdk.internal.model.LazyTorClient
 import cash.z.ecc.android.sdk.internal.model.TorClient
@@ -150,6 +152,14 @@ internal class OrchardMigrationSdkImpl(
      * which case [broadcast] takes its ordinary [WalletClientFactory] path.
      */
     private val broadcaster: MigrationTransactionBroadcaster? = null,
+    /**
+     * Judges whether a transfer can still be mined at the wallet's next height. Production callers keep
+     * the default, the Rust layer's check ([transactionSubmittability]), which reads the transaction with
+     * librustzcash; a plain JVM unit test, which has no native library, substitutes a stand-in.
+     */
+    private val submittability: SubmittabilityCheck = { rawTx, next ->
+        transactionSubmittability(network, rawTx, next)
+    },
 ) : OrchardMigrationSdk {
     /**
      * [NetworkPrivacyOptions.useTor] is a per-migration setting, independent of the app's global
@@ -569,6 +579,7 @@ internal class OrchardMigrationSdkImpl(
         gatedLoggedRead("applyKeystoneBatchSignatures") {
             migrationBackend
                 .applyKeystoneBatchSignatures(
+                    network,
                     splitUnsignedPczt?.toByteArray(),
                     transferUnsignedPczts.map(Pczt::toByteArray).toTypedArray(),
                     batchSignResponse,
@@ -609,10 +620,26 @@ internal class OrchardMigrationSdkImpl(
         loggedRead("proposeImmediateMigration") {
             val dbDataPath = dbDataPath()
             val account = account ?: noAccountAvailable()
-            Proposal.fromByteArray(migrationBackend.proposeImmediateSendMax(dbDataPath, network, account)).also {
+            Proposal.fromByteArray(proposeImmediateSendMax(dbDataPath, account)).also {
                 // The transactions created from it are never reported as rejected (see MigrationTransactionMarks).
                 markMigration { markProposal(it) }
             }
+        }
+
+    /**
+     * The backend's immediate sweep proposal for [account]. A sweep too large for a block, rejected by the backend as
+     * [ProposalRejectedException.TRANSACTION_TOO_LARGE], is thrown as
+     * [cash.z.ecc.android.sdk.exception.TransactionEncoderException.ProposalTooLargeException]; every other failure is
+     * thrown as the backend reports it.
+     */
+    private suspend fun proposeImmediateSendMax(
+        dbDataPath: String,
+        account: AccountUuid
+    ): ByteArray =
+        try {
+            migrationBackend.proposeImmediateSendMax(dbDataPath, network, account)
+        } catch (e: ProposalRejectedException) {
+            throw e.proposalTooLargeReason() ?: e
         }
 
     override suspend fun signAndStoreMigrationSchedule(schedule: MigrationSchedule, usk: UnifiedSpendingKey) =
@@ -976,7 +1003,7 @@ internal class OrchardMigrationSdkImpl(
             return BroadcastPreparation.Settled(TransferAttemptOutcome.NothingDue)
         }
         val nextHeight = BlockHeight.new(walletTip + 1)
-        val refusal = checkSubmittable(rawTx, network, nextHeight)
+        val refusal = checkSubmittable(rawTx, nextHeight, submittability)
         if (refusal != null) {
             Twig.warn {
                 "MIGRATION_DIAG OrchardMigrationSdk: transfer ${prepared.id} cannot be mined at $nextHeight " +
@@ -1190,10 +1217,11 @@ internal class OrchardMigrationSdkImpl(
         }
 
     /**
-     * The step the NU7 upgrade forces once the wallet's next height has reached the activation, or null to
-     * leave the engine's answer alone. A run holding a transaction built for the branch before NU7 is
-     * [MigrationAdvanceStep.InterruptedByNetworkUpgrade]; one whose such transaction may already have been sent
-     * waits ([MigrationAdvanceStep.Reevaluate]) until the wallet has scanned up to the activation. Judged at the
+     * The step a network upgrade forces once the wallet's next height has reached the NU7 activation, or null to
+     * leave the engine's answer alone. A run holding a transaction built for a branch before the era of the next
+     * height (NU7, NU8, ...) is [MigrationAdvanceStep.InterruptedByNetworkUpgrade] at the activation height of
+     * that era, as the Rust verdict reports it; one whose such transaction may already have been sent waits
+     * ([MigrationAdvanceStep.Reevaluate]) until the wallet has scanned up to that activation. Judged at the
      * wallet's own chain tip ([walletTip]), never at the clock's estimate, so a wallet that is behind the chain
      * is not told the upgrade has arrived before it has scanned it. Not asked before the activation or on a
      * network without NU7. The testing bypass does not lift it: it only lifts the planning pause.
@@ -1209,10 +1237,15 @@ internal class OrchardMigrationSdkImpl(
                 .nu7ActivationHeight(network)
                 ?.value
                 ?.takeIf { walletTip > 0 && nextHeight >= it }
-        return activation?.let {
-            when (migrationBackend.migrationUpgradeVerdict(dbDataPath, network, account, nextHeight)) {
+        return activation?.let { nu7 ->
+            val verdict = migrationBackend.migrationUpgradeVerdict(dbDataPath, network, account, nextHeight)
+            when (verdict.getOrNull(0)?.toInt()) {
                 VERDICT_INTERRUPTED -> {
-                    MigrationAdvanceStep.InterruptedByNetworkUpgrade(it)
+                    val reported = verdict.getOrNull(1)?.takeIf { it > 0 }
+                    if (reported == null) {
+                        Twig.warn { "Upgrade verdict carries no activation height; using NU7 at $nu7" }
+                    }
+                    MigrationAdvanceStep.InterruptedByNetworkUpgrade((reported ?: nu7).coerceAtLeast(nu7))
                 }
 
                 VERDICT_AWAIT_SCAN -> {
@@ -1357,7 +1390,7 @@ internal class OrchardMigrationSdkImpl(
 
     override suspend fun migrationDustThresholdZatoshi(): Long =
         loggedRead("migrationDustThresholdZatoshi") {
-            migrationBackend.migrationDustThresholdZatoshi()
+            migrationBackend.migrationDustThresholdZatoshi(dbDataPath(), network)
         }
 
     override suspend fun migratableOrchardTotal(): Long =

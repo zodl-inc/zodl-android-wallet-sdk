@@ -19,7 +19,9 @@
 use anyhow::anyhow;
 use nonempty::NonEmpty;
 use orchard::ValuePool;
-use zcash_client_backend::proposal::{Proposal, Step, StepOutput, StepOutputIndex};
+use zcash_client_backend::proposal::{
+    MaxTransactionSize, Proposal, Step, StepOutput, StepOutputIndex,
+};
 use zcash_primitives::transaction::{
     builder::BundlePadding, components::orchard::bundle_version_for_branch,
 };
@@ -313,7 +315,8 @@ impl SizeBoundViolation {
 
 /// Holds every transaction of `proposal` to `bound`.
 ///
-/// Consensus is always checked first, exactly as `Proposal::check_transaction_size` checks it, so
+/// Consensus is always checked first, exactly as `Proposal::check_transaction_size` checks it
+/// against `MaxTransactionSize::BLOCK`, so
 /// [`TransactionSizeBound::CONSENSUS`] behaves as that check does. A byte limit below a block is
 /// held against each transaction's estimated serialized size (see [`step_serialized_sizes`]), as
 /// consensus' own is. A count limit is reported as
@@ -330,14 +333,14 @@ where
     NoteRef: Clone,
 {
     proposal
-        .check_transaction_size()
+        .check_transaction_size(params, MaxTransactionSize::BLOCK)
         .map_err(classify_proposal_error)?;
     if *bound == TransactionSizeBound::CONSENSUS {
         return Ok(());
     }
 
     if bound.max_bytes() < MAX_BLOCK_BYTES
-        && step_serialized_sizes(proposal)
+        && step_serialized_sizes(proposal, params)
             .into_iter()
             .any(|size| size > bound.max_bytes())
     {
@@ -358,23 +361,28 @@ where
     Ok(())
 }
 
-/// The estimated serialized size of each transaction of `proposal`, in step order.
+/// The estimated serialized size of each transaction of `proposal`, in step order, on the network
+/// `params` describes.
 ///
 /// `zcash_client_backend` estimates each step (`Step::estimated_serialized_size`) but exposes only
 /// their sum (`Proposal::estimated_serialized_size`) in this release. A step's own estimate is
 /// therefore read as the difference between the sums of the proposals made of the steps up to it
-/// and up to the one before: every step's estimate depends only on itself and on the earlier
-/// steps whose outputs it spends, so each difference is exactly that step's estimate.
-pub(crate) fn step_serialized_sizes<FeeRuleT, NoteRef>(
+/// and up to the one before: every step's estimate depends only on itself, on the earlier steps
+/// whose outputs it spends, and on the transaction version, so each difference is exactly that
+/// step's estimate. Each prefix keeps the proposal's own proposed version, so every sum is taken
+/// at the version the whole proposal is estimated at.
+pub(crate) fn step_serialized_sizes<P, FeeRuleT, NoteRef>(
     proposal: &Proposal<FeeRuleT, NoteRef>,
+    params: &P,
 ) -> Vec<usize>
 where
+    P: Parameters,
     FeeRuleT: Clone,
     NoteRef: Clone,
 {
     let steps = proposal.steps();
     if steps.len() == 1 {
-        return vec![proposal.estimated_serialized_size()];
+        return vec![proposal.estimated_serialized_size(params)];
     }
     let mut sizes = Vec::with_capacity(steps.len());
     let mut total_before = 0;
@@ -395,9 +403,12 @@ where
                 tracing::warn!(
                     "A prefix of a multi-step proposal did not rebuild; its step is sized as the whole proposal"
                 );
-                proposal.estimated_serialized_size()
+                proposal.estimated_serialized_size(params)
             },
-            |p| p.estimated_serialized_size(),
+            |p| {
+                p.with_proposed_version(proposal.proposed_version())
+                    .estimated_serialized_size(params)
+            },
         );
         sizes.push(total.saturating_sub(total_before));
         total_before = total;

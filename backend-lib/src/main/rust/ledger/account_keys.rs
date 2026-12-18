@@ -13,10 +13,12 @@
 
 use orchard::keys::Scope;
 use pczt_ledger::pairing::{DEVICE_UNIFIED_REVISION, DeviceIdentity};
-use transparent::keys::{IncomingViewingKey as _, NonHardenedChildIndex, TransparentKeyScope};
 use zcash_address::unified::{self, Container as _, Encoding};
 use zcash_client_backend::keys::UnifiedFullViewingKey;
-use zcash_keys::encoding::AddressCodec as _;
+use zcash_keys::{
+    encoding::AddressCodec as _,
+    keys::transparent::{IncomingViewingKey as _, NonHardenedChildIndex, TransparentKeyScope},
+};
 use zcash_protocol::consensus::Parameters;
 
 use super::error::LedgerError;

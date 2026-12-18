@@ -7,6 +7,7 @@ import cash.z.ecc.android.sdk.internal.model.ProposalUnsafe
  *
  * @param inner the type-unsafe Proposal protobuf received across the FFI.
  */
+@Suppress("TooManyFunctions")
 class Proposal(
     private val inner: ProposalUnsafe
 ) {
@@ -81,6 +82,33 @@ class Proposal(
      * [ProposalUnsafe.usesOrchardInputs] for exactly what's (and isn't) detected.
      */
     fun usesOrchardInputs(): Boolean = inner.usesOrchardInputs()
+
+    /**
+     * Returns the value this proposal draws from [pool], before the fee.
+     *
+     * [TransactionPool.TPQ] always returns zero: librustzcash's proposal has no post-quantum pool, so a
+     * post-quantum coin a proposal spends is counted under [TransactionPool.TRANSPARENT]. A payment proposal of an
+     * account derived from the seed takes transparent inputs only from the account's post-quantum receivers, so its
+     * [TransactionPool.TRANSPARENT] draw is its post-quantum draw; for a shielding proposal or a Quantum Safe move the
+     * transparent draw is legacy (P2PKH and P2SH) coins.
+     *
+     * It counts whole notes spent, so for a partial move it is larger than the amount picked by the change
+     * ([changeAmount], an aggregate over all pools). When exactly one pool is drawn partially, the amount picked from
+     * that pool is `amountDrawnFrom(pool) - changeAmount()`. The net moved overall is [totalPaymentAmount].
+     */
+    fun amountDrawnFrom(pool: TransactionPool): Zatoshi =
+        Zatoshi(
+            when (pool) {
+                TransactionPool.TRANSPARENT -> inner.valueDrawnFrom(ProposalUnsafe.SourcePool.TRANSPARENT)
+                TransactionPool.SAPLING -> inner.valueDrawnFrom(ProposalUnsafe.SourcePool.SAPLING)
+                TransactionPool.ORCHARD -> inner.valueDrawnFrom(ProposalUnsafe.SourcePool.ORCHARD)
+                TransactionPool.IRONWOOD -> inner.valueDrawnFrom(ProposalUnsafe.SourcePool.IRONWOOD)
+                TransactionPool.TPQ -> 0L
+            }
+        )
+
+    /** Returns the value that comes back to the wallet as change, such as the rest of a partial shielded move. */
+    fun changeAmount(): Zatoshi = Zatoshi(inner.changeValue())
 
     fun toPrettyString(): String = "Transaction count: ${transactionCount()}, Total fee required: ${totalFeeRequired()}"
 }

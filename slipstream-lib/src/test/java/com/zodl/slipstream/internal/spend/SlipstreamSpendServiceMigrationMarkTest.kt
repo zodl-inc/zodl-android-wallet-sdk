@@ -1,5 +1,6 @@
 package com.zodl.slipstream.internal.spend
 
+import cash.z.ecc.android.sdk.fixture.AccountFixture
 import cash.z.ecc.android.sdk.internal.Backend
 import cash.z.ecc.android.sdk.internal.model.ProposalUnsafe
 import cash.z.ecc.android.sdk.internal.transaction.MigrationTransactionMarks
@@ -7,7 +8,6 @@ import cash.z.ecc.android.sdk.model.FirstClassByteArray
 import cash.z.ecc.android.sdk.model.Proposal
 import cash.z.ecc.android.sdk.model.SdkFlags
 import cash.z.ecc.android.sdk.model.TransactionSubmitResult
-import cash.z.ecc.android.sdk.model.UnifiedSpendingKey
 import cash.z.ecc.android.sdk.model.ZcashNetwork
 import co.electriccoin.lightwallet.client.CombinedWalletClient
 import co.electriccoin.lightwallet.client.ServiceMode
@@ -77,10 +77,10 @@ class SlipstreamSpendServiceMigrationMarkTest {
     ) {
         val backend = mock(Backend::class.java)
         val walletClient = mock(CombinedWalletClient::class.java)
-        val usk = mock(UnifiedSpendingKey::class.java)
-        val uskBytes = byteArrayOf(5, 6, 7, 8)
-        `when`(usk.copyBytes()).thenReturn(uskBytes)
-        `when`(backend.createProposedTransactions(proposalUnsafe, uskBytes)).thenReturn(listOf(txIdBytes))
+        val account = AccountFixture.new()
+        val seedBytes = byteArrayOf(5, 6, 7, 8)
+        `when`(backend.createProposedTransactions(proposalUnsafe, account.accountUuid.value, seedBytes))
+            .thenReturn(listOf(txIdBytes))
         `when`(backend.proposalRequiresSaplingProofs(proposalUnsafe)).thenReturn(false)
         val rawBytes = byteArrayOf(9, 9, 9)
         `when`(walletClient.getLatestBlockHeight(ServiceMode.Direct))
@@ -101,7 +101,8 @@ class SlipstreamSpendServiceMigrationMarkTest {
             )
 
         // The submit throws or fails: either way the transactions are stored and must already be marked.
-        runCatching { service.createProposedTransactions(proposal, usk).toList() }
+        val seed = FirstClassByteArray(seedBytes.copyOf())
+        runCatching { service.createProposedTransactions(proposal, account, seed).toList() }
     }
 
     private companion object {

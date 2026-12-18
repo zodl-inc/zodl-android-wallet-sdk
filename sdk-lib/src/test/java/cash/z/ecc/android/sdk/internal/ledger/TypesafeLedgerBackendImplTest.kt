@@ -5,9 +5,11 @@ import cash.z.ecc.android.sdk.internal.LedgerBackend
 import cash.z.ecc.android.sdk.internal.model.ledger.JniLedgerAppVersion
 import cash.z.ecc.android.sdk.internal.model.ledger.JniLedgerException
 import cash.z.ecc.android.sdk.internal.model.ledger.JniLedgerPolicy
+import cash.z.ecc.android.sdk.internal.model.ledger.JniLedgerSiblingAccount
 import cash.z.ecc.android.sdk.internal.model.ledger.JniLedgerSignStep
 import cash.z.ecc.android.sdk.internal.model.ledger.JniLedgerUfvkStep
 import cash.z.ecc.android.sdk.ledger.LedgerDeviceIdentity
+import cash.z.ecc.android.sdk.ledger.LedgerSiblingAccount
 import cash.z.ecc.android.sdk.model.AccountUuid
 import cash.z.ecc.android.sdk.model.Pczt
 import cash.z.ecc.android.sdk.model.UnifiedFullViewingKey
@@ -22,6 +24,7 @@ import org.junit.Test
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import kotlin.coroutines.cancellation.CancellationException
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 
@@ -41,6 +44,7 @@ class TypesafeLedgerBackendImplTest {
         val proceed = CountDownLatch(1)
         val allocated = mutableListOf<Long>()
         val freed = mutableListOf<Long>()
+        var siblings: Array<JniLedgerSiblingAccount>? = null
 
         override suspend fun signSessionNew(
             dbDataPath: String,
@@ -49,9 +53,11 @@ class TypesafeLedgerBackendImplTest {
             pczt: ByteArray,
             deviceIdentity: String,
             zip32AccountIndex: Long,
-            firmwareVersionReply: ByteArray
+            firmwareVersionReply: ByteArray,
+            siblingAccounts: Array<JniLedgerSiblingAccount>
         ): Long =
             withContext(Dispatchers.IO) {
+                siblings = siblingAccounts
                 entered.complete(Unit)
                 proceed.await()
                 synchronized(allocated) { allocated.add(HANDLE) }
@@ -167,16 +173,48 @@ class TypesafeLedgerBackendImplTest {
         private fun unused(): Nothing = throw UnsupportedOperationException("not used by these tests")
     }
 
-    private suspend fun TypesafeLedgerBackendImpl.newSession() =
-        newSignSession(
-            dataDbFile = File("unused.sqlite"),
-            network = ZcashNetwork.Testnet,
-            accountUuid = AccountUuid.new(ByteArray(16)),
-            pczt = Pczt(byteArrayOf(1, 2, 3)),
-            deviceIdentity = LedgerDeviceIdentity("tpk0-unused"),
-            zip32AccountIndex = Zip32AccountIndex.new(0),
-            firmwareVersionReply = byteArrayOf(0x90.toByte(), 0x00)
-        )
+    private suspend fun TypesafeLedgerBackendImpl.newSession(
+        siblingAccounts: List<LedgerSiblingAccount> = emptyList()
+    ) = newSignSession(
+        dataDbFile = File("unused.sqlite"),
+        network = ZcashNetwork.Testnet,
+        accountUuid = AccountUuid.new(ByteArray(16)),
+        pczt = Pczt(byteArrayOf(1, 2, 3)),
+        deviceIdentity = LedgerDeviceIdentity("tpk0-unused"),
+        zip32AccountIndex = Zip32AccountIndex.new(0),
+        firmwareVersionReply = byteArrayOf(0x90.toByte(), 0x00),
+        siblingAccounts = siblingAccounts
+    )
+
+    @Test
+    fun sibling_accounts_cross_the_boundary_as_uuid_bytes_and_indices() =
+        runBlocking<Unit> {
+            val backend = SessionBackend().apply { proceed.countDown() }
+            val first = ByteArray(16) { 1 }
+            val second = ByteArray(16) { 2 }
+            TypesafeLedgerBackendImpl(backend)
+                .newSession(
+                    listOf(
+                        LedgerSiblingAccount(AccountUuid.new(first), Zip32AccountIndex.new(1)),
+                        LedgerSiblingAccount(AccountUuid.new(second), Zip32AccountIndex.new(7))
+                    )
+                ).close()
+
+            val passed = backend.siblings.orEmpty()
+            assertEquals(2, passed.size)
+            assertContentEquals(first, passed[0].accountUuid)
+            assertEquals(1L, passed[0].zip32AccountIndex)
+            assertContentEquals(second, passed[1].accountUuid)
+            assertEquals(7L, passed[1].zip32AccountIndex)
+        }
+
+    @Test
+    fun no_sibling_accounts_cross_the_boundary_as_an_empty_array() =
+        runBlocking<Unit> {
+            val backend = SessionBackend().apply { proceed.countDown() }
+            TypesafeLedgerBackendImpl(backend).newSession().close()
+            assertEquals(0, backend.siblings?.size)
+        }
 
     @Test
     fun a_session_is_freed_once_by_close() =

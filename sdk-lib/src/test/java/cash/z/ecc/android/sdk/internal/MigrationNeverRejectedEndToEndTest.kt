@@ -1,6 +1,7 @@
 package cash.z.ecc.android.sdk.internal
 
 import android.content.Context
+import cash.z.ecc.android.sdk.fixture.AccountFixture
 import cash.z.ecc.android.sdk.internal.model.EncodedTransaction
 import cash.z.ecc.android.sdk.internal.storage.preference.PreferenceHolder
 import cash.z.ecc.android.sdk.internal.storage.preference.api.PreferenceProvider
@@ -97,7 +98,10 @@ class MigrationNeverRejectedEndToEndTest {
             val store = store()
             val broadcaster = broadcaster(store, MIGRATION_TXID)
 
-            val transaction = broadcaster.createProposedTransactions(proposal, mock(UnifiedSpendingKeyStub)).single()
+            val transaction =
+                broadcaster
+                    .createProposedTransactions(proposal, AccountFixture.new(), FirstClassByteArray(ByteArray(32)))
+                    .single()
             broadcaster.submit(transaction, A)
 
             assertIs<PendingSubmitPlanStore.StoredSubmitPlan.Ready>(store().getSubmitPlan(transaction.txId))
@@ -198,7 +202,6 @@ class MigrationNeverRejectedEndToEndTest {
         val B = LightWalletEndpoint("b.z.cash", 443, true)
         val MIGRATION_TXID = FirstClassByteArray(ByteArray(32) { 1 })
         val ORDINARY_TXID = FirstClassByteArray(ByteArray(32) { 2 })
-        val UnifiedSpendingKeyStub = cash.z.ecc.android.sdk.model.UnifiedSpendingKey::class.java
 
         /** An implementation of [T] answering each call, suspending or not, with [answer] of its method's name. */
         inline fun <reified T> proxy(crossinline answer: (String) -> Any?): T =

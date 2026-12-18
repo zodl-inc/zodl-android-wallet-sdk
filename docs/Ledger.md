@@ -1,7 +1,8 @@
 # Ledger hardware wallets
 
-The SDK signs transactions with a Ledger device running the Zcash app (3.6.0 or later; 3.9.4 is the
-version the engine is pinned to) over Bluetooth LE. The protocol engine is
+The SDK signs transactions with a Ledger device running the Zcash app 3.12.0 or later (the first that
+accepts the NU8 consensus branch; the engine is pinned to 3.12.0, and a newer app is held to 3.12.0's
+limits) over Bluetooth LE. The protocol engine is
 [`pczt_ledger`](https://github.com/zodl-inc/pczt-ledger), compiled into the SDK's native library. It
 performs no I/O: the SDK drives it over a `LedgerApduTransport`, a request/response channel to one
 device — `LedgerBluetoothTransport`, or a channel of the app's own.
@@ -161,8 +162,8 @@ closed any whose exchange failed).
 
 `pairAccount` reads the device's identity, and asks the user to approve the viewing key export on the
 device. The identity is read once, before the export: the Zcash app leaves a status screen up after
-the export and drops the next command until the user dismisses it. It refuses an app that cannot sign
-PCZTs (`LedgerException.AppTooOld`) before exporting anything. Like every `LedgerDevice` call, a pairing
+the export and drops the next command until the user dismisses it. It refuses an app older than
+3.12.0 (`LedgerException.AppTooOld`) before exporting anything. Like every `LedgerDevice` call, a pairing
 that is cancelled once it runs closes the transport and sends nothing more, also between two chunks of
 the export: open a new connection before you try again. A call cancelled while it waits for another
 call on the same device, or for another ceremony on the same transport, closes nothing. A pairing that
@@ -252,12 +253,14 @@ command". A refusal by the device leaves the transport open; a failure on the tr
 | `WrongApp` | The Zcash app is not running: the device shows its dashboard (`0x6E01`), runs another app (`0x6511`), or runs a version that does not know the command (`0x6E00`, `0x6D00`). `statusWord` says which. | Yes | Ask the user to open the Zcash app on the device, then start again. |
 | `AppNotInstalled` | `ensureZcashAppOpen` asked the device to open the Zcash app and it has none installed. | No | Ask the user to install the Zcash app with Ledger Live, then start again. |
 | `AppOpenRejected` | The user declined opening the Zcash app on the device during `ensureZcashAppOpen`. | Yes | Offer to try again; the device asks the user once more. |
-| `AppTooOld` | The Zcash app predates PCZT signing (checked before anything is exported), or the Ironwood pool a version 6 transaction needs, or is older than 3.9.4 and the transaction has a memo the device would show as a hash. Raised only when updating the app is all that stands in the way; a transaction that also breaks another rule is `TransactionNotSignable`. | No | Ask the user to update the Zcash app with Ledger Live. |
+| `AppTooOld` | The Zcash app is older than 3.12.0, the oldest the SDK signs with (checked at pairing and at signing, before anything is exported or sent). Signing also raises it when the transaction needs an instruction the app predates, such as the Ironwood pool a version 6 transaction needs, but only when updating the app is all that stands in the way; a transaction that also breaks another rule gets that rule's exception. A memo the device would show as a hash is never `AppTooOld`. | No | Ask the user to update the Zcash app with Ledger Live. |
+| `UserAddressRefused` | An output records an address the user entered that is not the address being paid: not a Zcash address for the wallet's network, or one that does not contain the receiver the output pays. Nothing was sent to the device. `reason` names the output, never the address. | No | A bug in how the transaction was built; build it again from the user's payment request, do not retry unchanged. |
+| `OutputNotReviewable` | An output cannot be reviewed on the connected Zcash app version: it pays another account of the same device in a way only a newer app can show, carries an output extension the app does not read, or the transaction names more of the device's other accounts than the app accepts. Nothing was sent to the device. `reason` names the outputs, never an address. | No | Ask the user to update the Zcash app with Ledger Live, or pay fewer of the device's other accounts in one transaction. |
 | `DeviceMismatch` | Signing found that the connected device is not the one the account was paired with; nothing of the transaction was sent. Or pairing account 0 found that the exported viewing key does not belong to the device that answered the identity read; the key was discarded. Or `displayUnifiedAddress` got an address other than the one derived from the account's viewing key. | No | When signing, ask the user to connect the paired device. When pairing or verifying an address, do not use the account's addresses; check the connection and pair again. |
 | `CapsMismatch` | The Zcash app was updated or swapped during the operation. Nothing of the transaction was sent. | No | Connect again and start over. |
 | `DerivationBudgetExhausted` | The Zcash app's per-run Orchard key derivation budget is spent. | Yes | Ask the user to close and reopen the Zcash app, then start again. |
 | `DeviceRefused` | Any other refusal; `statusWord` and `isTransient` describe it (a locked device is transient). | As reported | When restartable, ask the user to unlock the device and try again; otherwise report the status word. |
-| `TransactionNotSignable` | A rule refuses the transaction before anything is sent: Sapling funds, too many outputs to review, an account without an Orchard key. `reason` names it. | No | Explain `reason`; the user has to change the transaction (for example, shield or migrate the funds first). |
+| `TransactionNotSignable` | A rule refuses the transaction before anything is sent: Sapling funds, too many outputs to review, an account without an Orchard key, a zero-valued output to another address (which the app would sign without showing it or its memo). `reason` names it. | No | Explain `reason`; the user has to change the transaction (for example, shield or migrate the funds first). |
 | `MalformedReply` | A reply did not have the promised shape, did not reassemble, or a returned signature did not verify. | No | Connect again and start over; if it persists, report it. |
 | `InvalidInput` | A value passed in was refused before any device I/O: a stored identity, an index, an unknown account, an account not imported under `Account.LEDGER_KEY_SOURCE`. | No | A bug or corrupt stored data in the app; do not retry unchanged. |
 | `BluetoothUnavailable` | The phone has no Bluetooth LE, or a scan could not be started (`scanErrorCode`). | No | Hide the Bluetooth option, or retry the scan later. |
@@ -328,7 +331,7 @@ cannot sign one.
 ## Manual test plan (testnet)
 
 Real devices cannot be exercised in CI. Before a release, on a testnet build, with a Nano X, a Stax and a
-Flex running the Zcash app 3.6.0 or later (3.9.4 preferred) with a testnet-configured seed:
+Flex running the Zcash app 3.12.0 or later with a testnet-configured seed:
 
 1. With Bluetooth permissions not granted, scanning fails with `BluetoothUnauthorized`; with Bluetooth
    off, `BluetoothDisabled`.

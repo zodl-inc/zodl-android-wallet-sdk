@@ -69,6 +69,31 @@ class CompactBlockProcessorTest {
     }
 
     @Test
+    fun continuity_errors_rewind_immediately_until_the_rewind_reaches_the_maximum_reorg_depth() {
+        assertEquals(
+            CompactBlockProcessor.MAX_REORG_SIZE,
+            CompactBlockProcessor.REWIND_DISTANCE * CompactBlockProcessor.MAX_IMMEDIATE_CONTINUITY_REWINDS
+        )
+        repeat(CompactBlockProcessor.MAX_IMMEDIATE_CONTINUITY_REWINDS) { rewindsSoFar ->
+            assertFalse(CompactBlockProcessor.shouldNapBeforeContinuityRewind(rewindsSoFar))
+        }
+    }
+
+    @Test
+    fun continuity_errors_past_the_maximum_reorg_depth_nap_before_each_rewind() {
+        assertTrue(
+            CompactBlockProcessor.shouldNapBeforeContinuityRewind(
+                CompactBlockProcessor.MAX_IMMEDIATE_CONTINUITY_REWINDS
+            )
+        )
+        assertTrue(
+            CompactBlockProcessor.shouldNapBeforeContinuityRewind(
+                CompactBlockProcessor.MAX_IMMEDIATE_CONTINUITY_REWINDS + 1
+            )
+        )
+    }
+
+    @Test
     fun resubmission_skips_broadcaster_transactions_until_submit_plan_is_registered() {
         runBlocking {
             val pendingPlanTransaction = transactionOverview(1)
