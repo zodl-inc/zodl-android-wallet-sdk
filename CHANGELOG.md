@@ -254,11 +254,13 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   0.3.0, zcash_primitives 0.32.1, zcash_keys 0.18.1, zcash_protocol 0.12.1, zcash_transparent 0.13.1 and
   zcash_address 0.15.1 come from the same releases. Proposals keep refusing only a transaction that would not fit in
   a block; a stricter `sizeBound` is applied as before.
-- `zodl-slipstream` is pinned at the merge commit of its 0.9.0 release (slipstream-internal pull request #127, tag
+- `zodl-slipstream` is pinned at the merge commit of its 0.9.0 release (tag
   `zodl_slipstream-0.9.0`), and `pczt_ledger` at the merge commit of its 0.26.0 move (pczt-ledger pull request #42,
   https://github.com/zodl-inc/pczt-ledger/pull/42). The Slipstream engine reads a lightwalletd `GetLightdInfo` reply
   of `Unimplemented` as "no PQ support", as zcash_client_backend 0.26.0 does, instead of failing the transparent
   refresh with a retried transport error.
+- `zodl-slipstream` now comes from the public repository's release tag `zodl_slipstream-0.9.0` (the same commit), so
+  no SSH key is needed for it, and the `pczt_ledger` and `ur-registry` pins match the iOS SDK (same code).
 - **Breaking: `Synchronizer.createProposedTransactions` and `Broadcaster.createProposedTransactions` take the account
   and the wallet's seed instead of a `UnifiedSpendingKey`:** `createProposedTransactions(proposal, account, seed:
   FirstClassByteArray, ovkPolicy, sizeBound)`. The overload taking a `UnifiedSpendingKey` is removed, so this breaks
