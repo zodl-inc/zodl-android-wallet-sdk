@@ -1123,15 +1123,12 @@ fn the_kotlin_payment_total_equals_the_request_total_with_change() {
 /// Gives the test wallet's account `value` zatoshis at the transparent receiver of its default
 /// address, mined in the last block it scanned.
 fn receive_transparent(st: &mut TestWallet, value: u64) {
-    use transparent::{
-        bundle::{OutPoint, TxOut},
-        keys::TransparentKeyScope,
-    };
+    use transparent::bundle::{OutPoint, TxOut};
     use zcash_client_backend::{
         data_api::{WalletRead, WalletWrite},
         wallet::WalletTransparentOutput,
     };
-    use zcash_keys::keys::UnifiedAddressRequest;
+    use zcash_keys::keys::{UnifiedAddressRequest, transparent::TransparentKeyScope};
 
     let account = st.test_account().unwrap().id();
     let address = st
@@ -1139,9 +1136,12 @@ fn receive_transparent(st: &mut TestWallet, value: u64) {
         .get_last_generated_address_matching(account, UnifiedAddressRequest::AllAvailableKeys)
         .expect("the account's addresses are readable")
         .expect("the account has a default address");
+    // A transparent receiver is a legacy (P2PKH or P2SH) one or a post-quantum P2SH one; only a
+    // legacy one has a script address to pay a UTXO to.
     let taddr = *address
         .transparent()
-        .expect("the test account has a transparent receiver");
+        .and_then(|receiver| receiver.legacy())
+        .expect("the test account has a legacy transparent receiver");
     let height = st
         .wallet()
         .chain_height()
