@@ -166,6 +166,41 @@ class PqMigrationSourcesTest {
     }
 
     @Test
+    fun a_transparent_amount_is_an_invalid_source_even_while_the_spendable_value_is_unknown() {
+        val balance =
+            AccountBalance(
+                sapling = WalletBalance(Zatoshi(0), Zatoshi(0), Zatoshi(0)),
+                orchard = WalletBalance(Zatoshi(0), Zatoshi(0), Zatoshi(0)),
+                ironwood = WalletBalance(Zatoshi(0), Zatoshi(0), Zatoshi(0)),
+                unshielded = Zatoshi(50_000),
+                unshieldedSpendable = null
+            )
+
+        val refused =
+            assertFailsWith<TransactionEncoderException.PqMigrationInvalidSourceException> {
+                validatePqSources(mapOf(TransactionPool.TRANSPARENT to PqDraw.Amount(Zatoshi(10_000)))) {
+                    balance.pqMoveSpendable(it)
+                }
+            }
+        assertEquals(TransactionPool.TRANSPARENT, refused.pool)
+    }
+
+    @Test
+    fun no_spendable_balance_is_read_while_any_source_is_not_allowed() {
+        val read = mutableListOf<TransactionPool>()
+
+        assertFailsWith<TransactionEncoderException.PqMigrationInvalidSourceException> {
+            validatePqSources(
+                mapOf(TransactionPool.ORCHARD to PqDraw.All, TransactionPool.PQ_TRANSPARENT to PqDraw.All)
+            ) {
+                read += it
+                Zatoshi(0)
+            }
+        }
+        assertEquals(emptyList<TransactionPool>(), read)
+    }
+
+    @Test
     fun an_unknown_unshielded_spendable_value_does_not_block_a_shielded_source() {
         val balance =
             AccountBalance(

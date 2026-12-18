@@ -11,7 +11,8 @@ import cash.z.ecc.android.sdk.model.Zatoshi
  * Checks what the app asked [cash.z.ecc.android.sdk.Synchronizer.proposePqMigration] to move, before anything reaches
  * the backend, and resolves it to the amount to draw per pool.
  *
- * @param spendable the spendable balance of a source pool
+ * @param spendable the spendable balance of a source pool, read only once every source is allowed, so a source that is
+ * not allowed is refused even while a balance is not known
  * @return the amount to draw from every selected pool, in map order
  * @throws TransactionEncoderException.PqMigrationNothingSelectedException if nothing moves
  * @throws TransactionEncoderException.PqMigrationInvalidSourceException if a source is not allowed
@@ -21,11 +22,21 @@ internal fun validatePqSources(
     sources: Map<TransactionPool, PqDraw>,
     spendable: (TransactionPool) -> Zatoshi
 ): Map<TransactionPool, Zatoshi> {
+    sources.forEach { (pool, draw) -> requireAllowedSource(pool, draw) }
     val drawn = sources.entries.associate { (pool, draw) -> pool to resolveDraw(pool, draw, spendable(pool)) }
     if (drawn.values.none { it.value > 0L }) {
         throw TransactionEncoderException.PqMigrationNothingSelectedException
     }
     return drawn
+}
+
+private fun requireAllowedSource(
+    pool: TransactionPool,
+    draw: PqDraw
+) {
+    if (pool == TransactionPool.PQ_TRANSPARENT || (pool == TransactionPool.TRANSPARENT && draw is PqDraw.Amount)) {
+        invalidSource(pool)
+    }
 }
 
 private fun resolveDraw(
@@ -34,11 +45,9 @@ private fun resolveDraw(
     available: Zatoshi
 ): Zatoshi {
     val amount =
-        when {
-            pool == TransactionPool.PQ_TRANSPARENT -> invalidSource(pool)
-            draw is PqDraw.All -> available
-            pool == TransactionPool.TRANSPARENT -> invalidSource(pool)
-            else -> (draw as PqDraw.Amount).value
+        when (draw) {
+            PqDraw.All -> available
+            is PqDraw.Amount -> draw.value
         }
     if (amount.value > available.value) {
         throw TransactionEncoderException.PqMigrationAmountExceedsSpendableException(pool)
