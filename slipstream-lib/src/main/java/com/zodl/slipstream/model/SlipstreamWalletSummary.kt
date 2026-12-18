@@ -52,9 +52,14 @@ data class SlipstreamAccountBalance(
      */
     val unshielded: Long,
     /** Value at the account's post-quantum transparent receivers that librustzcash counts as spendable. */
-    val pqTransparentSpendable: Long,
+    val tpqSpendable: Long,
     /** Value at the account's post-quantum transparent receivers that is not spendable yet. */
-    val pqTransparentPending: Long
+    val tpqPending: Long,
+    /**
+     * The confirmed, unlocked and mature part of [unshielded], the most a Quantum Safe move can draw from the
+     * transparent pool. Zero while recovering, like every other component.
+     */
+    val unshieldedSpendable: Long
 )
 
 /**

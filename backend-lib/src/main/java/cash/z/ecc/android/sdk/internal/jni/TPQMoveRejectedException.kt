@@ -3,17 +3,17 @@ package cash.z.ecc.android.sdk.internal.jni
 import androidx.annotation.Keep
 
 /**
- * Thrown from native code by `proposePqMove` and `getPqMoveFee` when the move to the account's own post-quantum
+ * Thrown from native code by `proposeTPQMove` and `getTPQMoveFee` when the move to the account's own post-quantum
  * address is refused for one of the fixed [reason]s; every other failure stays a plain [RuntimeException].
  *
  * [pool] is the `TransactionPool` constant name of the pool an [EXCEEDS_SPENDABLE] or [INVALID_SOURCE] failure is
  * about, and `null` otherwise. Neither the message nor any field carries an address or a key.
  *
- * Kept because only `throw_if_pq_move_rejected` in `lib.rs` constructs it: its name and `(String, String, String)`
+ * Kept because only `throw_if_tpq_move_rejected` in `lib.rs` constructs it: its name and `(String, String, String)`
  * constructor are JNI contract.
  */
 @Keep
-class PqMoveRejectedException(
+class TPQMoveRejectedException(
     val reason: String,
     val pool: String?,
     message: String

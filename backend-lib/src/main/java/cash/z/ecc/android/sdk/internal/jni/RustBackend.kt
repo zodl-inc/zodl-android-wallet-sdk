@@ -217,11 +217,11 @@ class RustBackend private constructor(
      * Runs on [SdkDispatchers.DATABASE_IO], a single thread, so every other database call of the SDK waits while
      * the receivers are derived.
      */
-    override suspend fun provisionPqReceivers(
+    override suspend fun provisionTPQReceivers(
         accountUuid: ByteArray,
         seed: ByteArray
     ) = withContext(SdkDispatchers.DATABASE_IO) {
-        provisionPqReceivers(
+        provisionTPQReceivers(
             dataDbFile.absolutePath,
             accountUuid,
             seed,
@@ -229,22 +229,22 @@ class RustBackend private constructor(
         )
     }
 
-    override suspend fun getPqTransparentAddress(accountUuid: ByteArray) =
+    override suspend fun getTPQAddress(accountUuid: ByteArray) =
         withContext(SdkDispatchers.DATABASE_IO) {
-            getPqTransparentAddress(
+            getTPQAddress(
                 dataDbFile.absolutePath,
                 accountUuid,
                 networkId = networkId
             )
         }
 
-    override suspend fun proposePqMove(
+    override suspend fun proposeTPQMove(
         accountUuid: ByteArray,
         draws: LongArray
     ): ProposalUnsafe =
         withContext(SdkDispatchers.DATABASE_IO) {
             ProposalUnsafe.parse(
-                proposePqMove(
+                proposeTPQMove(
                     dataDbFile.absolutePath,
                     accountUuid,
                     draws,
@@ -253,12 +253,12 @@ class RustBackend private constructor(
             )
         }
 
-    override suspend fun getPqMoveFee(
+    override suspend fun getTPQMoveFee(
         accountUuid: ByteArray,
         draws: LongArray
     ): Long =
         withContext(SdkDispatchers.DATABASE_IO) {
-            getPqMoveFee(
+            getTPQMoveFee(
                 dataDbFile.absolutePath,
                 accountUuid,
                 draws,
@@ -513,13 +513,13 @@ class RustBackend private constructor(
         minedHeights: LongArray
     ): IntArray = orderTransactionsForStorage(txs.toTypedArray(), minedHeights)
 
-    override suspend fun notifyPqHistoryChecked(
+    override suspend fun notifyTPQHistoryChecked(
         lookupAddress: String,
         startHeight: Long,
         endHeight: Long
     ): Boolean =
         withContext(SdkDispatchers.DATABASE_IO) {
-            notifyPqHistoryChecked(
+            notifyTPQHistoryChecked(
                 dataDbFile.absolutePath,
                 lookupAddress,
                 startHeight,
@@ -761,7 +761,7 @@ class RustBackend private constructor(
 
     override fun isValidTexAddr(addr: String) = isValidTexAddress(addr, networkId = networkId)
 
-    override fun isPqTransparentAddr(addr: String) = isPqTransparentAddress(addr, networkId = networkId)
+    override fun isTPQAddr(addr: String) = isTPQAddress(addr, networkId = networkId)
 
     override fun canReceiveMemo(addr: String) = canReceiveMemo(addr, networkId = networkId)
 
@@ -983,7 +983,7 @@ class RustBackend private constructor(
         ): JniQuantumSafeConditions
 
         @JvmStatic
-        private external fun provisionPqReceivers(
+        private external fun provisionTPQReceivers(
             dbDataPath: String,
             accountUuid: ByteArray,
             seed: ByteArray,
@@ -991,14 +991,14 @@ class RustBackend private constructor(
         )
 
         @JvmStatic
-        private external fun getPqTransparentAddress(
+        private external fun getTPQAddress(
             dbDataPath: String,
             accountUuid: ByteArray,
             networkId: Int
         ): String?
 
         @JvmStatic
-        private external fun proposePqMove(
+        private external fun proposeTPQMove(
             dbDataPath: String,
             accountUuid: ByteArray,
             draws: LongArray,
@@ -1006,7 +1006,7 @@ class RustBackend private constructor(
         ): ByteArray
 
         @JvmStatic
-        private external fun getPqMoveFee(
+        private external fun getTPQMoveFee(
             dbDataPath: String,
             accountUuid: ByteArray,
             draws: LongArray,
@@ -1097,7 +1097,7 @@ class RustBackend private constructor(
         ): Boolean
 
         @JvmStatic
-        private external fun isPqTransparentAddress(
+        private external fun isTPQAddress(
             addr: String,
             networkId: Int
         ): Boolean
@@ -1233,7 +1233,7 @@ class RustBackend private constructor(
         ): IntArray
 
         @JvmStatic
-        private external fun notifyPqHistoryChecked(
+        private external fun notifyTPQHistoryChecked(
             dbDataPath: String,
             lookupAddress: String,
             startHeight: Long,

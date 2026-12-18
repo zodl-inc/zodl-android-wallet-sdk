@@ -67,12 +67,12 @@ sealed class RustLayerException(
         )
 
     /**
-     * `Synchronizer.provisionPqReceivers` could not store the account's post-quantum receivers after the move was found
-     * available for the account: the seed is not the one the account was derived from, or the wallet failed while the
-     * receivers were stored. An account the wallet does not know is reported as not available instead. Nothing was
-     * stored. The message and the cause carry no seed or key material.
+     * `Synchronizer.provisionTPQReceivers` could not store the account's post-quantum receivers after the move was
+     * found available for the account: the seed is not the one the account was derived from, or the wallet failed
+     * while the receivers were stored. An account the wallet does not know is reported as not available instead.
+     * Nothing was stored. The message and the cause carry no seed or key material.
      */
-    class ProvisionPqReceiversException(
+    class ProvisionTPQReceiversException(
         cause: Throwable
     ) : RustLayerException(
             "Error while storing the post-quantum receivers of an account through the Rust layer over JNI.",
@@ -723,7 +723,7 @@ sealed class TransactionEncoderException(
      * seed can sign it with: the wallet holds no spending data for the coin, or its key is not one the seed derives.
      * Nothing was created.
      */
-    data class PqSpendingKeyUnavailableException(
+    data class TPQSpendingKeyUnavailableException(
         val rootCause: Throwable
     ) : TransactionEncoderException(
             "Transactions could not be created because a post-quantum coin has no key to sign it with",
@@ -734,7 +734,7 @@ sealed class TransactionEncoderException(
      * Transactions could not be created because signing a post-quantum transparent coin the proposal spends failed.
      * Nothing was created.
      */
-    data class PqSigningFailedException(
+    data class TPQSigningFailedException(
         val rootCause: Throwable
     ) : TransactionEncoderException(
             "Transactions could not be created because signing a post-quantum coin failed",
@@ -848,34 +848,37 @@ sealed class TransactionEncoderException(
         )
 
     /** A PQ migration was requested with no source pool, or only sources that move nothing. */
-    data object PqMigrationNothingSelectedException : TransactionEncoderException(
+    data object TPQMigrationNothingSelectedException : TransactionEncoderException(
         "The PQ migration has no source selected"
     ) {
-        private fun readResolve(): Any = PqMigrationNothingSelectedException
+        private fun readResolve(): Any = TPQMigrationNothingSelectedException
     }
 
     /** A PQ migration source is not allowed: the PQ pool itself, or a custom amount for the transparent pool. */
-    data class PqMigrationInvalidSourceException(
+    data class TPQMigrationInvalidSourceException(
         val pool: TransactionPool
     ) : TransactionEncoderException("$pool cannot be used as a PQ migration source with this amount")
 
     /** A PQ migration asks for more from [pool] than it holds spendable. */
-    data class PqMigrationAmountExceedsSpendableException(
+    data class TPQMigrationAmountExceedsSpendableException(
         val pool: TransactionPool
     ) : TransactionEncoderException("The requested amount from $pool is above its spendable balance")
 
     /** The fee would swallow everything a PQ migration moves. */
-    data object PqMigrationAmountBelowFeeException : TransactionEncoderException(
+    data object TPQMigrationAmountBelowFeeException : TransactionEncoderException(
         "The PQ migration amount does not cover the fee"
     ) {
-        private fun readResolve(): Any = PqMigrationAmountBelowFeeException
+        private fun readResolve(): Any = TPQMigrationAmountBelowFeeException
     }
 
-    /** PQ migration is not available: NU8 is not active, or this wallet cannot do it yet. */
-    data object PqMigrationNotActiveException : TransactionEncoderException(
+    /**
+     * PQ migration is not available for the account: NU8 is not active at the block after the chain tip, the account
+     * is not derived from the wallet's seed, or the `Synchronizer` implementation does not offer it.
+     */
+    data object TPQMigrationNotActiveException : TransactionEncoderException(
         "The PQ migration is not available yet"
     ) {
-        private fun readResolve(): Any = PqMigrationNotActiveException
+        private fun readResolve(): Any = TPQMigrationNotActiveException
     }
 
     /**
@@ -883,7 +886,7 @@ sealed class TransactionEncoderException(
      * (`ProposalError::EphemeralAddressLinkability`). Mixing shielded and transparent inputs in one transaction is
      * allowed and is not the cause.
      */
-    data class PqMigrationMixedInputsUnsupportedException(
+    data class TPQMigrationMixedInputsUnsupportedException(
         val detail: String
     ) : TransactionEncoderException("The selected sources cannot move in one transaction: $detail")
 }

@@ -50,7 +50,6 @@ import cash.z.ecc.android.sdk.model.ObserveFiatCurrencyResult
 import cash.z.ecc.android.sdk.model.OvkPolicy
 import cash.z.ecc.android.sdk.model.Pczt
 import cash.z.ecc.android.sdk.model.PercentDecimal
-import cash.z.ecc.android.sdk.model.PqDraw
 import cash.z.ecc.android.sdk.model.Proposal
 import cash.z.ecc.android.sdk.model.QuantumSafeConditions
 import cash.z.ecc.android.sdk.model.RawTransaction
@@ -58,6 +57,7 @@ import cash.z.ecc.android.sdk.model.RecipientAddress
 import cash.z.ecc.android.sdk.model.SdkFlags
 import cash.z.ecc.android.sdk.model.SingleUseTransparentAddress
 import cash.z.ecc.android.sdk.model.SubmitRejection
+import cash.z.ecc.android.sdk.model.TPQDraw
 import cash.z.ecc.android.sdk.model.TransactionId
 import cash.z.ecc.android.sdk.model.TransactionOutput
 import cash.z.ecc.android.sdk.model.TransactionOverview
@@ -238,7 +238,7 @@ interface Synchronizer {
      * [createProposedTransactions] signs them with the seed. [proposeSendMax] and [proposeShielding] never include PQ
      * funds, whatever this says.
      */
-    val supportsPqSpending: Boolean
+    val supportsTPQSpending: Boolean
         get() = false
 
     /**
@@ -482,25 +482,25 @@ interface Synchronizer {
      * chain tip. Mainnet is gated by NU8 alone, like every other network.
      *
      * The conditions are read from the wallet and do not depend on librustzcash being able to build the move, so the
-     * move can stay unavailable ([getPqTransparentAddress] answers `null`, [proposePqMigration] throws
-     * [TransactionEncoderException.PqMigrationNotActiveException]) while every condition holds. Before the wallet
+     * move can stay unavailable ([getTPQAddress] answers `null`, [proposeTPQMigration] throws
+     * [TransactionEncoderException.TPQMigrationNotActiveException]) while every condition holds. Before the wallet
      * has scanned, [QuantumSafeConditions.isUpgradeActive] is `false`.
      *
-     * The default implementation throws [TransactionEncoderException.PqMigrationNotActiveException], so other
+     * The default implementation throws [TransactionEncoderException.TPQMigrationNotActiveException], so other
      * `Synchronizer` implementations keep compiling. An implementation whose wallet is opened asynchronously can also
      * throw its own not-ready exception while the wallet cannot be read yet; see its documentation.
      *
      * @throws RustLayerException.QuantumSafeConditionsException when [account] is not in the wallet, or the wallet
      * cannot be read
-     * @throws TransactionEncoderException.PqMigrationNotActiveException from the default implementation, for a
+     * @throws TransactionEncoderException.TPQMigrationNotActiveException from the default implementation, for a
      * synchronizer that cannot report the conditions
      */
     @Throws(
         RustLayerException.QuantumSafeConditionsException::class,
-        TransactionEncoderException.PqMigrationNotActiveException::class
+        TransactionEncoderException.TPQMigrationNotActiveException::class
     )
     suspend fun getQuantumSafeConditions(account: Account): QuantumSafeConditions =
-        throw TransactionEncoderException.PqMigrationNotActiveException
+        throw TransactionEncoderException.TPQMigrationNotActiveException
 
     /**
      * Gets the account's PQ transparent address, the one-time target of the post-quantum migration and the Receive
@@ -509,11 +509,11 @@ interface Synchronizer {
      *
      * The wallet must hold the account's post-quantum receivers: this call reads them from the wallet and cannot derive
      * them. librustzcash stores them when an account is created from the seed, the SDK has it store them whenever it
-     * opens the wallet with the seed, on every network including mainnet, and [provisionPqReceivers] stores them too.
+     * opens the wallet with the seed, on every network including mainnet, and [provisionTPQReceivers] stores them too.
      * The address stays unavailable while the move is not available, even when the receivers are stored.
      *
      * The SDK's own synchronizer answers `null` while the move is not available for [account]; once it is, funds sent
-     * to this address show in [AccountBalance.pqTransparent].
+     * to this address show in [AccountBalance.tpq].
      *
      * @return the address, or `null` while it is not available: before NU8, before the account's receivers are
      * provisioned, or while this wallet cannot derive it. The SDK's own synchronizer also answers `null` for an account
@@ -522,10 +522,10 @@ interface Synchronizer {
      * @throws RustLayerException.GetAddressException when the wallet fails while the address is read or issued
      */
     @Throws(RustLayerException.GetAddressException::class)
-    suspend fun getPqTransparentAddress(account: Account): String? = null
+    suspend fun getTPQAddress(account: Account): String? = null
 
     /**
-     * Stores the post-quantum receivers of [account] in the wallet, so that [getPqTransparentAddress] can read them.
+     * Stores the post-quantum receivers of [account] in the wallet, so that [getTPQAddress] can read them.
      *
      * Only the holder of the seed can derive these receivers: none can be derived from public data, so the wallet
      * cannot make them on its own. [seed] must be the seed [account] was derived from; it is used for the derivation
@@ -543,85 +543,88 @@ interface Synchronizer {
      *
      * The SDK's own synchronizer provisions only while the move is available for [account]
      * ([getQuantumSafeConditions] all hold, and the SDK can build the move); otherwise it throws
-     * [TransactionEncoderException.PqMigrationNotActiveException], and so does the default implementation.
+     * [TransactionEncoderException.TPQMigrationNotActiveException], and so does the default implementation.
      *
      * @param account the account to provision.
      * @param seed the seed [account] was derived from. It is secret material: never log it, put it in an exception
      * message or keep it longer than this call, and do not call its `toString`, which prints every byte as hex.
      *
-     * @throws TransactionEncoderException.PqMigrationNotActiveException while the move is not available for [account]:
+     * @throws TransactionEncoderException.TPQMigrationNotActiveException while the move is not available for [account]:
      * not a seed account, NU8 not active, or a synchronizer that cannot store post-quantum receivers. The SDK's own
      * synchronizer throws it as well for an account the wallet does not know and for a wallet whose
      * [getQuantumSafeConditions] cannot be read.
-     * @throws RustLayerException.ProvisionPqReceiversException when [seed] is not the seed [account] was derived from,
+     * @throws RustLayerException.ProvisionTPQReceiversException when [seed] is not the seed [account] was derived from,
      * or the wallet fails while the receivers are stored
      */
     @Throws(
-        TransactionEncoderException.PqMigrationNotActiveException::class,
-        RustLayerException.ProvisionPqReceiversException::class
+        TransactionEncoderException.TPQMigrationNotActiveException::class,
+        RustLayerException.ProvisionTPQReceiversException::class
     )
-    suspend fun provisionPqReceivers(
+    suspend fun provisionTPQReceivers(
         account: Account,
         seed: FirstClassByteArray
-    ): Unit = throw TransactionEncoderException.PqMigrationNotActiveException
+    ): Unit = throw TransactionEncoderException.TPQMigrationNotActiveException
 
     /**
      * Proposes moving funds of [account] to its own PQ transparent address, in one transaction.
      *
      * [sources] maps each pool to move to how much of it moves; pools missing from the map are untouched, so test for
-     * membership with `containsKey`. [TransactionPool.TRANSPARENT] only accepts [PqDraw.All] (it always moves in
-     * full), [TransactionPool.PQ_TRANSPARENT] is never a source. The fee comes out of what arrives, so any amount up to
-     * a pool's spendable balance in [AccountBalance] is valid and the app does no fee math: read the fee from
+     * membership with `containsKey`. [TransactionPool.TRANSPARENT] only accepts [TPQDraw.All] (it always moves in
+     * full, that is [AccountBalance.unshieldedSpendable]), [TransactionPool.TPQ] is never a source. The fee
+     * comes out of what arrives, so any amount up to a pool's spendable balance in [AccountBalance] (the shielded
+     * pools' `available`, [AccountBalance.unshieldedSpendable] for the transparent pool) is valid and the app does no
+     * fee math: read the fee from
      * [Proposal.totalFeeRequired] and the per-pool draw from [Proposal.amountDrawnFrom] (whole notes; see its KDoc for
      * a partial move).
      *
      * Submit with [createProposedTransactions]. Hardware wallets (Keystone, Ledger) and view-only accounts have no PQ
      * migration.
      *
-     * @throws TransactionEncoderException.PqMigrationNothingSelectedException if [sources] moves nothing
-     * @throws TransactionEncoderException.PqMigrationInvalidSourceException if a source is not allowed
-     * @throws TransactionEncoderException.PqMigrationAmountExceedsSpendableException if an amount is above its pool's
+     * @throws TransactionEncoderException.TPQMigrationNothingSelectedException if [sources] moves nothing
+     * @throws TransactionEncoderException.TPQMigrationInvalidSourceException if a source is not allowed
+     * @throws TransactionEncoderException.TPQMigrationAmountExceedsSpendableException if an amount is above its pool's
      * spendable balance
-     * @throws TransactionEncoderException.PqMigrationAmountBelowFeeException if the fee would swallow the whole move
-     * @throws TransactionEncoderException.PqMigrationNotActiveException if the migration is not available yet
-     * @throws TransactionEncoderException.PqMigrationMixedInputsUnsupportedException if core cannot build the
+     * @throws TransactionEncoderException.TPQMigrationAmountBelowFeeException if the fee would swallow the whole move
+     * @throws TransactionEncoderException.TPQMigrationNotActiveException if the migration is not available yet
+     * @throws TransactionEncoderException.TPQMigrationMixedInputsUnsupportedException if core cannot build the
      * selection as one transaction
      * @throws TransactionEncoderException.ProposalTooLargeException if the move would spend too many notes to fit in a
      * block, or from NU7 exceeds a ZIP 218 shielded action limit
-     * @throws TransactionEncoderException.ProposalSyncRequiredException if the wallet must sync further first
+     * @throws TransactionEncoderException.ProposalSyncRequiredException if the wallet must sync further first,
+     * including while [TransactionPool.TRANSPARENT] is a source and [AccountBalance.unshieldedSpendable] is not known
      */
-    suspend fun proposePqMigration(
+    suspend fun proposeTPQMigration(
         account: Account,
-        sources: Map<TransactionPool, PqDraw>
-    ): Proposal = throw TransactionEncoderException.PqMigrationNotActiveException
+        sources: Map<TransactionPool, TPQDraw>
+    ): Proposal = throw TransactionEncoderException.TPQMigrationNotActiveException
 
     /**
-     * Returns the fee [proposePqMigration] would charge for the same [account] and [sources], without building a
+     * Returns the fee [proposeTPQMigration] would charge for the same [account] and [sources], without building a
      * proposal.
      *
      * The fee follows coin selection, so it can differ between amounts from the same pool: price exactly what the app
-     * shows or proposes, and again when it changes. Unlike [proposePqMigration], this also answers when the fee would
-     * swallow the move. [sources] follows the rules of [proposePqMigration] otherwise; [PqDraw.All] from an empty pool
-     * alone throws [TransactionEncoderException.PqMigrationNothingSelectedException].
+     * shows or proposes, and again when it changes. Unlike [proposeTPQMigration], this also answers when the fee would
+     * swallow the move. [sources] follows the rules of [proposeTPQMigration] otherwise; [TPQDraw.All] from an empty
+     * pool alone throws [TransactionEncoderException.TPQMigrationNothingSelectedException].
      *
-     * The default implementation throws [TransactionEncoderException.PqMigrationNotActiveException], so other
+     * The default implementation throws [TransactionEncoderException.TPQMigrationNotActiveException], so other
      * `Synchronizer` implementations keep compiling.
      *
-     * @throws TransactionEncoderException.PqMigrationNothingSelectedException if [sources] moves nothing
-     * @throws TransactionEncoderException.PqMigrationInvalidSourceException if a source is not allowed
-     * @throws TransactionEncoderException.PqMigrationAmountExceedsSpendableException if an amount is above its pool's
+     * @throws TransactionEncoderException.TPQMigrationNothingSelectedException if [sources] moves nothing
+     * @throws TransactionEncoderException.TPQMigrationInvalidSourceException if a source is not allowed
+     * @throws TransactionEncoderException.TPQMigrationAmountExceedsSpendableException if an amount is above its pool's
      * spendable balance
-     * @throws TransactionEncoderException.PqMigrationNotActiveException if the migration is not available yet
-     * @throws TransactionEncoderException.PqMigrationMixedInputsUnsupportedException if core cannot build the
+     * @throws TransactionEncoderException.TPQMigrationNotActiveException if the migration is not available yet
+     * @throws TransactionEncoderException.TPQMigrationMixedInputsUnsupportedException if core cannot build the
      * selection as one transaction
      * @throws TransactionEncoderException.ProposalTooLargeException if the move would spend too many notes to fit in a
      * block, or from NU7 exceeds a ZIP 218 shielded action limit
      * @throws TransactionEncoderException.ProposalSyncRequiredException if the wallet must sync further first
      */
-    suspend fun getPqMoveFee(
+    suspend fun getTPQMoveFee(
         account: Account,
-        sources: Map<TransactionPool, PqDraw>
-    ): Zatoshi = throw TransactionEncoderException.PqMigrationNotActiveException
+        sources: Map<TransactionPool, TPQDraw>
+    ): Zatoshi = throw TransactionEncoderException.TPQMigrationNotActiveException
 
     /**
      * Creates a signed Coinbase Onramp buy session request for an external transparent address of
@@ -734,8 +737,8 @@ interface Synchronizer {
      * Only funds that are spendable now are swept: notes that do not yet have enough
      * confirmations under the default confirmations policy are left where they are and stay
      * in the account. Transparent funds are not swept; shield them first with
-     * [proposeShielding]. Post-quantum transparent funds ([AccountBalance.pqTransparent]) are
-     * never swept either, even when [supportsPqSpending] is `true`, and shielding does not
+     * [proposeShielding]. Post-quantum transparent funds ([AccountBalance.tpq]) are
+     * never swept either, even when [supportsTPQSpending] is `true`, and shielding does not
      * include them.
      *
      * The default implementation throws [UnsupportedOperationException]; SDK-backed
@@ -887,9 +890,9 @@ interface Synchronizer {
      *         Nothing was created.
      * @throws TransactionEncoderException.AccountNotSeedDerivedException if [account] records no
      *         derivation from a seed, as a view-only account. Nothing was created.
-     * @throws TransactionEncoderException.PqSpendingKeyUnavailableException if a post-quantum coin
+     * @throws TransactionEncoderException.TPQSpendingKeyUnavailableException if a post-quantum coin
      *         of the proposal has no key the seed can sign it with. Nothing was created.
-     * @throws TransactionEncoderException.PqSigningFailedException if signing a post-quantum coin
+     * @throws TransactionEncoderException.TPQSigningFailedException if signing a post-quantum coin
      *         failed. Nothing was created.
      * @throws TransactionEncoderException.TransactionNotCreatedException if the transactions
      *         could not be created for another reason. When a transaction would spend too many
@@ -1122,12 +1125,13 @@ interface Synchronizer {
      * - cannot be made from a hardware-wallet (Keystone or Ledger) account yet: creating the PCZT fails, because
      * librustzcash does not put post-quantum receivers in a PCZT yet (zcash/librustzcash#3540).
      *
-     * The recipient's wallet cannot detect or spend the funds until upstream post-quantum wallet support lands.
+     * The recipient detects and spends the funds only with a wallet that supports post-quantum (ZIP 333) receivers.
+     * This SDK does, for an account derived from the seed (see [supportsTPQSpending]).
      *
      * Text that is not an address for this network returns false instead of throwing. The default implementation
      * returns false, so other `Synchronizer` implementations keep compiling.
      */
-    suspend fun isPqTransparentAddress(address: String): Boolean = false
+    suspend fun isTPQAddress(address: String): Boolean = false
 
     /**
      * Returns true when a payment to the given address can carry a memo, by the rule the wallet applies when it
@@ -1135,7 +1139,7 @@ interface Synchronizer {
      * receiver, and a transparent or TEX address cannot. A unified address whose receivers are all transparent,
      * post-quantum or of a type this SDK does not know cannot either, so a proposal with a memo to it is refused with
      * [TransactionEncoderException.ProposalRecipientCannotReceiveMemoException]. Use this, not
-     * [isPqTransparentAddress], to decide whether to offer a memo.
+     * [isTPQAddress], to decide whether to offer a memo.
      *
      * This is a pure check of the address: it reads no wallet. Text that is not an address for this synchronizer's
      * network returns false instead of throwing. The default implementation returns true, so other `Synchronizer`

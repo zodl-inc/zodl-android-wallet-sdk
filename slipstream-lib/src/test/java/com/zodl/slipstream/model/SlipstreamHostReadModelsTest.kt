@@ -12,7 +12,7 @@ import kotlin.test.assertEquals
 class SlipstreamHostReadModelsTest {
     /**
      * `spentNoteCount`, `poolCrossingValue` and `trustStatus` were appended in that order when `listTransactions`
-     * started projecting them, and `TX_ROW_CTOR` gained `ILjava/lang/Long;Ljava/lang/Long;` then; `pqReceived`
+     * started projecting them, and `TX_ROW_CTOR` gained `ILjava/lang/Long;Ljava/lang/Long;` then; `tpqReceived`
      * followed as the trailing `J`.
      */
     @Test

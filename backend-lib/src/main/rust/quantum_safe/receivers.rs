@@ -7,8 +7,8 @@
 //! (zcash/librustzcash#3703), and registers the keys of stored receivers that have none, as a
 //! wallet provisioned by an earlier SDK build holds (#3734); `create_account` and
 //! `import_account_hd` store and register the receiver at key index zero of the account they add
-//! (#3723). [`provision_pq_receivers`] and [`provision_on_open`] are thin calls into the first;
-//! [`pq_address`] returns the account's post-quantum-only Unified Address, issuing the first one
+//! (#3723). [`provision_tpq_receivers`] and [`provision_on_open`] are thin calls into the first;
+//! [`tpq_address`] returns the account's post-quantum-only Unified Address, issuing the first one
 //! from the stored receivers.
 //!
 //! Both require the [`QuantumSafeConditions`](super::QuantumSafeConditions) of the account to
@@ -21,12 +21,17 @@ use std::fmt;
 
 #[cfg(test)]
 use rusqlite::{OptionalExtension, named_params};
+use schemerz::MigratorError;
 use secrecy::{ExposeSecret, SecretVec};
+use uuid::Uuid;
 use zcash_client_backend::data_api::{Account, AccountSource, WalletRead, WalletWrite};
 #[cfg(test)]
 use zcash_client_sqlite::ExtensionTransaction;
 use zcash_client_sqlite::{
-    AccountUuid, WalletDb, error::SqliteClientError, util::Clock, wallet::init::init_wallet_db,
+    AccountUuid, WalletDb,
+    error::SqliteClientError,
+    util::Clock,
+    wallet::init::{WalletMigrationError, init_wallet_db},
 };
 #[cfg(test)]
 use zcash_keys::keys::transparent::pq::PqKeyIndex;
@@ -45,7 +50,7 @@ mod tests;
 /// No variant and no message carries the seed or any key material.
 #[derive(Debug)]
 #[non_exhaustive]
-pub(crate) enum PqReceiversError {
+pub(crate) enum TpqReceiversError {
     /// The wallet has no such account.
     UnknownAccount,
     /// The account is imported from a viewing key, so the wallet's seed derives no key of it.
@@ -54,9 +59,9 @@ pub(crate) enum PqReceiversError {
     UpgradeInactive,
     /// The seed is not the one the account was derived from.
     SeedMismatch,
-    /// `init_wallet_db` failed while it provisioned the receivers. The text is upstream's
-    /// description of the failure, which carries no seed or key.
-    Provisioning(String),
+    /// `init_wallet_db` failed while it provisioned the receivers. It holds upstream's migrator
+    /// error, whose description carries no seed or key.
+    Provisioning(MigratorError<Uuid, WalletMigrationError>),
     /// The wallet could not be read or written.
     Wallet(SqliteClientError),
 }
@@ -71,7 +76,7 @@ pub(crate) enum Unavailable {
     UpgradeInactive,
 }
 
-impl PqReceiversError {
+impl TpqReceiversError {
     /// The condition that does not hold when the error says the move is not available for the
     /// account, or `None` when something failed instead: the Kotlin SDK reports the former as its
     /// "not active" exception.
@@ -86,7 +91,7 @@ impl PqReceiversError {
     }
 }
 
-impl fmt::Display for PqReceiversError {
+impl fmt::Display for TpqReceiversError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::UnknownAccount => f.write_str("The wallet has no such account."),
@@ -107,7 +112,7 @@ impl fmt::Display for PqReceiversError {
     }
 }
 
-impl std::error::Error for PqReceiversError {
+impl std::error::Error for TpqReceiversError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Wallet(e) => Some(e),
@@ -116,13 +121,13 @@ impl std::error::Error for PqReceiversError {
     }
 }
 
-impl From<rusqlite::Error> for PqReceiversError {
+impl From<rusqlite::Error> for TpqReceiversError {
     fn from(e: rusqlite::Error) -> Self {
         Self::Wallet(SqliteClientError::DbError(e))
     }
 }
 
-impl From<SqliteClientError> for PqReceiversError {
+impl From<SqliteClientError> for TpqReceiversError {
     fn from(e: SqliteClientError) -> Self {
         match e {
             SqliteClientError::AccountUnknown => Self::UnknownAccount,
@@ -131,7 +136,7 @@ impl From<SqliteClientError> for PqReceiversError {
     }
 }
 
-impl From<ConditionsError<SqliteClientError>> for PqReceiversError {
+impl From<ConditionsError<SqliteClientError>> for TpqReceiversError {
     fn from(e: ConditionsError<SqliteClientError>) -> Self {
         match e {
             ConditionsError::UnknownAccount => Self::UnknownAccount,
@@ -146,16 +151,16 @@ pub(super) fn require_conditions<DbT, P>(
     db: &DbT,
     params: &P,
     account: AccountUuid,
-) -> Result<(), PqReceiversError>
+) -> Result<(), TpqReceiversError>
 where
     DbT: WalletRead<AccountId = AccountUuid, Error = SqliteClientError>,
     P: Parameters,
 {
     let conditions = quantum_safe_conditions(db, params, account)?;
     if conditions.account_origin != AccountOrigin::Seed {
-        Err(PqReceiversError::NotSeedAccount)
+        Err(TpqReceiversError::NotSeedAccount)
     } else if conditions.nu8_status != Nu8Status::Active {
-        Err(PqReceiversError::UpgradeInactive)
+        Err(TpqReceiversError::UpgradeInactive)
     } else {
         Ok(())
     }
@@ -175,7 +180,7 @@ where
 ///   returns, and it never reaches a log or an error.
 ///
 /// Outputs: `Ok(())` once the wallet holds every receiver it asks for, and the public key of each
-/// receiver it watches. Errors: any [`PqReceiversError`] variant; `SeedMismatch`
+/// receiver it watches. Errors: any [`TpqReceiversError`] variant; `SeedMismatch`
 /// also covers a `seed` that has no ZIP 32 seed fingerprint.
 ///
 /// Side effects: a first database transaction checks the conditions and the seed. Then
@@ -185,12 +190,12 @@ where
 /// provisioned by an earlier SDK build holds at index zero (#3734). The SDK already passes the
 /// seed to `init_wallet_db` whenever it opens the wallet with one, so this usually finds nothing
 /// to do. Calling it again is harmless.
-pub(crate) fn provision_pq_receivers<PDb, P, CL, R>(
+pub(crate) fn provision_tpq_receivers<PDb, P, CL, R>(
     db: &mut WalletDb<rusqlite::Connection, PDb, CL, R>,
     params: &P,
     account: AccountUuid,
     seed: SecretVec<u8>,
-) -> Result<(), PqReceiversError>
+) -> Result<(), TpqReceiversError>
 where
     PDb: Parameters + 'static,
     P: Parameters,
@@ -206,28 +211,28 @@ where
 
 /// Provisions the accounts of `seed` when the wallet is opened with it: `init_wallet_db` with the
 /// seed stores the receivers each of them lacks and registers the keys of its receivers that
-/// have none (see [`provision_pq_receivers`]).
+/// have none (see [`provision_tpq_receivers`]).
 ///
 /// Preconditions: the wallet's migrations have run.
 ///
 /// Inputs: `db` is the wallet; `seed` the seed the wallet was opened with. It is erased when this
 /// returns and never reaches a log or an error.
 ///
-/// Outputs: `Ok(())`, or `Provisioning` with upstream's description of the failure. Unlike
-/// [`provision_pq_receivers`] this checks no Quantum Safe condition: the caller decides on which
+/// Outputs: `Ok(())`, or `Provisioning` with upstream's failure. Unlike
+/// [`provision_tpq_receivers`] this checks no Quantum Safe condition: the caller decides on which
 /// networks it runs.
 ///
 /// Side effects: stores receivers and registers keys in the wallet database.
 pub(crate) fn provision_on_open<P, CL, R>(
     db: &mut WalletDb<rusqlite::Connection, P, CL, R>,
     seed: SecretVec<u8>,
-) -> Result<(), PqReceiversError>
+) -> Result<(), TpqReceiversError>
 where
     P: Parameters + 'static,
     CL: Clock + Clone + 'static,
     R: rand::Rng + Clone + 'static,
 {
-    init_wallet_db(db, Some(seed)).map_err(|e| PqReceiversError::Provisioning(e.to_string()))
+    init_wallet_db(db, Some(seed)).map_err(TpqReceiversError::Provisioning)
 }
 
 /// Fails unless `seed` is the seed `account` was derived from.
@@ -235,22 +240,22 @@ fn check_seed<DbT>(
     wdb: &DbT,
     account: AccountUuid,
     seed: &SecretVec<u8>,
-) -> Result<(), PqReceiversError>
+) -> Result<(), TpqReceiversError>
 where
     DbT: WalletRead<AccountId = AccountUuid, Error = SqliteClientError>,
 {
     let derivation = match wdb
         .get_account(account)?
-        .ok_or(PqReceiversError::UnknownAccount)?
+        .ok_or(TpqReceiversError::UnknownAccount)?
         .source()
     {
         AccountSource::Derived { derivation, .. } => derivation.clone(),
-        AccountSource::Imported { .. } => return Err(PqReceiversError::NotSeedAccount),
+        AccountSource::Imported { .. } => return Err(TpqReceiversError::NotSeedAccount),
     };
     if SeedFingerprint::from_seed(seed.expose_secret()).as_ref()
         != Some(derivation.seed_fingerprint())
     {
-        return Err(PqReceiversError::SeedMismatch);
+        return Err(TpqReceiversError::SeedMismatch);
     }
     Ok(())
 }
@@ -296,18 +301,18 @@ pub(crate) fn index_zero_key_registered(
 /// - `account`: the account.
 ///
 /// Outputs: `Ok(Some(address))`, or `Ok(None)` when the wallet holds no receiver it can issue
-/// because [`provision_pq_receivers`] has not stored the account's receivers. Errors:
+/// because [`provision_tpq_receivers`] has not stored the account's receivers. Errors:
 /// `UnknownAccount`, `NotSeedAccount`, `UpgradeInactive` or `Wallet` of
-/// [`PqReceiversError`].
+/// [`TpqReceiversError`].
 ///
 /// Side effects: when no post-quantum address is issued yet and a stored receiver can be issued,
 /// records it as issued at the chain tip, in the same database transaction as the read. Later
 /// calls return that address again.
-pub(crate) fn pq_address<PDb, P, CL, R>(
+pub(crate) fn tpq_address<PDb, P, CL, R>(
     db: &mut WalletDb<rusqlite::Connection, PDb, CL, R>,
     params: &P,
     account: AccountUuid,
-) -> Result<Option<UnifiedAddress>, PqReceiversError>
+) -> Result<Option<UnifiedAddress>, TpqReceiversError>
 where
     PDb: Parameters,
     P: Parameters,
@@ -323,7 +328,7 @@ where
         }
         match wdb.get_next_available_address(account, UnifiedAddressRequest::PQ_P2SH_ONLY) {
             Ok(Some((address, _))) => Ok(Some(address)),
-            Ok(None) => Err(PqReceiversError::UnknownAccount),
+            Ok(None) => Err(TpqReceiversError::UnknownAccount),
             Err(SqliteClientError::PqReceiversNotProvisioned(_)) => Ok(None),
             Err(e) => Err(e.into()),
         }

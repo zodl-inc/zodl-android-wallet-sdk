@@ -319,19 +319,19 @@ class TransactionOverviewCursorTest {
     }
 
     @Test
-    fun move_to_the_accounts_own_pq_receiver_reports_the_pq_value_received() {
+    fun move_to_the_accounts_own_tpq_receiver_reports_the_tpq_value_received() {
         val overview =
             TransactionOverviewCursor.fromRow(
-                row = unminedSendRow(expiryHeight = 2_000).copy(pqReceived = 50_000),
+                row = unminedSendRow(expiryHeight = 2_000).copy(tpqReceived = 50_000),
                 latestHeight = BlockHeight.new(1_009),
                 scannedHeight = BlockHeight.new(1_009)
             )
 
-        assertEquals(50_000L, overview.pqTransparentReceived?.value)
+        assertEquals(50_000L, overview.tpqReceived?.value)
     }
 
     @Test
-    fun ordinary_transaction_reports_no_pq_value_received() {
+    fun ordinary_transaction_reports_no_tpq_value_received() {
         val overview =
             TransactionOverviewCursor.fromRow(
                 row = unminedSendRow(expiryHeight = 2_000),
@@ -339,7 +339,7 @@ class TransactionOverviewCursorTest {
                 scannedHeight = BlockHeight.new(1_009)
             )
 
-        assertNull(overview.pqTransparentReceived)
+        assertNull(overview.tpqReceived)
     }
 
     /** A real block_time on the row is always used verbatim — the estimate is a fallback only. */

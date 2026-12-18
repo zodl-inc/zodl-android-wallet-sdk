@@ -38,7 +38,7 @@ internal object TransactionOverviewCursor {
      * from `v_transactions` by `host_read.rs`'s `listTransactions`, the same columns the SDK's
      * own `AllTransactionView` reads. Only an explicit `trust_status = 1` is trusted (that
      * view's rule); NULL (never set, or a migration-pending row) and 0 read as untrusted. A
-     * `pq_received` of 0 maps to a null [TransactionOverview.pqTransparentReceived].
+     * `pq_received` of 0 maps to a null [TransactionOverview.tpqReceived].
      *
      * @param latestHeight the engine snapshot's `chainTip` at query time (the adapter's twin of
      *   the upstream SDK folding `processor.networkHeight` into the flow,
@@ -121,7 +121,7 @@ internal object TransactionOverviewCursor {
             // (backend-lib, not the external slipstream-core crate) — see that file's 2026-08-03
             // doc update.
             zip318Kind = Zip318Kind.new(row.zip318Kind),
-            pqTransparentReceived = row.pqReceived.takeIf { it > 0 }?.let(::Zatoshi)
+            tpqReceived = row.tpqReceived.takeIf { it > 0 }?.let(::Zatoshi)
         )
     }
 }

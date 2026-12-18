@@ -215,8 +215,8 @@ internal fun Throwable.asSeedSpendException(): TransactionEncoderException? =
         when (it.reason) {
             SeedSpendException.SEED_MISMATCH -> TransactionEncoderException.SeedMismatchException(it)
             SeedSpendException.NO_SEED_DERIVATION -> TransactionEncoderException.AccountNotSeedDerivedException(it)
-            SeedSpendException.PQ_KEY_UNAVAILABLE -> TransactionEncoderException.PqSpendingKeyUnavailableException(it)
-            SeedSpendException.PQ_SIGNING_FAILED -> TransactionEncoderException.PqSigningFailedException(it)
+            SeedSpendException.TPQ_KEY_UNAVAILABLE -> TransactionEncoderException.TPQSpendingKeyUnavailableException(it)
+            SeedSpendException.TPQ_SIGNING_FAILED -> TransactionEncoderException.TPQSigningFailedException(it)
             else -> null
         }
     }

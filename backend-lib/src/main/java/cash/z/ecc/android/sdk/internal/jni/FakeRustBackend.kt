@@ -268,7 +268,7 @@ class FakeRustBackend(
         error("Intentionally not implemented in mocked FakeRustBackend implementation.")
     }
 
-    override fun isPqTransparentAddr(addr: String): Boolean =
+    override fun isTPQAddr(addr: String): Boolean =
         error("Intentionally not implemented in mocked FakeRustBackend implementation.")
 
     override fun canReceiveMemo(addr: String): Boolean =
@@ -286,25 +286,25 @@ class FakeRustBackend(
         error("Intentionally not implemented in mocked FakeRustBackend implementation.")
     }
 
-    override suspend fun provisionPqReceivers(
+    override suspend fun provisionTPQReceivers(
         accountUuid: ByteArray,
         seed: ByteArray
     ) {
         error("Intentionally not implemented in mocked FakeRustBackend implementation.")
     }
 
-    override suspend fun getPqTransparentAddress(accountUuid: ByteArray): String? {
+    override suspend fun getTPQAddress(accountUuid: ByteArray): String? {
         error("Intentionally not implemented in mocked FakeRustBackend implementation.")
     }
 
-    override suspend fun proposePqMove(
+    override suspend fun proposeTPQMove(
         accountUuid: ByteArray,
         draws: LongArray
     ): ProposalUnsafe {
         error("Intentionally not implemented in mocked FakeRustBackend implementation.")
     }
 
-    override suspend fun getPqMoveFee(
+    override suspend fun getTPQMoveFee(
         accountUuid: ByteArray,
         draws: LongArray
     ): Long {
@@ -365,7 +365,7 @@ class FakeRustBackend(
         error("Intentionally not implemented yet.")
     }
 
-    override suspend fun notifyPqHistoryChecked(
+    override suspend fun notifyTPQHistoryChecked(
         lookupAddress: String,
         startHeight: Long,
         endHeight: Long

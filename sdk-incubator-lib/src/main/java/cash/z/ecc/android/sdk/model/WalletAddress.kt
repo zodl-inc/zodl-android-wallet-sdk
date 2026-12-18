@@ -56,7 +56,7 @@ sealed class WalletAddress(
      * one-time migration of funds to a quantum-safe pool. Core does not validate or derive these yet, so for now
      * this only wraps the encoded string.
      */
-    class PqTransparent private constructor(
+    class TPQ private constructor(
         address: String
     ) : WalletAddress(address) {
         companion object {
@@ -64,7 +64,7 @@ sealed class WalletAddress(
              * Wraps [address] without validation. Pending core support: validate through the Rust backend once core
              * supports PQ transparent addresses.
              */
-            suspend fun new(address: String): PqTransparent = PqTransparent(address)
+            suspend fun new(address: String): TPQ = TPQ(address)
         }
     }
 

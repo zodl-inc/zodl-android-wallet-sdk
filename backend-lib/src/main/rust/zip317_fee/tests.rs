@@ -119,10 +119,10 @@ fn the_fees_fit_the_jni_return_type() {
 /// actions before NU8: 265,000 zatoshis before ZIP 2009 and 53,000 from it, on both networks. Both
 /// heights are before the NU8 activation height of either network.
 #[test]
-fn the_pq_coin_spend_fee_is_53_logical_actions() {
+fn the_tpq_coin_spend_fee_is_53_logical_actions() {
     for (network, before, from) in heights_around_the_reduction() {
         let fee = |height| {
-            pq_coin_spend_fee(&network, height)
+            tpq_coin_spend_fee(&network, height)
                 .expect("the fee is computable")
                 .into_u64()
         };
@@ -142,13 +142,13 @@ fn the_pq_coin_spend_fee_is_53_logical_actions() {
 /// byte, against 160 legacy input bytes per logical action: the 7,903-byte single-key input counts
 /// as 10 logical actions, so the coin costs 10,000 zatoshis, and 53 actions at the block before.
 #[test]
-fn the_pq_coin_spend_fee_is_10_logical_actions_from_nu8() {
+fn the_tpq_coin_spend_fee_is_10_logical_actions_from_nu8() {
     for network in [Network::MainNetwork, Network::TestNetwork] {
         let nu8 = network
             .activation_height(NetworkUpgrade::Nu8)
             .expect("NU8 has an activation height on both networks");
         let fee = |height| {
-            pq_coin_spend_fee(&network, height)
+            tpq_coin_spend_fee(&network, height)
                 .expect("the fee is computable")
                 .into_u64()
         };
@@ -156,4 +156,18 @@ fn the_pq_coin_spend_fee_is_10_logical_actions_from_nu8() {
         assert_eq!(fee(nu8), 10 * marginal_fee_zatoshis(&network, nu8));
         assert_eq!(fee(nu8 - 1), 53 * marginal_fee_zatoshis(&network, nu8 - 1));
     }
+}
+
+/// A target height that is not a block height fails with the typed error, which names it.
+#[test]
+fn a_target_height_that_is_not_a_block_height_is_named() {
+    for invalid in [-1, i64::from(u32::MAX) + 1] {
+        let error = target_height_from_jni(invalid).unwrap_err();
+        assert_eq!(error, InvalidTargetHeight(invalid));
+        assert!(error.to_string().contains(&invalid.to_string()), "{error}");
+    }
+    assert_eq!(
+        target_height_from_jni(3_685_000),
+        Ok(BlockHeight::from_u32(3_685_000))
+    );
 }

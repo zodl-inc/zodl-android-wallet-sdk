@@ -42,15 +42,15 @@ class Zip317Test {
      */
     @Test
     @SmallTest
-    fun pqCoinSpendFeeIsFiftyThreeLogicalActions() =
+    fun tpqCoinSpendFeeIsFiftyThreeLogicalActions() =
         runTest {
             for ((network, reduction) in REDUCTION_HEIGHTS) {
-                assertEquals(Zatoshi(265_000), Zip317.pqCoinSpendFee(network, BlockHeight.new(reduction - 1)))
-                assertEquals(Zatoshi(53_000), Zip317.pqCoinSpendFee(network, BlockHeight.new(reduction)))
+                assertEquals(Zatoshi(265_000), Zip317.tpqCoinSpendFee(network, BlockHeight.new(reduction - 1)))
+                assertEquals(Zatoshi(53_000), Zip317.tpqCoinSpendFee(network, BlockHeight.new(reduction)))
                 for (height in listOf(BlockHeight.new(reduction - 1), BlockHeight.new(reduction))) {
                     assertEquals(
-                        Zatoshi(PQ_COIN_SPEND_LOGICAL_ACTIONS * Zip317.marginalFee(network, height).value),
-                        Zip317.pqCoinSpendFee(network, height)
+                        Zatoshi(TPQ_COIN_SPEND_LOGICAL_ACTIONS * Zip317.marginalFee(network, height).value),
+                        Zip317.tpqCoinSpendFee(network, height)
                     )
                 }
             }
@@ -62,20 +62,20 @@ class Zip317Test {
      */
     @Test
     @SmallTest
-    fun pqCoinSpendFeeIsTenLogicalActionsFromNu8() =
+    fun tpqCoinSpendFeeIsTenLogicalActionsFromNu8() =
         runTest {
             RustBackend.loadLibrary()
             for (network in listOf(ZcashNetwork.Mainnet, ZcashNetwork.Testnet)) {
                 val nu8 = assertNotNull(network.nu8ActivationHeight, network.networkName)
                 val before = BlockHeight.new(nu8.value - 1)
-                assertEquals(Zatoshi(10_000), Zip317.pqCoinSpendFee(network, nu8), network.networkName)
+                assertEquals(Zatoshi(10_000), Zip317.tpqCoinSpendFee(network, nu8), network.networkName)
                 assertEquals(
-                    Zatoshi(NU8_PQ_COIN_SPEND_LOGICAL_ACTIONS * Zip317.marginalFee(network, nu8).value),
-                    Zip317.pqCoinSpendFee(network, nu8)
+                    Zatoshi(NU8_TPQ_COIN_SPEND_LOGICAL_ACTIONS * Zip317.marginalFee(network, nu8).value),
+                    Zip317.tpqCoinSpendFee(network, nu8)
                 )
                 assertEquals(
-                    Zatoshi(PQ_COIN_SPEND_LOGICAL_ACTIONS * Zip317.marginalFee(network, before).value),
-                    Zip317.pqCoinSpendFee(network, before)
+                    Zatoshi(TPQ_COIN_SPEND_LOGICAL_ACTIONS * Zip317.marginalFee(network, before).value),
+                    Zip317.tpqCoinSpendFee(network, before)
                 )
             }
         }
@@ -91,10 +91,10 @@ class Zip317Test {
 
     private companion object {
         /** The logical actions of one single-key PQ input and one P2PKH output under ZIP 317 before NU8. */
-        const val PQ_COIN_SPEND_LOGICAL_ACTIONS = 53L
+        const val TPQ_COIN_SPEND_LOGICAL_ACTIONS = 53L
 
         /** The logical actions of the same spend under ZIP 317 Revision 3, from NU8. */
-        const val NU8_PQ_COIN_SPEND_LOGICAL_ACTIONS = 10L
+        const val NU8_TPQ_COIN_SPEND_LOGICAL_ACTIONS = 10L
 
         /** The height from which ZIP 2009 applies on each network. */
         val REDUCTION_HEIGHTS =

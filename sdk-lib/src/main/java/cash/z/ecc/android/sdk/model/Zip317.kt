@@ -43,10 +43,10 @@ object Zip317 {
      * library on a background dispatcher, and an unknown network or a height outside the range of block heights
      * throws from the Rust backend.
      */
-    suspend fun pqCoinSpendFee(
+    suspend fun tpqCoinSpendFee(
         network: ZcashNetwork,
         targetHeight: BlockHeight
-    ): Zatoshi = Zatoshi(RustZip317.pqCoinSpendFee(network.id, targetHeight.value))
+    ): Zatoshi = Zatoshi(RustZip317.tpqCoinSpendFee(network.id, targetHeight.value))
 
     /**
      * The ZIP 317 marginal fee before ZIP 2009: 5,000 zatoshi. Transactions now pay less per logical action on

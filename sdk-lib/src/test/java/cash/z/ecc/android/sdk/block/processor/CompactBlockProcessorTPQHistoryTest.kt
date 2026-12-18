@@ -42,7 +42,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
-private const val PQ_LOOKUP_ADDRESS = "utest1pqonly"
+private const val TPQ_LOOKUP_ADDRESS = "utest1pqonly"
 
 private const val START_HEIGHT = 3_000_000L
 
@@ -55,10 +55,10 @@ private const val STORED_TRANSACTION_COUNT = 5L
  * response in the backend's order before it reports the request checked, and never fails the sync because the server
  * cannot answer it.
  */
-class CompactBlockProcessorPqHistoryTest {
+class CompactBlockProcessorTPQHistoryTest {
     private val request =
         TransactionDataRequest.TransactionsInvolvingAddress(
-            address = PQ_LOOKUP_ADDRESS,
+            address = TPQ_LOOKUP_ADDRESS,
             startHeight = BlockHeight(START_HEIGHT),
             endHeight = BlockHeight(END_HEIGHT),
             requestAt = null,
@@ -119,7 +119,7 @@ class CompactBlockProcessorPqHistoryTest {
             val results = enhance()
 
             assertEquals(listOf<SyncingResult>(SyncingResult.EnhanceSuccess), results)
-            verify(backend, never()).notifyPqHistoryChecked(request)
+            verify(backend, never()).notifyTPQHistoryChecked(request)
         }
 
     @Test
@@ -132,14 +132,14 @@ class CompactBlockProcessorPqHistoryTest {
             `when`(backend.orderForStorage(stored)).thenReturn(stored)
             `when`(backend.decryptAndStoreTransaction(funding.data, BlockHeight(START_HEIGHT + 1)))
                 .thenReturn(FirstClassByteArray(byteArrayOf(1)))
-            `when`(backend.notifyPqHistoryChecked(request)).thenReturn(true)
+            `when`(backend.notifyTPQHistoryChecked(request)).thenReturn(true)
             serverAnswers(flowOf(funding))
 
             val results = enhance()
 
             assertEquals(listOf<SyncingResult>(SyncingResult.EnhanceSuccess), results)
             verify(backend).decryptAndStoreTransaction(funding.data, BlockHeight(START_HEIGHT + 1))
-            verify(backend).notifyPqHistoryChecked(request)
+            verify(backend).notifyTPQHistoryChecked(request)
         }
 
     @Test
@@ -154,7 +154,7 @@ class CompactBlockProcessorPqHistoryTest {
                 .thenReturn(FirstClassByteArray(byteArrayOf(1)))
             `when`(backend.decryptAndStoreTransaction(spend.data, BlockHeight(START_HEIGHT + 1)))
                 .thenReturn(FirstClassByteArray(byteArrayOf(2)))
-            `when`(backend.notifyPqHistoryChecked(request)).thenReturn(true)
+            `when`(backend.notifyTPQHistoryChecked(request)).thenReturn(true)
             serverAnswers(flowOf(spend, funding))
 
             val results = enhance()
@@ -163,7 +163,7 @@ class CompactBlockProcessorPqHistoryTest {
             val order = inOrder(backend)
             order.verify(backend).decryptAndStoreTransaction(funding.data, BlockHeight(START_HEIGHT + 1))
             order.verify(backend).decryptAndStoreTransaction(spend.data, BlockHeight(START_HEIGHT + 1))
-            order.verify(backend).notifyPqHistoryChecked(request)
+            order.verify(backend).notifyTPQHistoryChecked(request)
         }
 
     @Test
@@ -181,7 +181,7 @@ class CompactBlockProcessorPqHistoryTest {
 
             assertTrue(results.any { it is SyncingResult.EnhanceFailed })
             assertEquals(SyncingResult.EnhanceSuccess, results.last())
-            verify(backend, never()).notifyPqHistoryChecked(request)
+            verify(backend, never()).notifyTPQHistoryChecked(request)
         }
 
     @Test
@@ -189,18 +189,18 @@ class CompactBlockProcessorPqHistoryTest {
         runBlocking {
             `when`(backend.transactionDataRequests()).thenReturn(listOf(request))
             `when`(backend.orderForStorage(emptyList())).thenReturn(emptyList())
-            `when`(backend.notifyPqHistoryChecked(request)).thenReturn(true)
+            `when`(backend.notifyTPQHistoryChecked(request)).thenReturn(true)
             serverAnswers(emptyFlow())
 
             val results = enhance()
 
             assertEquals(listOf<SyncingResult>(SyncingResult.EnhanceSuccess), results)
             verify(downloader, times(1)).getTAddressTransactions(
-                transparentAddress = PQ_LOOKUP_ADDRESS,
+                transparentAddress = TPQ_LOOKUP_ADDRESS,
                 blockHeightRange = BlockHeight(START_HEIGHT)..BlockHeight(END_HEIGHT - 1),
                 serviceMode = ServiceMode.Direct
             )
-            verify(backend, times(1)).notifyPqHistoryChecked(request)
+            verify(backend, times(1)).notifyTPQHistoryChecked(request)
         }
 
     @Test
@@ -209,10 +209,10 @@ class CompactBlockProcessorPqHistoryTest {
             val piece = request.copy(endHeight = BlockHeight(START_HEIGHT + 10))
             `when`(backend.transactionDataRequests()).thenReturn(listOf(request))
             `when`(backend.orderForStorage(emptyList())).thenReturn(emptyList())
-            `when`(backend.notifyPqHistoryChecked(piece)).thenReturn(true)
+            `when`(backend.notifyTPQHistoryChecked(piece)).thenReturn(true)
             server = { range ->
                 if (range.endInclusive.value - range.start.value + 1 > 10) {
-                    tinyTransactions(PQ_HISTORY_MAX_REPLY_TRANSACTIONS + 1)
+                    tinyTransactions(TPQ_HISTORY_MAX_REPLY_TRANSACTIONS + 1)
                 } else {
                     emptyFlow()
                 }
@@ -230,25 +230,25 @@ class CompactBlockProcessorPqHistoryTest {
                 asked,
                 "the 41 blocks, then their first 20, then their first 10"
             )
-            verify(backend).notifyPqHistoryChecked(piece)
-            verify(backend, never()).notifyPqHistoryChecked(request)
+            verify(backend).notifyTPQHistoryChecked(piece)
+            verify(backend, never()).notifyTPQHistoryChecked(request)
         }
 
     @Test
     fun a_long_request_is_fetched_as_consecutive_windows_in_one_cycle(): Unit =
         runBlocking {
-            val chain = PqHistoryChain(end = START_HEIGHT + 1_000)
+            val chain = TPQHistoryChain(end = START_HEIGHT + 1_000)
 
             assertEquals(listOf<SyncingResult>(SyncingResult.EnhanceSuccess), enhance(chain.backend))
 
-            val windows = (0 until 9).map { START_HEIGHT + it * PQ_HISTORY_WINDOW_BLOCKS }
+            val windows = (0 until 9).map { START_HEIGHT + it * TPQ_HISTORY_WINDOW_BLOCKS }
             assertEquals(
-                windows.map { BlockHeight(it)..BlockHeight(minOf(it + PQ_HISTORY_WINDOW_BLOCKS, chain.end) - 1) },
+                windows.map { BlockHeight(it)..BlockHeight(minOf(it + TPQ_HISTORY_WINDOW_BLOCKS, chain.end) - 1) },
                 asked,
                 "consecutive windows, each from where librustzcash says the history was last checked"
             )
             assertEquals(
-                windows.map { BlockHeight(it) to BlockHeight(minOf(it + PQ_HISTORY_WINDOW_BLOCKS, chain.end)) },
+                windows.map { BlockHeight(it) to BlockHeight(minOf(it + TPQ_HISTORY_WINDOW_BLOCKS, chain.end)) },
                 chain.notified,
                 "each window is recorded, in order"
             )
@@ -258,8 +258,8 @@ class CompactBlockProcessorPqHistoryTest {
     @Test
     fun a_failed_round_stops_the_rounds_and_keeps_the_windows_before_it(): Unit =
         runBlocking {
-            val failingStart = START_HEIGHT + 2 * PQ_HISTORY_WINDOW_BLOCKS
-            val chain = PqHistoryChain(end = START_HEIGHT + 1_000)
+            val failingStart = START_HEIGHT + 2 * TPQ_HISTORY_WINDOW_BLOCKS
+            val chain = TPQHistoryChain(end = START_HEIGHT + 1_000)
             server = { range ->
                 if (range.start.value == failingStart) {
                     flow {
@@ -285,20 +285,20 @@ class CompactBlockProcessorPqHistoryTest {
     fun the_rounds_of_one_cycle_are_capped(): Unit =
         runBlocking {
             val rounds = 500
-            val chain = PqHistoryChain(end = START_HEIGHT + (rounds + 10L) * PQ_HISTORY_WINDOW_BLOCKS)
+            val chain = TPQHistoryChain(end = START_HEIGHT + (rounds + 10L) * TPQ_HISTORY_WINDOW_BLOCKS)
 
             enhance(chain.backend)
 
             assertEquals(rounds, asked.size)
             assertEquals(rounds, chain.notified.size)
-            assertEquals(START_HEIGHT + rounds.toLong() * PQ_HISTORY_WINDOW_BLOCKS, chain.historyEnd)
+            assertEquals(START_HEIGHT + rounds.toLong() * TPQ_HISTORY_WINDOW_BLOCKS, chain.historyEnd)
         }
 
     /**
      * A backend whose receiver's history librustzcash requests from where it was last checked up to [end], as
      * `history_requests` does since zcash/librustzcash#3735; a notified piece that starts there advances it.
      */
-    private class PqHistoryChain(
+    private class TPQHistoryChain(
         val end: Long
     ) {
         var historyEnd = START_HEIGHT
@@ -312,7 +312,7 @@ class CompactBlockProcessorPqHistoryTest {
                     "getNetwork" -> ZcashNetwork.Testnet
                     "transactionDataRequests" -> listOfNotNull(pending())
                     "orderForStorage" -> invocation.getArgument<List<RawTransaction>>(0)
-                    "notifyPqHistoryChecked" -> notify(invocation.getArgument(0))
+                    "notifyTPQHistoryChecked" -> notify(invocation.getArgument(0))
                     else -> RETURNS_DEFAULTS.answer(invocation)
                 }
             }
@@ -322,7 +322,7 @@ class CompactBlockProcessorPqHistoryTest {
                 null
             } else {
                 TransactionDataRequest.TransactionsInvolvingAddress(
-                    address = PQ_LOOKUP_ADDRESS,
+                    address = TPQ_LOOKUP_ADDRESS,
                     startHeight = BlockHeight(historyEnd),
                     endHeight = BlockHeight(end),
                     requestAt = null,
@@ -351,15 +351,15 @@ class CompactBlockProcessorPqHistoryTest {
                 stored = it.getArgument<List<RawTransaction>>(0).size
                 emptyList<RawTransaction>()
             }
-            `when`(backend.notifyPqHistoryChecked(oneBlock)).thenReturn(true)
-            server = { tinyTransactions(PQ_HISTORY_MAX_REPLY_TRANSACTIONS + 1) }
+            `when`(backend.notifyTPQHistoryChecked(oneBlock)).thenReturn(true)
+            server = { tinyTransactions(TPQ_HISTORY_MAX_REPLY_TRANSACTIONS + 1) }
 
             val results = enhance()
 
             assertEquals(listOf<SyncingResult>(SyncingResult.EnhanceSuccess), results)
             assertEquals(listOf(BlockHeight(START_HEIGHT)..BlockHeight(START_HEIGHT)), asked)
-            assertEquals(PQ_HISTORY_MAX_REPLY_TRANSACTIONS + 1, stored, "the whole reply is ordered for storage")
-            verify(backend).notifyPqHistoryChecked(oneBlock)
+            assertEquals(TPQ_HISTORY_MAX_REPLY_TRANSACTIONS + 1, stored, "the whole reply is ordered for storage")
+            verify(backend).notifyTPQHistoryChecked(oneBlock)
         }
 
     @Test
@@ -381,7 +381,7 @@ class CompactBlockProcessorPqHistoryTest {
                 asked,
                 "a byte overflow is not split"
             )
-            verify(backend, never()).notifyPqHistoryChecked(twoBlocks)
+            verify(backend, never()).notifyTPQHistoryChecked(twoBlocks)
             verify(backend, never()).orderForStorage(emptyList())
         }
 
@@ -389,15 +389,18 @@ class CompactBlockProcessorPqHistoryTest {
     fun every_transaction_is_charged_at_least_the_minimum_size(): Unit =
         runBlocking {
             val limits =
-                PqHistoryReplyLimits(
+                TPQHistoryReplyLimits(
                     transactions = 10,
-                    transactionBytes = PQ_HISTORY_MIN_TRANSACTION_BYTES,
-                    bytesPerBlock = 2L * PQ_HISTORY_MIN_TRANSACTION_BYTES
+                    transactionBytes = TPQ_HISTORY_MIN_TRANSACTION_BYTES,
+                    bytesPerBlock = 2L * TPQ_HISTORY_MIN_TRANSACTION_BYTES
                 )
 
-            assertEquals(2, (tinyTransactions(2).collectWithin(limits, 1) as PqHistoryReply.Complete).transactions.size)
             assertEquals(
-                PqHistoryReply.TooManyBytes,
+                2,
+                (tinyTransactions(2).collectWithin(limits, 1) as TPQHistoryReply.Complete).transactions.size
+            )
+            assertEquals(
+                TPQHistoryReply.TooManyBytes,
                 tinyTransactions(3).collectWithin(limits, 1),
                 "three 1-byte transactions count as 60 bytes"
             )
@@ -406,11 +409,11 @@ class CompactBlockProcessorPqHistoryTest {
     @Test
     fun a_transaction_larger_than_a_block_takes_the_reply_past_the_limits(): Unit =
         runBlocking {
-            val oversized = mined(ByteArray(PQ_HISTORY_MAX_TRANSACTION_BYTES + 1), START_HEIGHT)
+            val oversized = mined(ByteArray(TPQ_HISTORY_MAX_TRANSACTION_BYTES + 1), START_HEIGHT)
 
             assertEquals(
-                PqHistoryReply.TooManyBytes,
-                flowOf(oversized).collectWithin(PqHistoryReplyLimits.DEFAULT, 1)
+                TPQHistoryReply.TooManyBytes,
+                flowOf(oversized).collectWithin(TPQHistoryReplyLimits.DEFAULT, 1)
             )
         }
 
@@ -423,7 +426,7 @@ class CompactBlockProcessorPqHistoryTest {
     private suspend fun serverAnswers(response: Flow<RawTransactionUnsafe>) {
         `when`(
             downloader.getTAddressTransactions(
-                transparentAddress = PQ_LOOKUP_ADDRESS,
+                transparentAddress = TPQ_LOOKUP_ADDRESS,
                 blockHeightRange = BlockHeight(START_HEIGHT)..BlockHeight(END_HEIGHT - 1),
                 serviceMode = ServiceMode.Direct
             )

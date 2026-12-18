@@ -7,25 +7,36 @@ import kotlin.test.assertEquals
 
 class AccountBalanceTest {
     @Test
-    fun maps_the_pq_transparent_balance_apart_from_unshielded() {
-        val balance = AccountBalance.new(jniBalance(unshielded = 50_000, pqSpendable = 70_000, pqPending = 3_000))
+    fun maps_the_tpq_balance_apart_from_unshielded() {
+        val balance = AccountBalance.new(jniBalance(unshielded = 50_000, tpqSpendable = 70_000, tpqPending = 3_000))
 
         assertEquals(Zatoshi(50_000), balance.unshielded)
-        assertEquals(PqTransparentBalance(spendable = Zatoshi(70_000), pending = Zatoshi(3_000)), balance.pqTransparent)
-        assertEquals(Zatoshi(73_000), balance.pqTransparent.total)
+        assertEquals(TPQBalance(spendable = Zatoshi(70_000), pending = Zatoshi(3_000)), balance.tpq)
+        assertEquals(Zatoshi(73_000), balance.tpq.total)
     }
 
     @Test
-    fun an_account_without_pq_coins_has_a_zero_pq_transparent_balance() {
-        val balance = AccountBalance.new(jniBalance(unshielded = 50_000, pqSpendable = 0, pqPending = 0))
+    fun an_account_without_tpq_coins_has_a_zero_tpq_balance() {
+        val balance = AccountBalance.new(jniBalance(unshielded = 50_000, tpqSpendable = 0, tpqPending = 0))
 
         assertEquals(Zatoshi(50_000), balance.unshielded)
-        assertEquals(PqTransparentBalance.ZERO, balance.pqTransparent)
+        assertEquals(TPQBalance.ZERO, balance.tpq)
+    }
+
+    @Test
+    fun maps_the_spendable_part_of_the_unshielded_balance() {
+        val balance =
+            AccountBalance.new(
+                jniBalance(unshielded = 50_000, tpqSpendable = 0, tpqPending = 0, unshieldedSpendable = 20_000)
+            )
+
+        assertEquals(Zatoshi(50_000), balance.unshielded)
+        assertEquals(Zatoshi(20_000), balance.unshieldedSpendable)
     }
 
     @Test
     fun maps_the_shielded_pools() {
-        val balance = AccountBalance.new(jniBalance(unshielded = 0, pqSpendable = 0, pqPending = 0))
+        val balance = AccountBalance.new(jniBalance(unshielded = 0, tpqSpendable = 0, tpqPending = 0))
 
         assertEquals(WalletBalance(Zatoshi(1), Zatoshi(2), Zatoshi(3), Zatoshi(4)), balance.sapling)
         assertEquals(WalletBalance(Zatoshi(5), Zatoshi(6), Zatoshi(7), Zatoshi(8)), balance.orchard)
@@ -34,8 +45,9 @@ class AccountBalanceTest {
 
     private fun jniBalance(
         unshielded: Long,
-        pqSpendable: Long,
-        pqPending: Long
+        tpqSpendable: Long,
+        tpqPending: Long,
+        unshieldedSpendable: Long = unshielded
     ) = JniAccountBalance(
         accountUuid = ByteArray(JNI_ACCOUNT_UUID_BYTES_SIZE),
         saplingVerifiedBalance = 1,
@@ -51,8 +63,8 @@ class AccountBalanceTest {
         ironwoodValuePending = 11,
         ironwoodLockedBalance = 12,
         unshieldedBalance = unshielded,
-        unshieldedSpendable = unshielded,
-        pqTransparentSpendable = pqSpendable,
-        pqTransparentPending = pqPending
+        unshieldedSpendable = unshieldedSpendable,
+        tpqSpendable = tpqSpendable,
+        tpqPending = tpqPending
     )
 }

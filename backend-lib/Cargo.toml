@@ -69,8 +69,12 @@ zcash_client_backend = { version = "0.26", features = [
 # `import_account_hd` store the post-quantum receivers of each account the seed derives and
 # register their spending keys (zcash/librustzcash#3703, #3707).
 zcash_client_sqlite = { version = "0.24", features = ["orchard", "transparent-inputs", "pq-transparent", "unstable", "serde"] }
+# Names the migrator error `zcash_client_sqlite::wallet::init::init_wallet_db` returns
+# (`quantum_safe::receivers::TpqReceiversError::Provisioning`). The requirement matches the
+# `schemerz` that `zcash_client_sqlite` 0.24 already resolves, so this adds no second copy.
+schemerz = "0.3"
 # `pq-transparent`: ZIP 333 derivation of post-quantum keys from the seed and the `SeedPqSigner`
-# that spends the account's post-quantum coins (`quantum_safe::pq_spend`).
+# that spends the account's post-quantum coins (`quantum_safe::tpq_spend`).
 zcash_keys = { version = "0.18", features = ["pq-transparent"] }
 zcash_note_encryption = "0.5.1"
 zcash_primitives = "0.32"
@@ -240,6 +244,12 @@ xz2 = { version = "0.1", features = ["static"] }
 # the same release moved to the NU8 librustzcash releases from a zodl-inc branch. 5.3.0 replaces
 # 5.2.0-rc.2, which only accepted NU6.3 and so rejected the note selection for any round whose snapshot
 # is after NU7 activation ("zcash voting only supports Ironwood / NU6.3 shielded voting notes").
+#
+# WARNING: the fork reuses a version crates.io already serves for the NU7 generation. Removing the
+# `zcash_voting` patch entry does not fail the build: cargo takes the crates.io 5.3.0 and silently
+# links a second librustzcash generation (`zcash_protocol` 0.11 beside 0.12). The voting patch
+# entries come out together, only once NU8-based releases exist under new version numbers, and
+# `cargo tree -d` must show no duplicated `zcash_*` crate afterwards.
 zcash_voting = { version = "=5.3.0", default-features = false, features = ["lrz"] }
 
 # The delegation-submission signing recipe (voting/delegation.rs) derives the account
@@ -309,6 +319,12 @@ ur-registry = { git = "https://github.com/KeystoneHQ/keystone-sdk-rust", package
 # the SDK drives its own transport. It resolves against this crate's `pczt`/`orchard`/
 # `zcash_transparent`/`zcash_protocol`/`zip32`/`secp256k1` family without a second copy of any of
 # them — verify with `cargo tree -d -e normal` after a version change.
+#
+# WARNING: the fork reuses a version crates.io already serves for the NU7 generation. Removing the
+# `pczt_ledger` patch entry does not fail the build: cargo takes the crates.io 0.1.0-pre.0 and
+# silently links a second librustzcash generation (the `pczt` 0.10 and `zcash_protocol` 0.11
+# pre-releases beside 0.11 and 0.12). Remove the entry only once an NU8-based release exists under a new version
+# number, and check `cargo tree -d` afterwards.
 pczt_ledger = "=0.1.0-pre.0"
 
 # Android-only logcat backend for the `slipstream` module's tracing setup (used only under
@@ -407,7 +423,7 @@ crate-type = ["staticlib", "cdylib"]
 #
 # zodl-slipstream 0.8.0 lives in the private zodl-inc/slipstream-internal repository, fetched over
 # SSH (moved to the librustzcash 0.26.0 releases by slipstream-internal PR #126, MOB-2963, pinned
-# at that PR's merge commit; its persistence facades forward
+# at that PR's merge commit into the repository's `feature/nu8` branch, not `main`; its persistence facades forward
 # `WalletRead::get_pq_spending_key_origins` and the `SpendPurpose` of `get_received_outputs`, and it
 # reads a GetLightdInfo `Unimplemented` reply as no post-quantum support). Cargo resolves every patch source and the lockfile pins it whatever
 # features are on, so every build of backend-lib needs a GitHub SSH key with access to that
@@ -415,7 +431,8 @@ crate-type = ["staticlib", "cdylib"]
 zodl-slipstream = { git = "ssh://git@github.com/zodl-inc/slipstream-internal.git", rev = "4bd5303cd1ae18d620a886c627c5d19ad726add2" }
 # pczt-ledger with the firmware pin at Zcash app v3.12.0 (the user-address and destination-account
 # output extensions and the ZeroValuedOutputNotReviewed refusal), moved to pczt 0.11 by pczt-ledger
-# PR #42 (MOB-2959/MOB-2962), pinned at that PR's merge commit. Its signer passes the network the PCZT's coin type
+# PR #42 (MOB-2959/MOB-2962), pinned at that PR's merge commit into the repository's `feature/nu8`
+# branch, not `main`. Its signer passes the network the PCZT's coin type
 # names.
 pczt_ledger = { git = "https://github.com/zodl-inc/pczt-ledger", rev = "10ed9663e94cf59a080131515437e48f5e7c71d3" }
 # The voting stack: its `lrz` backend needs the voting-circuits, voting-crypto-deps and
@@ -423,9 +440,12 @@ pczt_ledger = { git = "https://github.com/zodl-inc/pczt-ledger", rev = "10ed9663
 # network the PCZT's coin type names to the pczt `Signer`, which refuses an output whose
 # `user_address` is for another network. `zcash_voting` names the other three by crates.io version
 # and patches them in its own workspace, which Cargo does not apply here, so these entries alone
-# decide which single copy of each the graph holds. All four are the heads of the forks'
-# `feature/librustzcash-nu8-pre` branches; voting-circuits is at the revision zcash_voting itself
-# patches.
+# decide which single copy of each the graph holds. Dropping any one of them silently links the
+# crates.io copy of that crate and with it a second librustzcash generation (see the warning on
+# `zcash_voting` above), so they come out together. All four revisions are on the forks'
+# `feature/librustzcash-nu8-pre` branches, not on `main`: voting-circuits and voting-crypto-deps
+# at that branch's head, which is also the revision zcash_voting itself patches; zcash_voting and
+# zakura-wallet-lib one commit behind their branch heads, which add only documentation.
 zcash_voting = { git = "https://github.com/zodl-inc/zcash_voting", rev = "ada9a5d3e978742c83ecb5dd679e8e368b6c6f97" }
 voting-circuits = { git = "https://github.com/zodl-inc/voting-circuits", rev = "c423a032c57b474617fa678a6f1e60cea901b7df" }
 voting-crypto-deps = { git = "https://github.com/zodl-inc/voting-circuits", rev = "c423a032c57b474617fa678a6f1e60cea901b7df" }

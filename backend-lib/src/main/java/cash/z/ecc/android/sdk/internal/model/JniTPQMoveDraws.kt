@@ -1,11 +1,11 @@
 package cash.z.ecc.android.sdk.internal.model
 
 /**
- * How the per-pool draws of the move to the account's own post-quantum address cross JNI to `proposePqMove` and
- * `getPqMoveFee`: one value per source pool at the indices below, each [OMITTED], [ALL] or an exact non-negative
- * amount in zatoshis. The values and the order are JNI contract with `quantum_safe::pq_move::sources_from_draws`.
+ * How the per-pool draws of the move to the account's own post-quantum address cross JNI to `proposeTPQMove` and
+ * `getTPQMoveFee`: one value per source pool at the indices below, each [OMITTED], [ALL] or an exact non-negative
+ * amount in zatoshis. The values and the order are JNI contract with `quantum_safe::tpq_move::sources_from_draws`.
  */
-object JniPqMoveDraws {
+object JniTPQMoveDraws {
     /** The pool is not a source of the move. */
     const val OMITTED = -1L
 

@@ -6,7 +6,7 @@ import cash.z.ecc.android.sdk.Synchronizer.Status
 import cash.z.ecc.android.sdk.model.AccountBalance
 import cash.z.ecc.android.sdk.model.AccountUuid
 import cash.z.ecc.android.sdk.model.PercentDecimal
-import cash.z.ecc.android.sdk.model.PqTransparentBalance
+import cash.z.ecc.android.sdk.model.TPQBalance
 import cash.z.ecc.android.sdk.model.WalletBalance
 import cash.z.ecc.android.sdk.model.Zatoshi
 import com.zodl.slipstream.model.SlipstreamAccountBalance
@@ -121,12 +121,22 @@ private fun SlipstreamPoolBalance.maskIfStale(mask: Boolean): SlipstreamPoolBala
  * The post-quantum transparent value under the same mask as the shielded pools: it counts as spendable funds, so a
  * stale tip moves its spendable part into pending, which unlike [AccountBalance.unshielded] it has a slot for.
  */
-private fun SlipstreamAccountBalance.pqTransparent(mask: Boolean): PqTransparentBalance =
+private fun SlipstreamAccountBalance.tpq(mask: Boolean): TPQBalance =
     if (!mask) {
-        PqTransparentBalance(spendable = Zatoshi(pqTransparentSpendable), pending = Zatoshi(pqTransparentPending))
+        TPQBalance(spendable = Zatoshi(tpqSpendable), pending = Zatoshi(tpqPending))
     } else {
-        PqTransparentBalance(spendable = Zatoshi(0), pending = Zatoshi(pqTransparentPending + pqTransparentSpendable))
+        TPQBalance(spendable = Zatoshi(0), pending = Zatoshi(tpqPending + tpqSpendable))
     }
+
+/**
+ * [AccountBalance.unshieldedSpendable] from the engine's figure, `null` where it is not known: while recovering, when
+ * the engine collapses every component, and while the mask is on, when the confirmations it counts are judged against
+ * an unverified tip.
+ */
+private fun SlipstreamAccountBalance.unshieldedSpendable(
+    isRecovering: Boolean,
+    mask: Boolean
+): Zatoshi? = if (isRecovering || mask) null else Zatoshi(unshieldedSpendable)
 
 /**
  * How many consecutive stale-tip ticks the mask tolerates before it fails open - 450 ticks at the
@@ -169,7 +179,8 @@ internal fun SlipstreamWalletSummary.toAccountBalances(
                 orchard = ab.orchard.maskIfStale(mask).toWalletBalance(),
                 ironwood = ab.ironwood.maskIfStale(mask).toWalletBalance(),
                 unshielded = Zatoshi(ab.unshielded),
-                pqTransparent = ab.pqTransparent(mask)
+                tpq = ab.tpq(mask),
+                unshieldedSpendable = ab.unshieldedSpendable(isRecovering, mask)
             )
     }
 }

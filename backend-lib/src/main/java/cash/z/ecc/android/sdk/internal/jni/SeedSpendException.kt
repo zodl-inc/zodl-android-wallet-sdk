@@ -27,9 +27,9 @@ class SeedSpendException(
          * A post-quantum coin of the proposal has no key the seed can sign it with: the wallet holds no spending data
          * for it, or its key is not one the seed derives.
          */
-        const val PQ_KEY_UNAVAILABLE = "pq_key_unavailable"
+        const val TPQ_KEY_UNAVAILABLE = "pq_key_unavailable"
 
         /** The post-quantum signer failed while it signed the transaction. */
-        const val PQ_SIGNING_FAILED = "pq_signing_failed"
+        const val TPQ_SIGNING_FAILED = "pq_signing_failed"
     }
 }

@@ -57,11 +57,16 @@ data class TransactionOverview(
      */
     val zip318Kind: Zip318Kind,
     /**
-     * The value this transaction paid to the account's own PQ transparent receivers, or `null` when it paid none (the
-     * Activity row "Moving to PQ Transparent"). Read from `v_transactions.pq_received`, the gross value of the PQ
-     * coins the transaction created for the account.
+     * The gross value this transaction paid to the account's own PQ transparent receivers, change included, or `null`
+     * when it paid none. Read from librustzcash's `v_transactions.pq_received`, the value of the PQ coins the
+     * transaction created for the account.
+     *
+     * It is not a marker of a move to post-quantum on its own: today a payment that spends PQ coins sends its change
+     * to a shielded pool, so only a move creates PQ coins for the account, but librustzcash can also send the
+     * transparent change of a transaction with PQ inputs to the account's PQ receiver, which would set this value on
+     * an ordinary send.
      */
-    val pqTransparentReceived: Zatoshi? = null
+    val tpqReceived: Zatoshi? = null
 ) {
     override fun toString() = "TransactionOverview"
 
@@ -103,7 +108,7 @@ data class TransactionOverview(
                 poolCrossingValue = dbTransactionOverview.poolCrossingValue,
                 isTrusted = dbTransactionOverview.isTrusted,
                 zip318Kind = dbTransactionOverview.zip318Kind,
-                pqTransparentReceived = dbTransactionOverview.pqReceived
+                tpqReceived = dbTransactionOverview.tpqReceived
             )
     }
 

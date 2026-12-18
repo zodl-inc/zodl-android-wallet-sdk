@@ -133,7 +133,7 @@ internal class AllTransactionView(
                 cursor.getColumnIndex(AllTransactionViewDefinition.COLUMN_LONG_POOL_CROSSING_VALUE)
             val trustStatusIndex = cursor.getColumnIndex(AllTransactionViewDefinition.COLUMN_BOOLEAN_TRUST_STATUS)
             val zip318KindIndex = cursor.getColumnIndex(AllTransactionViewDefinition.COLUMN_INTEGER_ZIP318_KIND)
-            val pqReceivedIndex = cursor.getColumnIndex(AllTransactionViewDefinition.COLUMN_LONG_PQ_RECEIVED)
+            val tpqReceivedIndex = cursor.getColumnIndex(AllTransactionViewDefinition.COLUMN_LONG_TPQ_RECEIVED)
 
             val netValueLong = cursor.getLong(netValueIndex)
             val isSent = netValueLong < 0
@@ -183,9 +183,9 @@ internal class AllTransactionView(
                     } else {
                         Zip318Kind.new(cursor.getIntOrNull(zip318KindIndex))
                     },
-                pqReceived =
-                    DbTransactionOverview.pqReceivedOrNull(
-                        if (pqReceivedIndex < 0) null else cursor.getLongOrNull(pqReceivedIndex)
+                tpqReceived =
+                    DbTransactionOverview.tpqReceivedOrNull(
+                        if (tpqReceivedIndex < 0) null else cursor.getLongOrNull(tpqReceivedIndex)
                     )
             )
         }
@@ -301,5 +301,5 @@ internal object AllTransactionViewDefinition {
 
     const val COLUMN_INTEGER_ZIP318_KIND = "zip318_kind" // $NON-NLS
 
-    const val COLUMN_LONG_PQ_RECEIVED = "pq_received"
+    const val COLUMN_LONG_TPQ_RECEIVED = "pq_received"
 }

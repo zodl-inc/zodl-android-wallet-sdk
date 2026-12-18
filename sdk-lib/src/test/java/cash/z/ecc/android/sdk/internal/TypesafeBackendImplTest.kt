@@ -153,25 +153,25 @@ class TypesafeBackendImplTest {
     @Test
     fun the_post_quantum_address_check_is_the_backend_answer() {
         val backend = mock(Backend::class.java)
-        `when`(backend.isPqTransparentAddr(PQ_ONLY_ADDRESS)).thenReturn(true)
-        `when`(backend.isPqTransparentAddr(ORDINARY_ADDRESS)).thenReturn(false)
+        `when`(backend.isTPQAddr(TPQ_ONLY_ADDRESS)).thenReturn(true)
+        `when`(backend.isTPQAddr(ORDINARY_ADDRESS)).thenReturn(false)
 
         val typesafe = TypesafeBackendImpl(backend)
 
-        assertTrue(typesafe.isPqTransparentAddr(PQ_ONLY_ADDRESS))
-        assertFalse(typesafe.isPqTransparentAddr(ORDINARY_ADDRESS))
+        assertTrue(typesafe.isTPQAddr(TPQ_ONLY_ADDRESS))
+        assertFalse(typesafe.isTPQAddr(ORDINARY_ADDRESS))
     }
 
     @Test
     fun the_memo_capability_check_is_the_backend_answer() {
         val backend = mock(Backend::class.java)
         `when`(backend.canReceiveMemo(ORDINARY_ADDRESS)).thenReturn(true)
-        `when`(backend.canReceiveMemo(PQ_ONLY_ADDRESS)).thenReturn(false)
+        `when`(backend.canReceiveMemo(TPQ_ONLY_ADDRESS)).thenReturn(false)
 
         val typesafe = TypesafeBackendImpl(backend)
 
         assertTrue(typesafe.canReceiveMemo(ORDINARY_ADDRESS))
-        assertFalse(typesafe.canReceiveMemo(PQ_ONLY_ADDRESS))
+        assertFalse(typesafe.canReceiveMemo(TPQ_ONLY_ADDRESS))
     }
 
     @Test
@@ -223,7 +223,7 @@ class TypesafeBackendImplTest {
         private const val OVERLAP_UFVK = "uviewtest1overlapfixture"
         private const val OVERLAP_ACCOUNT_UUID_SIZE = 16
         private const val RENAMED_ACCOUNT_NAME = "Renamed account"
-        private const val PQ_ONLY_ADDRESS = "tutest1pqonlyfixture"
+        private const val TPQ_ONLY_ADDRESS = "tutest1pqonlyfixture"
         private const val ORDINARY_ADDRESS = "utest1ordinaryfixture"
     }
 }

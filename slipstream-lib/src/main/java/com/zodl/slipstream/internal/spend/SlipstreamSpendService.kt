@@ -8,8 +8,8 @@ import cash.z.ecc.android.sdk.internal.Backend
 import cash.z.ecc.android.sdk.internal.ext.asSeedSpendException
 import cash.z.ecc.android.sdk.internal.ext.clearContents
 import cash.z.ecc.android.sdk.internal.ext.requireSingleStepForPczt
-import cash.z.ecc.android.sdk.internal.ext.toPqMoveException
 import cash.z.ecc.android.sdk.internal.ext.toProposalException
+import cash.z.ecc.android.sdk.internal.ext.toTPQMoveException
 import cash.z.ecc.android.sdk.internal.jni.SeedSpendException
 import cash.z.ecc.android.sdk.internal.transaction.MigrationTransactionMarks
 import cash.z.ecc.android.sdk.internal.transaction.submitTransaction
@@ -66,29 +66,29 @@ internal class SlipstreamSpendService(
     private val migrationMarks: MigrationTransactionMarks = MigrationTransactionMarks(null, "")
 ) {
     /**
-     * Proposes the move of [sources], already validated and encoded as [draws] (see `toJniPqMoveDraws`), to
+     * Proposes the move of [sources], already validated and encoded as [draws] (see `toJniTPQMoveDraws`), to
      * [account]'s own post-quantum receiver, with the same backend call and failure mapping as
-     * `SdkSynchronizer.proposePqMigration`.
+     * `SdkSynchronizer.proposeTPQMigration`.
      */
-    suspend fun proposePqMove(
+    suspend fun proposeTPQMove(
         account: Account,
         draws: LongArray
     ): Proposal =
         runCatchingCancellable {
-            Proposal.fromUnsafe(backend.proposePqMove(account.accountUuid.value, draws))
+            Proposal.fromUnsafe(backend.proposeTPQMove(account.accountUuid.value, draws))
         }.getOrElse {
-            throw it.toPqMoveException()
+            throw it.toTPQMoveException()
         }
 
-    /** The fee of the move [proposePqMove] would build for the same [draws], with the same failure mapping. */
-    suspend fun quotePqMoveFee(
+    /** The fee of the move [proposeTPQMove] would build for the same [draws], with the same failure mapping. */
+    suspend fun quoteTPQMoveFee(
         account: Account,
         draws: LongArray
     ): Zatoshi =
         runCatchingCancellable {
-            Zatoshi(backend.getPqMoveFee(account.accountUuid.value, draws))
+            Zatoshi(backend.getTPQMoveFee(account.accountUuid.value, draws))
         }.getOrElse {
-            throw it.toPqMoveException()
+            throw it.toTPQMoveException()
         }
 
     @Throws(

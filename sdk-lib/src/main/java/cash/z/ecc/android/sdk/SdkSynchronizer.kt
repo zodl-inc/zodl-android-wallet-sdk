@@ -34,20 +34,18 @@ import cash.z.ecc.android.sdk.internal.db.derived.DerivedDataDb
 import cash.z.ecc.android.sdk.internal.exchange.UsdExchangeRateFetcher
 import cash.z.ecc.android.sdk.internal.ext.existsSuspend
 import cash.z.ecc.android.sdk.internal.ext.requireSingleStepForPczt
-import cash.z.ecc.android.sdk.internal.ext.toPqMoveException
+import cash.z.ecc.android.sdk.internal.ext.toTPQMoveException
 import cash.z.ecc.android.sdk.internal.ext.tryNull
 import cash.z.ecc.android.sdk.internal.jni.QuantumSafeUnavailableException
 import cash.z.ecc.android.sdk.internal.jni.RustBackend
 import cash.z.ecc.android.sdk.internal.ledger.LedgerPcztSigner
 import cash.z.ecc.android.sdk.internal.ledger.TypesafeLedgerBackendImpl
 import cash.z.ecc.android.sdk.internal.model.LazyTorClient
-import cash.z.ecc.android.sdk.internal.model.QuantumSafeGate
 import cash.z.ecc.android.sdk.internal.model.TorDormantMode
 import cash.z.ecc.android.sdk.internal.model.TorHttp
 import cash.z.ecc.android.sdk.internal.model.TreeState
 import cash.z.ecc.android.sdk.internal.model.ZcashProtocol
 import cash.z.ecc.android.sdk.internal.model.ext.toBlockHeight
-import cash.z.ecc.android.sdk.internal.pqMoveSpendable
 import cash.z.ecc.android.sdk.internal.recordTrustedTransaction
 import cash.z.ecc.android.sdk.internal.repository.CompactBlockRepository
 import cash.z.ecc.android.sdk.internal.repository.DerivedDataRepository
@@ -57,6 +55,7 @@ import cash.z.ecc.android.sdk.internal.storage.preference.EncryptedPreferencePro
 import cash.z.ecc.android.sdk.internal.storage.preference.StandardPreferenceProvider
 import cash.z.ecc.android.sdk.internal.storage.preference.api.PreferenceProvider
 import cash.z.ecc.android.sdk.internal.storage.preference.keys.StandardPreferenceKeys.SDK_VERSION_OF_LAST_FIX_WITNESSES_CALL
+import cash.z.ecc.android.sdk.internal.tpqMoveSpendable
 import cash.z.ecc.android.sdk.internal.transaction.EndpointTransactionSubmitter
 import cash.z.ecc.android.sdk.internal.transaction.OutboundTransactionManager
 import cash.z.ecc.android.sdk.internal.transaction.OutboundTransactionManagerImpl
@@ -66,7 +65,7 @@ import cash.z.ecc.android.sdk.internal.transaction.SubmitPlanExecutor
 import cash.z.ecc.android.sdk.internal.transaction.TransactionEncoder
 import cash.z.ecc.android.sdk.internal.transaction.TransactionEncoderImpl
 import cash.z.ecc.android.sdk.internal.transaction.walletTipForSubmission
-import cash.z.ecc.android.sdk.internal.validatePqSources
+import cash.z.ecc.android.sdk.internal.validateTPQSources
 import cash.z.ecc.android.sdk.ledger.LedgerAccountBinding
 import cash.z.ecc.android.sdk.ledger.LedgerApduTransport
 import cash.z.ecc.android.sdk.ledger.LedgerSiblingAccount
@@ -86,7 +85,6 @@ import cash.z.ecc.android.sdk.model.ObserveFiatCurrencyResult
 import cash.z.ecc.android.sdk.model.OvkPolicy
 import cash.z.ecc.android.sdk.model.Pczt
 import cash.z.ecc.android.sdk.model.PercentDecimal
-import cash.z.ecc.android.sdk.model.PqDraw
 import cash.z.ecc.android.sdk.model.Proposal
 import cash.z.ecc.android.sdk.model.QuantumSafeConditions
 import cash.z.ecc.android.sdk.model.RawTransaction
@@ -94,6 +92,7 @@ import cash.z.ecc.android.sdk.model.RecipientAddress
 import cash.z.ecc.android.sdk.model.SdkFlags
 import cash.z.ecc.android.sdk.model.SingleUseTransparentAddress
 import cash.z.ecc.android.sdk.model.SubmitRejection
+import cash.z.ecc.android.sdk.model.TPQDraw
 import cash.z.ecc.android.sdk.model.TransactionId
 import cash.z.ecc.android.sdk.model.TransactionOutput
 import cash.z.ecc.android.sdk.model.TransactionOverview
@@ -392,7 +391,7 @@ class SdkSynchronizer private constructor(
      * funds, and [createProposedTransactions] signs them with the seed. Hardware and view-only accounts keep the
      * shielded-only policy, so their proposals never select PQ coins.
      */
-    override val supportsPqSpending: Boolean = true
+    override val supportsTPQSpending: Boolean = true
 
     override val walletBalances = processor.walletBalances.asStateFlow()
 
@@ -1272,27 +1271,19 @@ class SdkSynchronizer private constructor(
         )
 
     /**
-     * Whether the move to a post-quantum (Quantum Safe) address is available for [account]: [QuantumSafeGate] allows
-     * the move at all ([isMoveBuildable]), the account is derived from the seed, and NU8 is active at the block after
-     * the wallet's chain tip (the backend's `quantumSafeConditions`). While the move is
-     * not buildable the conditions are not read, so nothing reaches the backend. A failed read of the conditions, such
-     * as an account that is not in the wallet, is "not available".
-     *
-     * @param isMoveBuildable [QuantumSafeGate.IS_MOVE_BUILDABLE]; a parameter only so tests can turn the switch off.
+     * Whether the move to a post-quantum (Quantum Safe) address is available for [account]: the account is derived
+     * from the seed, and NU8 is active at the block after the wallet's chain tip (the backend's
+     * `quantumSafeConditions`). A failed read of the conditions, such as an account that is not in the wallet, is
+     * "not available".
      */
     @VisibleForTesting
-    internal suspend fun isQuantumSafeAvailable(
-        account: Account,
-        isMoveBuildable: Boolean = QuantumSafeGate.IS_MOVE_BUILDABLE
-    ): Boolean {
-        if (!isMoveBuildable) return false
-        return try {
+    internal suspend fun isQuantumSafeAvailable(account: Account): Boolean =
+        try {
             getQuantumSafeConditions(account).allHold
         } catch (e: RustLayerException.QuantumSafeConditionsException) {
             Twig.warn { "Unable to read the Quantum Safe conditions: ${e.cause?.let { it::class.simpleName }}" }
             false
         }
-    }
 
     /**
      * Reads the conditions from the backend's `quantumSafeConditions`. The backend's JNI failures are plain
@@ -1309,52 +1300,40 @@ class SdkSynchronizer private constructor(
         }
 
     /**
-     * Throws [TransactionEncoderException.PqMigrationNotActiveException] while the move is not available for [account]
+     * Throws [TransactionEncoderException.TPQMigrationNotActiveException] while the move is not available for [account]
      * (see [isQuantumSafeAvailable]). Otherwise the backend derives the receivers the wallet lacks from [seed] under
      * ZIP 333 and stores them atomically: a failed call stores nothing (librustzcash `pq_p2sh_receiver_request` and
      * `store_pq_p2sh_receivers`).
-     */
-    override suspend fun provisionPqReceivers(
-        account: Account,
-        seed: FirstClassByteArray
-    ) = provisionPqReceivers(account, seed, QuantumSafeGate.IS_MOVE_BUILDABLE)
-
-    /**
-     * [provisionPqReceivers] with the switch as a parameter.
      *
      * A condition that stops holding between the gate and the backend call is reported as not available, like the
      * gate itself. The backend's other JNI failures are plain `RuntimeException`s; cancellation is one too, so it is
      * rethrown first.
-     *
-     * @param isMoveBuildable [QuantumSafeGate.IS_MOVE_BUILDABLE]; a parameter only so tests can turn the switch off.
      */
-    @VisibleForTesting
     @Suppress("TooGenericExceptionCaught")
-    internal suspend fun provisionPqReceivers(
+    override suspend fun provisionTPQReceivers(
         account: Account,
-        seed: FirstClassByteArray,
-        isMoveBuildable: Boolean
+        seed: FirstClassByteArray
     ) {
-        if (!isQuantumSafeAvailable(account, isMoveBuildable)) {
-            throw TransactionEncoderException.PqMigrationNotActiveException
+        if (!isQuantumSafeAvailable(account)) {
+            throw TransactionEncoderException.TPQMigrationNotActiveException
         }
         try {
-            backend.provisionPqReceivers(account.accountUuid, seed)
+            backend.provisionTPQReceivers(account.accountUuid, seed)
         } catch (e: RuntimeException) {
             throw provisioningFailure(e)
         }
     }
 
     /**
-     * What [provisionPqReceivers] throws for a failure of the backend call: cancellation as it is, a condition that
-     * stopped holding as [TransactionEncoderException.PqMigrationNotActiveException], and everything else as
-     * [RustLayerException.ProvisionPqReceiversException].
+     * What [provisionTPQReceivers] throws for a failure of the backend call: cancellation as it is, a condition that
+     * stopped holding as [TransactionEncoderException.TPQMigrationNotActiveException], and everything else as
+     * [RustLayerException.ProvisionTPQReceiversException].
      */
     private fun provisioningFailure(e: RuntimeException): Exception =
         when (e) {
             is CancellationException -> e
-            is QuantumSafeUnavailableException -> TransactionEncoderException.PqMigrationNotActiveException
-            else -> RustLayerException.ProvisionPqReceiversException(e)
+            is QuantumSafeUnavailableException -> TransactionEncoderException.TPQMigrationNotActiveException
+            else -> RustLayerException.ProvisionTPQReceiversException(e)
         }
 
     /**
@@ -1362,28 +1341,16 @@ class SdkSynchronizer private constructor(
      * returns the account's most recently issued post-quantum-only address (librustzcash
      * `UnifiedAddressRequest::PQ_P2SH_ONLY`, ZIP 273: only the typecode 0x04 receiver, a Revision 2 address encoded
      * `tu...` on mainnet and `tutest...` on testnet), issuing the first one from the provisioned receivers when none
-     * is issued yet, or `null` before [provisionPqReceivers].
-     */
-    override suspend fun getPqTransparentAddress(account: Account): String? =
-        getPqTransparentAddress(account, QuantumSafeGate.IS_MOVE_BUILDABLE)
-
-    /**
-     * [getPqTransparentAddress] with the switch as a parameter.
+     * is issued yet, or `null` before [provisionTPQReceivers].
      *
      * A condition that stops holding between the gate and the backend call answers `null`, like the gate itself. The
      * backend's other JNI failures are plain `RuntimeException`s; cancellation is one too, so it is rethrown first.
-     *
-     * @param isMoveBuildable [QuantumSafeGate.IS_MOVE_BUILDABLE]; a parameter only so tests can turn the switch off.
      */
-    @VisibleForTesting
     @Suppress("TooGenericExceptionCaught", "SwallowedException")
-    internal suspend fun getPqTransparentAddress(
-        account: Account,
-        isMoveBuildable: Boolean
-    ): String? {
-        if (!isQuantumSafeAvailable(account, isMoveBuildable)) return null
+    override suspend fun getTPQAddress(account: Account): String? {
+        if (!isQuantumSafeAvailable(account)) return null
         return try {
-            backend.getPqTransparentAddress(account.accountUuid)
+            backend.getTPQAddress(account.accountUuid)
         } catch (e: CancellationException) {
             throw e
         } catch (e: QuantumSafeUnavailableException) {
@@ -1394,78 +1361,52 @@ class SdkSynchronizer private constructor(
     }
 
     /**
-     * Throws [TransactionEncoderException.PqMigrationNotActiveException] while the move is not available for [account]
+     * Throws [TransactionEncoderException.TPQMigrationNotActiveException] while the move is not available for [account]
      * (see [isQuantumSafeAvailable]). Otherwise checks [sources] against the account's balance in [walletBalances]
-     * ([validatePqSources]) and proposes the move through the backend's `proposePqMove` (librustzcash
+     * ([validateTPQSources]) and proposes the move through the backend's `proposeTPQMove` (librustzcash
      * `propose_move_to_pq_receiver`): one version 7 transaction that pays the account's post-quantum receiver at index
      * zero, with the fee taken from the payment and the change of a partial shielded move in Ironwood. A
-     * [PqDraw.All] moves everything spendable in the pool. Submit it with [createProposedTransactions].
+     * [TPQDraw.All] moves everything spendable in the pool. Submit it with [createProposedTransactions].
      */
-    override suspend fun proposePqMigration(
+    override suspend fun proposeTPQMigration(
         account: Account,
-        sources: Map<TransactionPool, PqDraw>
-    ): Proposal = proposePqMigration(account, sources, QuantumSafeGate.IS_MOVE_BUILDABLE)
+        sources: Map<TransactionPool, TPQDraw>
+    ): Proposal = tpqMove(account, sources) { backend.proposeTPQMove(account.accountUuid, sources) }
 
     /**
-     * [proposePqMigration] with the switch as a parameter.
-     *
-     * @param isMoveBuildable [QuantumSafeGate.IS_MOVE_BUILDABLE]; a parameter only so tests can turn the switch off.
-     */
-    @VisibleForTesting
-    internal suspend fun proposePqMigration(
-        account: Account,
-        sources: Map<TransactionPool, PqDraw>,
-        isMoveBuildable: Boolean
-    ): Proposal = pqMove(account, sources, isMoveBuildable) { backend.proposePqMove(account.accountUuid, sources) }
-
-    /**
-     * Throws [TransactionEncoderException.PqMigrationNotActiveException] while the move is not available for [account]
-     * (see [isQuantumSafeAvailable]). Otherwise checks [sources] like [proposePqMigration] and returns the fee of the
-     * same proposal from the backend's `getPqMoveFee` (librustzcash `quote_move_to_pq_receiver`), also when that fee
+     * Throws [TransactionEncoderException.TPQMigrationNotActiveException] while the move is not available for [account]
+     * (see [isQuantumSafeAvailable]). Otherwise checks [sources] like [proposeTPQMigration] and returns the fee of the
+     * same proposal from the backend's `getTPQMoveFee` (librustzcash `quote_move_to_pq_receiver`), also when that fee
      * would swallow the move.
      */
-    override suspend fun getPqMoveFee(
+    override suspend fun getTPQMoveFee(
         account: Account,
-        sources: Map<TransactionPool, PqDraw>
-    ): Zatoshi = getPqMoveFee(account, sources, QuantumSafeGate.IS_MOVE_BUILDABLE)
+        sources: Map<TransactionPool, TPQDraw>
+    ): Zatoshi = tpqMove(account, sources) { backend.getTPQMoveFee(account.accountUuid, sources) }
 
     /**
-     * [getPqMoveFee] with the switch as a parameter.
-     *
-     * @param isMoveBuildable [QuantumSafeGate.IS_MOVE_BUILDABLE]; a parameter only so tests can turn the switch off.
-     */
-    @VisibleForTesting
-    internal suspend fun getPqMoveFee(
-        account: Account,
-        sources: Map<TransactionPool, PqDraw>,
-        isMoveBuildable: Boolean
-    ): Zatoshi = pqMove(account, sources, isMoveBuildable) { backend.getPqMoveFee(account.accountUuid, sources) }
-
-    /**
-     * Runs [call], the backend half of [proposePqMigration] or [getPqMoveFee], once the move is available for [account]
-     * and [sources] pass [validatePqSources] against the account's spendable balances.
+     * Runs [call], the backend half of [proposeTPQMigration] or [getTPQMoveFee], once the move is available for [account]
+     * and [sources] pass [validateTPQSources] against the account's spendable balances.
      *
      * The backend's JNI failures are plain `RuntimeException`s; cancellation is one too, so it is rethrown first.
      *
      * @throws TransactionEncoderException.ProposalSyncRequiredException while the account's balance is not known
      */
     @Suppress("TooGenericExceptionCaught")
-    private suspend fun <T> pqMove(
+    private suspend fun <T> tpqMove(
         account: Account,
-        sources: Map<TransactionPool, PqDraw>,
-        isMoveBuildable: Boolean,
+        sources: Map<TransactionPool, TPQDraw>,
         call: suspend () -> T
     ): T {
-        if (!isQuantumSafeAvailable(account, isMoveBuildable)) {
-            throw TransactionEncoderException.PqMigrationNotActiveException
+        if (!isQuantumSafeAvailable(account)) {
+            throw TransactionEncoderException.TPQMigrationNotActiveException
         }
         val balance = knownBalance(account)
-        val unshieldedSpendable = processor.unshieldedSpendable.value[account.accountUuid] ?: Zatoshi(0)
-        validatePqSources(sources) { balance.pqMoveSpendable(it, unshieldedSpendable) }
+        validateTPQSources(sources) { balance.tpqMoveSpendable(it) }
         return try {
             call()
         } catch (e: RuntimeException) {
-            throw e.toPqMoveException()
+            throw e.toTPQMoveException()
         }
     }
 
@@ -1584,15 +1525,15 @@ class SdkSynchronizer private constructor(
 
     /**
      * The backend derives the account's spending key from [seed] and signs the post-quantum transparent coins the
-     * proposal spends with librustzcash's `SeedPqSigner` (librustzcash #3673). A proposal from [proposePqMigration]
+     * proposal spends with librustzcash's `SeedPqSigner` (librustzcash #3673). A proposal from [proposeTPQMigration]
      * goes through here unchanged and spends no post-quantum coin.
      */
     @Throws(
         TransactionEncoderException.AnchorNotFoundException::class,
         TransactionEncoderException.SeedMismatchException::class,
         TransactionEncoderException.AccountNotSeedDerivedException::class,
-        TransactionEncoderException.PqSpendingKeyUnavailableException::class,
-        TransactionEncoderException.PqSigningFailedException::class,
+        TransactionEncoderException.TPQSpendingKeyUnavailableException::class,
+        TransactionEncoderException.TPQSigningFailedException::class,
         TransactionEncoderException.TransactionNotCreatedException::class,
         TransactionEncoderException.TransactionNotFoundException::class
     )
@@ -1681,7 +1622,7 @@ class SdkSynchronizer private constructor(
 
     override suspend fun isValidTexAddr(address: String) = txManager.isValidTexAddress(address)
 
-    override suspend fun isPqTransparentAddress(address: String): Boolean = backend.isPqTransparentAddr(address)
+    override suspend fun isTPQAddress(address: String): Boolean = backend.isTPQAddr(address)
 
     override suspend fun canReceiveMemo(address: String): Boolean = backend.canReceiveMemo(address)
 

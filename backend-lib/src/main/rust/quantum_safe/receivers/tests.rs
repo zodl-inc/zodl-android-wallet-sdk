@@ -1,4 +1,4 @@
-//! Tests for [`super::provision_pq_receivers`] and [`super::pq_address`], and for the
+//! Tests for [`super::provision_tpq_receivers`] and [`super::tpq_address`], and for the
 //! provisioning librustzcash does on its own that they rely on.
 //!
 //! The wallets are `zcash_client_backend`'s synthetic test wallets on a network where NU8 is
@@ -41,15 +41,15 @@ fn test_seed(st: &TestWallet) -> SecretVec<u8> {
     SecretVec::new(st.test_seed().unwrap().expose_secret().clone())
 }
 
-fn provision(st: &mut TestWallet) -> Result<(), PqReceiversError> {
+fn provision(st: &mut TestWallet) -> Result<(), TpqReceiversError> {
     let account = seed_account(st);
     let seed = test_seed(st);
-    provision_pq_receivers(st.wallet_mut().db_mut(), &nu8_network(), account, seed)
+    provision_tpq_receivers(st.wallet_mut().db_mut(), &nu8_network(), account, seed)
 }
 
-fn address(st: &mut TestWallet) -> Result<Option<UnifiedAddress>, PqReceiversError> {
+fn address(st: &mut TestWallet) -> Result<Option<UnifiedAddress>, TpqReceiversError> {
     let account = seed_account(st);
-    pq_address(st.wallet_mut().db_mut(), &nu8_network(), account)
+    tpq_address(st.wallet_mut().db_mut(), &nu8_network(), account)
 }
 
 fn missing_receivers(st: &TestWallet) -> bool {
@@ -191,7 +191,7 @@ fn provisioning_registers_the_key_of_receivers_stored_without_it() {
 
 /// Opening the wallet with the seed registers the key of index zero that a wallet from an earlier
 /// SDK build holds its receiver without, so it heals without the app calling
-/// `provisionPqReceivers`.
+/// `provisionTPQReceivers`.
 #[test]
 fn opening_the_wallet_with_the_seed_registers_a_missing_key_of_index_zero() {
     let mut st = scanned_wallet();
@@ -251,7 +251,7 @@ fn another_seed_is_refused_and_stores_nothing() {
     let mut st = scanned_wallet();
     let account = seed_account(&st);
 
-    let error = provision_pq_receivers(
+    let error = provision_tpq_receivers(
         st.wallet_mut().db_mut(),
         &nu8_network(),
         account,
@@ -259,7 +259,10 @@ fn another_seed_is_refused_and_stores_nothing() {
     )
     .unwrap_err();
 
-    assert!(matches!(error, PqReceiversError::SeedMismatch), "{error:?}");
+    assert!(
+        matches!(error, TpqReceiversError::SeedMismatch),
+        "{error:?}"
+    );
     assert_eq!(error.unavailable(), None);
 }
 
@@ -280,7 +283,7 @@ fn an_imported_account_is_not_provisioned() {
         .unwrap()
         .id();
 
-    let error = provision_pq_receivers(
+    let error = provision_tpq_receivers(
         st.wallet_mut().db_mut(),
         &nu8_network(),
         imported,
@@ -288,14 +291,14 @@ fn an_imported_account_is_not_provisioned() {
     )
     .unwrap_err();
     assert!(
-        matches!(error, PqReceiversError::NotSeedAccount),
+        matches!(error, TpqReceiversError::NotSeedAccount),
         "{error:?}"
     );
     assert_eq!(error.unavailable(), Some(Unavailable::NotSeedAccount));
 
-    let error = pq_address(st.wallet_mut().db_mut(), &nu8_network(), imported).unwrap_err();
+    let error = tpq_address(st.wallet_mut().db_mut(), &nu8_network(), imported).unwrap_err();
     assert!(
-        matches!(error, PqReceiversError::NotSeedAccount),
+        matches!(error, TpqReceiversError::NotSeedAccount),
         "{error:?}"
     );
 }
@@ -306,7 +309,7 @@ fn nothing_is_provisioned_before_nu8() {
     let account = seed_account(&st);
     let seed = test_seed(&st);
 
-    let error = provision_pq_receivers(
+    let error = provision_tpq_receivers(
         st.wallet_mut().db_mut(),
         &network_with_nu8_at(None),
         account,
@@ -314,19 +317,19 @@ fn nothing_is_provisioned_before_nu8() {
     )
     .unwrap_err();
     assert!(
-        matches!(error, PqReceiversError::UpgradeInactive),
+        matches!(error, TpqReceiversError::UpgradeInactive),
         "{error:?}"
     );
     assert_eq!(error.unavailable(), Some(Unavailable::UpgradeInactive));
 
-    let error = pq_address(
+    let error = tpq_address(
         st.wallet_mut().db_mut(),
         &network_with_nu8_at(None),
         account,
     )
     .unwrap_err();
     assert!(
-        matches!(error, PqReceiversError::UpgradeInactive),
+        matches!(error, TpqReceiversError::UpgradeInactive),
         "{error:?}"
     );
 }
@@ -338,7 +341,7 @@ fn nothing_is_provisioned_on_a_wallet_that_has_not_scanned() {
     let error = provision(&mut st).unwrap_err();
 
     assert!(
-        matches!(error, PqReceiversError::UpgradeInactive),
+        matches!(error, TpqReceiversError::UpgradeInactive),
         "{error:?}"
     );
 }
@@ -355,10 +358,10 @@ fn on_mainnet_the_account_is_provisioned_and_gets_its_address_once_nu8_is_active
         .expect("a scanned wallet has a tip");
     let mainnet = AsMainnet(network_with_nu8_at(Some(tip)));
 
-    provision_pq_receivers(st.wallet_mut().db_mut(), &mainnet, account, seed).unwrap();
+    provision_tpq_receivers(st.wallet_mut().db_mut(), &mainnet, account, seed).unwrap();
     assert!(!missing_receivers(&st));
 
-    let address = pq_address(st.wallet_mut().db_mut(), &mainnet, account)
+    let address = tpq_address(st.wallet_mut().db_mut(), &mainnet, account)
         .unwrap()
         .expect("a provisioned account has an address");
     assert_eq!(address.pq_p2sh(), Some(&derived_receiver(&st, 0)));
@@ -370,7 +373,7 @@ fn on_mainnet_nothing_is_provisioned_below_nu8() {
     let account = seed_account(&st);
     let seed = test_seed(&st);
 
-    let error = provision_pq_receivers(
+    let error = provision_tpq_receivers(
         st.wallet_mut().db_mut(),
         &Network::MainNetwork,
         account,
@@ -378,14 +381,14 @@ fn on_mainnet_nothing_is_provisioned_below_nu8() {
     )
     .unwrap_err();
     assert!(
-        matches!(error, PqReceiversError::UpgradeInactive),
+        matches!(error, TpqReceiversError::UpgradeInactive),
         "{error:?}"
     );
     assert_eq!(error.unavailable(), Some(Unavailable::UpgradeInactive));
 
-    let error = pq_address(st.wallet_mut().db_mut(), &Network::MainNetwork, account).unwrap_err();
+    let error = tpq_address(st.wallet_mut().db_mut(), &Network::MainNetwork, account).unwrap_err();
     assert!(
-        matches!(error, PqReceiversError::UpgradeInactive),
+        matches!(error, TpqReceiversError::UpgradeInactive),
         "{error:?}"
     );
 }
@@ -396,16 +399,16 @@ fn an_unknown_account_is_an_error() {
     let unknown = AccountUuid::from_uuid(uuid::Uuid::from_bytes([9; 16]));
     let seed = test_seed(&st);
 
-    let error = provision_pq_receivers(st.wallet_mut().db_mut(), &nu8_network(), unknown, seed)
+    let error = provision_tpq_receivers(st.wallet_mut().db_mut(), &nu8_network(), unknown, seed)
         .unwrap_err();
     assert!(
-        matches!(error, PqReceiversError::UnknownAccount),
+        matches!(error, TpqReceiversError::UnknownAccount),
         "{error:?}"
     );
 
-    let error = pq_address(st.wallet_mut().db_mut(), &nu8_network(), unknown).unwrap_err();
+    let error = tpq_address(st.wallet_mut().db_mut(), &nu8_network(), unknown).unwrap_err();
     assert!(
-        matches!(error, PqReceiversError::UnknownAccount),
+        matches!(error, TpqReceiversError::UnknownAccount),
         "{error:?}"
     );
 }
@@ -413,7 +416,7 @@ fn an_unknown_account_is_an_error() {
 /// A payment to the account's own post-quantum address builds with the account's spending key
 /// alone (a post-quantum output needs no post-quantum key), and once mined the wallet keeps the
 /// paid value as its own post-quantum coin (zcash/librustzcash#3649, #3668): the account balance
-/// still holds it, in the post-quantum part the SDK reports as `AccountBalance.pqTransparent`, and
+/// still holds it, in the post-quantum part the SDK reports as `AccountBalance.tpq`, and
 /// the wallet's history of the transaction counts it as received.
 #[test]
 fn a_payment_to_the_own_post_quantum_address_stays_in_the_balance() {
@@ -469,7 +472,7 @@ fn a_payment_to_the_own_post_quantum_address_stays_in_the_balance() {
         .expect("the account has a balance");
     let paid = outputs[0].value();
     assert_eq!(
-        crate::pq_balance::PqTransparentBalance::of(balance)
+        crate::tpq_balance::TpqBalance::of(balance)
             .unwrap()
             .spendable(),
         paid,

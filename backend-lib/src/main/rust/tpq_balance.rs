@@ -12,17 +12,17 @@
 //! only from the UTXO set, with no stored funding transaction or block index, until it has
 //! `COINBASE_MATURITY_BLOCKS` (100) confirmations, and a coin from a known coinbase transaction
 //! until it is mature (`pq_origin_allows_spend` and `excluding_immature_coinbase_outputs` in
-//! `zcash_client_sqlite`). Such a coin's value is in [`PqTransparentBalance::spendable`] before a
+//! `zcash_client_sqlite`). Such a coin's value is in [`TpqBalance::spendable`] before a
 //! payment can select it.
 //!
 //! An account imported with the seed's derivation recorded gets post-quantum receivers too, and
-//! its coins count as spendable here, although `quantum_safe::pq_spend::spend_policy` never lets
+//! its coins count as spendable here, although `quantum_safe::tpq_spend::spend_policy` never lets
 //! such an account's proposals select them (see that module's
 //! `a_hardware_account_never_selects_its_post_quantum_coin` test).
 //!
-//! The Kotlin SDK reports that part as `AccountBalance.pqTransparent`:
-//! [`PqTransparentBalance::spendable`] is upstream's spendable value, and
-//! [`PqTransparentBalance::pending`] is the rest of the post-quantum total: the value of coins
+//! The Kotlin SDK reports that part as `AccountBalance.tpq`:
+//! [`TpqBalance::spendable`] is upstream's spendable value, and
+//! [`TpqBalance::pending`] is the rest of the post-quantum total: the value of coins
 //! with fewer confirmations, of coins whose key is not registered and of coins an in-flight
 //! proposal locks. Uneconomic coins are in neither, as they are in no other pool's total.
 
@@ -33,12 +33,12 @@ use zcash_protocol::value::Zatoshis;
 
 /// The value an account holds at its post-quantum P2SH receivers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct PqTransparentBalance {
+pub(crate) struct TpqBalance {
     spendable: Zatoshis,
     pending: Zatoshis,
 }
 
-impl PqTransparentBalance {
+impl TpqBalance {
     /// No post-quantum value.
     #[cfg(test)]
     pub(crate) const ZERO: Self = Self {
@@ -47,7 +47,7 @@ impl PqTransparentBalance {
     };
 
     /// The post-quantum part of `balance`, with upstream's spendable value.
-    pub(crate) fn of(balance: &AccountBalance) -> Result<Self, PqBalanceError> {
+    pub(crate) fn of(balance: &AccountBalance) -> Result<Self, TpqBalanceError> {
         Self::from_balance(balance.pq_balance())
     }
 
@@ -61,9 +61,9 @@ impl PqTransparentBalance {
         self.pending
     }
 
-    fn from_balance(balance: &Balance) -> Result<Self, PqBalanceError> {
+    fn from_balance(balance: &Balance) -> Result<Self, TpqBalanceError> {
         let spendable = balance.spendable_value();
-        let pending = (balance.total() - spendable).ok_or(PqBalanceError::Inconsistent)?;
+        let pending = (balance.total() - spendable).ok_or(TpqBalanceError::Inconsistent)?;
         Ok(Self { spendable, pending })
     }
 }
@@ -71,12 +71,12 @@ impl PqTransparentBalance {
 /// Why the post-quantum part of a balance could not be read.
 #[derive(Debug)]
 #[non_exhaustive]
-pub(crate) enum PqBalanceError {
+pub(crate) enum TpqBalanceError {
     /// A balance reported less in total than it reported as spendable.
     Inconsistent,
 }
 
-impl fmt::Display for PqBalanceError {
+impl fmt::Display for TpqBalanceError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Inconsistent => {
@@ -89,7 +89,7 @@ impl fmt::Display for PqBalanceError {
     }
 }
 
-impl std::error::Error for PqBalanceError {}
+impl std::error::Error for TpqBalanceError {}
 
 #[cfg(test)]
 mod tests;

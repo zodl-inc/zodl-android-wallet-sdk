@@ -1,4 +1,4 @@
-//! Tests for [`super::storage_order`] and [`super::notify_pq_history_checked`].
+//! Tests for [`super::storage_order`] and [`super::notify_tpq_history_checked`].
 //!
 //! The wallets are `zcash_client_backend`'s synthetic test wallets on a network where NU8 is
 //! active, with one account derived from the test seed, which librustzcash provisions with one
@@ -79,7 +79,7 @@ fn an_empty_response_has_nothing_to_order() {
 
 /// A wallet whose chain tip is at or above NU8 activation, with the post-quantum receiver
 /// librustzcash stored for its account.
-fn wallet_with_pq_receiver() -> TestWallet {
+fn wallet_with_tpq_receiver() -> TestWallet {
     let mut st = scanned_wallet_on(nu8_network());
     let tip = st.wallet().chain_height().unwrap().unwrap();
     mine_empty_blocks(&mut st, 1);
@@ -95,7 +95,7 @@ fn nu8() -> BlockHeight {
 }
 
 /// The pending history requests for post-quantum receivers.
-fn pq_requests(st: &TestWallet) -> Vec<TransactionsInvolvingAddress> {
+fn tpq_requests(st: &TestWallet) -> Vec<TransactionsInvolvingAddress> {
     st.wallet()
         .transaction_data_requests()
         .unwrap()
@@ -111,8 +111,8 @@ fn pq_requests(st: &TestWallet) -> Vec<TransactionsInvolvingAddress> {
         .collect()
 }
 
-fn the_pq_request(st: &TestWallet) -> TransactionsInvolvingAddress {
-    let mut requests = pq_requests(st);
+fn the_tpq_request(st: &TestWallet) -> TransactionsInvolvingAddress {
+    let mut requests = tpq_requests(st);
     assert_eq!(requests.len(), 1, "one request for the one receiver");
     requests.remove(0)
 }
@@ -120,7 +120,7 @@ fn the_pq_request(st: &TestWallet) -> TransactionsInvolvingAddress {
 fn notify(st: &mut TestWallet, request: &TransactionsInvolvingAddress) -> bool {
     let network = nu8_network();
     let address = request.lookup_address(&network).encode();
-    notify_pq_history_checked(
+    notify_tpq_history_checked(
         st.wallet_mut().db_mut(),
         &network,
         &address,
@@ -132,8 +132,8 @@ fn notify(st: &mut TestWallet, request: &TransactionsInvolvingAddress) -> bool {
 
 #[test]
 fn the_request_is_looked_up_by_the_revision_2_address_of_the_receiver_alone() {
-    let st = wallet_with_pq_receiver();
-    let request = the_pq_request(&st);
+    let st = wallet_with_tpq_receiver();
+    let request = the_tpq_request(&st);
 
     let (_, revision, _) =
         zcash_address::unified::Address::decode(&request.lookup_address(&nu8_network()).encode())
@@ -144,8 +144,8 @@ fn the_request_is_looked_up_by_the_revision_2_address_of_the_receiver_alone() {
 
 #[test]
 fn a_completed_request_advances_the_history_of_the_receiver() {
-    let mut st = wallet_with_pq_receiver();
-    let first = the_pq_request(&st);
+    let mut st = wallet_with_tpq_receiver();
+    let first = the_tpq_request(&st);
     let tip = st.wallet().chain_height().unwrap().unwrap();
     assert_eq!(
         first.block_range_end(),
@@ -156,12 +156,12 @@ fn a_completed_request_advances_the_history_of_the_receiver() {
     assert!(notify(&mut st, &first));
 
     assert!(
-        pq_requests(&st).is_empty(),
+        tpq_requests(&st).is_empty(),
         "nothing is left to check up to the chain tip"
     );
     mine_empty_blocks(&mut st, 1);
     scan_from(&mut st, tip + 1);
-    let next = the_pq_request(&st);
+    let next = the_tpq_request(&st);
     assert_eq!(
         next.block_range_start(),
         tip + 1,
@@ -171,13 +171,13 @@ fn a_completed_request_advances_the_history_of_the_receiver() {
 
 #[test]
 fn a_request_that_is_no_longer_pending_records_nothing() {
-    let mut st = wallet_with_pq_receiver();
-    let request = the_pq_request(&st);
+    let mut st = wallet_with_tpq_receiver();
+    let request = the_tpq_request(&st);
     let network = nu8_network();
     let address = request.lookup_address(&network).encode();
     let end = request.block_range_end().unwrap();
 
-    let notified = notify_pq_history_checked(
+    let notified = notify_tpq_history_checked(
         st.wallet_mut().db_mut(),
         &network,
         &address,
@@ -187,16 +187,20 @@ fn a_request_that_is_no_longer_pending_records_nothing() {
     .unwrap();
 
     assert!(!notified);
-    assert_eq!(the_pq_request(&st), request, "the range is still unchecked");
+    assert_eq!(
+        the_tpq_request(&st),
+        request,
+        "the range is still unchecked"
+    );
 }
 
 #[test]
 fn a_request_for_another_address_records_nothing() {
-    let mut st = wallet_with_pq_receiver();
-    let request = the_pq_request(&st);
+    let mut st = wallet_with_tpq_receiver();
+    let request = the_tpq_request(&st);
     let network = nu8_network();
 
-    let notified = notify_pq_history_checked(
+    let notified = notify_tpq_history_checked(
         st.wallet_mut().db_mut(),
         &network,
         "tmEZhbWHTpdKMw5it8YDspUXSMGQyFwovpU",
@@ -206,12 +210,16 @@ fn a_request_for_another_address_records_nothing() {
     .unwrap();
 
     assert!(!notified);
-    assert_eq!(the_pq_request(&st), request, "the range is still unchecked");
+    assert_eq!(
+        the_tpq_request(&st),
+        request,
+        "the range is still unchecked"
+    );
 }
 
 /// A wallet whose receiver's history from NU8 activation spans 200 blocks and more.
 fn wallet_with_a_long_history() -> TestWallet {
-    let mut st = wallet_with_pq_receiver();
+    let mut st = wallet_with_tpq_receiver();
     let tip = st.wallet().chain_height().unwrap().unwrap();
     mine_empty_blocks(&mut st, 200);
     scan_from(&mut st, tip + 1);
@@ -225,10 +233,10 @@ fn wallet_with_a_long_history() -> TestWallet {
 fn history_is_requested_from_nu8_activation_only() {
     let st = scanned_wallet_on(nu8_network());
     assert!(st.wallet().chain_height().unwrap().unwrap() < nu8());
-    assert!(pq_requests(&st).is_empty(), "no request below NU8");
+    assert!(tpq_requests(&st).is_empty(), "no request below NU8");
 
-    let st = wallet_with_pq_receiver();
-    assert_eq!(the_pq_request(&st).block_range_start(), nu8());
+    let st = wallet_with_tpq_receiver();
+    assert_eq!(the_tpq_request(&st).block_range_start(), nu8());
 }
 
 /// A first part of the request is recorded, and the receiver's next request starts right after
@@ -236,18 +244,18 @@ fn history_is_requested_from_nu8_activation_only() {
 #[test]
 fn a_first_part_of_the_request_is_recorded_and_the_rest_stays_pending() {
     let mut st = wallet_with_a_long_history();
-    let request = the_pq_request(&st);
+    let request = the_tpq_request(&st);
     let network = nu8_network();
     let address = request.lookup_address(&network).encode();
     let start = request.block_range_start();
     let middle = start + 100;
 
     assert!(
-        notify_pq_history_checked(st.wallet_mut().db_mut(), &network, &address, start, middle)
+        notify_tpq_history_checked(st.wallet_mut().db_mut(), &network, &address, start, middle)
             .unwrap()
     );
 
-    let next = the_pq_request(&st);
+    let next = the_tpq_request(&st);
     assert_eq!(next.block_range_start(), middle);
     assert_eq!(next.block_range_end(), request.block_range_end());
 }
@@ -256,20 +264,20 @@ fn a_first_part_of_the_request_is_recorded_and_the_rest_stays_pending() {
 /// moved with the tip is still recorded, up to the end it was fetched for.
 #[test]
 fn a_request_whose_end_moved_with_the_chain_tip_is_recorded() {
-    let mut st = wallet_with_pq_receiver();
-    let request = the_pq_request(&st);
+    let mut st = wallet_with_tpq_receiver();
+    let request = the_tpq_request(&st);
     let end = request.block_range_end().unwrap();
     let tip = st.wallet().chain_height().unwrap().unwrap();
     mine_empty_blocks(&mut st, 5);
     scan_from(&mut st, tip + 1);
     assert_eq!(
-        the_pq_request(&st).block_range_end(),
+        the_tpq_request(&st).block_range_end(),
         Some(end + 5),
         "precondition: the pending request reaches the new tip"
     );
 
     assert!(notify(&mut st, &request));
 
-    let next = the_pq_request(&st);
+    let next = the_tpq_request(&st);
     assert_eq!(next.block_range_start(), end);
 }

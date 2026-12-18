@@ -16,12 +16,8 @@ data class ZcashNetwork(
 ) {
     /**
      * The NU8 activation height of this network, read from the consensus rules of the linked librustzcash
-     * (`zcash_protocol::consensus`) on every access, so the SDK never restates it: 3,685,000 on mainnet and 4,726,000
-     * on testnet. It is null on a custom network the Rust layer does not know, and while the native library is not
-     * loaded yet.
-     *
-     * The post-quantum migration entry points of the app read it and are shown only once the chain tip reaches it, so
-     * they see NU8 as active from that height. The app gates the post-quantum UI separately behind its own build flag.
+     * (`zcash_protocol::consensus`) on every access, so the SDK never restates it. It is null on a custom network the
+     * Rust layer does not know, and while the native library is not loaded yet.
      */
     val nu8ActivationHeight: BlockHeight?
         get() = networkUpgradeActivationHeight(this, NetworkUpgrade.Nu8)

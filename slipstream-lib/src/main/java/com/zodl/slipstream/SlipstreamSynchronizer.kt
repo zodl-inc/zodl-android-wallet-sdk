@@ -42,20 +42,19 @@ import cash.z.ecc.android.sdk.internal.ledger.LedgerPcztSigner
 import cash.z.ecc.android.sdk.internal.ledger.TypesafeLedgerBackendImpl
 import cash.z.ecc.android.sdk.internal.model.JniRewindResult
 import cash.z.ecc.android.sdk.internal.model.LazyTorClient
-import cash.z.ecc.android.sdk.internal.model.QuantumSafeGate
 import cash.z.ecc.android.sdk.internal.model.TorClient
 import cash.z.ecc.android.sdk.internal.model.TorDormantMode
 import cash.z.ecc.android.sdk.internal.model.TorHttp
 import cash.z.ecc.android.sdk.internal.model.TreeState
-import cash.z.ecc.android.sdk.internal.pqMoveSpendable
 import cash.z.ecc.android.sdk.internal.requireNotMainWalletAlias
 import cash.z.ecc.android.sdk.internal.storage.preference.EncryptedPreferenceProvider
-import cash.z.ecc.android.sdk.internal.toJniPqMoveDraws
+import cash.z.ecc.android.sdk.internal.toJniTPQMoveDraws
+import cash.z.ecc.android.sdk.internal.tpqMoveSpendable
 import cash.z.ecc.android.sdk.internal.transaction.MigrationTransactionMarks
 import cash.z.ecc.android.sdk.internal.transaction.PendingSubmitPlanStore
 import cash.z.ecc.android.sdk.internal.transaction.submitTransaction
 import cash.z.ecc.android.sdk.internal.transaction.walletTipForSubmission
-import cash.z.ecc.android.sdk.internal.validatePqSources
+import cash.z.ecc.android.sdk.internal.validateTPQSources
 import cash.z.ecc.android.sdk.ledger.LedgerAccountBinding
 import cash.z.ecc.android.sdk.ledger.LedgerApduTransport
 import cash.z.ecc.android.sdk.ledger.LedgerSiblingAccount
@@ -74,7 +73,6 @@ import cash.z.ecc.android.sdk.model.ObserveFiatCurrencyResult
 import cash.z.ecc.android.sdk.model.OvkPolicy
 import cash.z.ecc.android.sdk.model.Pczt
 import cash.z.ecc.android.sdk.model.PercentDecimal
-import cash.z.ecc.android.sdk.model.PqDraw
 import cash.z.ecc.android.sdk.model.Proposal
 import cash.z.ecc.android.sdk.model.QuantumSafeConditions
 import cash.z.ecc.android.sdk.model.RawTransaction
@@ -82,6 +80,7 @@ import cash.z.ecc.android.sdk.model.RecipientAddress
 import cash.z.ecc.android.sdk.model.SdkFlags
 import cash.z.ecc.android.sdk.model.SingleUseTransparentAddress
 import cash.z.ecc.android.sdk.model.SubmitRejection
+import cash.z.ecc.android.sdk.model.TPQDraw
 import cash.z.ecc.android.sdk.model.TransactionId
 import cash.z.ecc.android.sdk.model.TransactionOutput
 import cash.z.ecc.android.sdk.model.TransactionOverview
@@ -467,7 +466,7 @@ class SlipstreamSynchronizer internal constructor(
      * policy that spends its PQ transparent coins after its shielded funds, and [createProposedTransactions] signs
      * them with the seed.
      */
-    override val supportsPqSpending: Boolean = true
+    override val supportsTPQSpending: Boolean = true
 
     override val rejectedTransactions: Flow<Map<TransactionId, SubmitRejection>>
         get() = planStore?.rejectedTransactions ?: flowOf(emptyMap())
@@ -1201,49 +1200,47 @@ class SlipstreamSynchronizer internal constructor(
     }
 
     /**
-     * Whether the move is available for [account]: [QuantumSafeGate] allows it and the wallet reports every Quantum
-     * Safe condition as holding (see `SdkSynchronizer.isQuantumSafeAvailable`, which this mirrors). A failed read of
-     * the conditions, such as an account that is not in the wallet, is "not available".
+     * Whether the move is available for [account]: the wallet reports every Quantum Safe condition as holding (see
+     * `SdkSynchronizer.isQuantumSafeAvailable`, which this mirrors). A failed read of the conditions, such as an
+     * account that is not in the wallet, is "not available".
      */
-    private suspend fun isQuantumSafeAvailable(account: Account): Boolean {
-        if (!QuantumSafeGate.IS_MOVE_BUILDABLE) return false
-        return runCatchingCancellable { getQuantumSafeConditions(account).allHold }.getOrDefault(false)
-    }
+    private suspend fun isQuantumSafeAvailable(account: Account): Boolean =
+        runCatchingCancellable { getQuantumSafeConditions(account).allHold }.getOrDefault(false)
 
     /**
      * Stores the account's post-quantum receivers, derived from [seed] under ZIP 333 (see
-     * `SdkSynchronizer.provisionPqReceivers`, which this mirrors).
+     * `SdkSynchronizer.provisionTPQReceivers`, which this mirrors).
      *
-     * @throws TransactionEncoderException.PqMigrationNotActiveException while the move is not available for [account]
-     * @throws RustLayerException.ProvisionPqReceiversException for a seed the account was not derived from, or a wallet
+     * @throws TransactionEncoderException.TPQMigrationNotActiveException while the move is not available for [account]
+     * @throws RustLayerException.ProvisionTPQReceiversException for a seed the account was not derived from, or a wallet
      * failure
      */
-    override suspend fun provisionPqReceivers(
+    override suspend fun provisionTPQReceivers(
         account: Account,
         seed: FirstClassByteArray
     ) {
         awaitReady()
-        if (!isQuantumSafeAvailable(account)) throw TransactionEncoderException.PqMigrationNotActiveException
-        runCatchingCancellable { backend.provisionPqReceivers(account.accountUuid.value, seed.byteArray) }
+        if (!isQuantumSafeAvailable(account)) throw TransactionEncoderException.TPQMigrationNotActiveException
+        runCatchingCancellable { backend.provisionTPQReceivers(account.accountUuid.value, seed.byteArray) }
             .getOrElse {
                 throw when (it) {
-                    is QuantumSafeUnavailableException -> TransactionEncoderException.PqMigrationNotActiveException
-                    else -> RustLayerException.ProvisionPqReceiversException(it)
+                    is QuantumSafeUnavailableException -> TransactionEncoderException.TPQMigrationNotActiveException
+                    else -> RustLayerException.ProvisionTPQReceiversException(it)
                 }
             }
     }
 
     /**
      * The account's most recently issued post-quantum-only address, issuing the first one from its stored receivers
-     * when none is issued yet (see `SdkSynchronizer.getPqTransparentAddress`, which this mirrors). `null` while the
-     * move is not available for [account], or before [provisionPqReceivers] has stored the receivers.
+     * when none is issued yet (see `SdkSynchronizer.getTPQAddress`, which this mirrors). `null` while the
+     * move is not available for [account], or before [provisionTPQReceivers] has stored the receivers.
      *
      * @throws RustLayerException.GetAddressException for a wallet failure
      */
-    override suspend fun getPqTransparentAddress(account: Account): String? {
+    override suspend fun getTPQAddress(account: Account): String? {
         awaitReady()
         if (!isQuantumSafeAvailable(account)) return null
-        return runCatchingCancellable { backend.getPqTransparentAddress(account.accountUuid.value) }
+        return runCatchingCancellable { backend.getTPQAddress(account.accountUuid.value) }
             .getOrElse {
                 if (it is QuantumSafeUnavailableException) {
                     null
@@ -1255,70 +1252,51 @@ class SlipstreamSynchronizer internal constructor(
 
     /**
      * Proposes the move of [sources] to the account's own post-quantum receiver (see
-     * `SdkSynchronizer.proposePqMigration`, which this mirrors): one version 7 transaction that takes the fee from what
+     * `SdkSynchronizer.proposeTPQMigration`, which this mirrors): one version 7 transaction that takes the fee from what
      * arrives, the change of an exact request back to Ironwood. A pool moved in full moves what is spendable in it now.
      *
-     * @throws TransactionEncoderException.PqMigrationNotActiveException while the move is not available for [account]
+     * @throws TransactionEncoderException.TPQMigrationNotActiveException while the move is not available for [account]
      * @throws TransactionEncoderException.ProposalSyncRequiredException while the balances are not known, or the wallet
      * must sync further
-     * @throws TransactionEncoderException.PqMigrationNothingSelectedException if nothing moves
-     * @throws TransactionEncoderException.PqMigrationInvalidSourceException if a source is not allowed
-     * @throws TransactionEncoderException.PqMigrationAmountExceedsSpendableException if an amount is too high
-     * @throws TransactionEncoderException.PqMigrationAmountBelowFeeException if the sources cannot pay the fee
+     * @throws TransactionEncoderException.TPQMigrationNothingSelectedException if nothing moves
+     * @throws TransactionEncoderException.TPQMigrationInvalidSourceException if a source is not allowed
+     * @throws TransactionEncoderException.TPQMigrationAmountExceedsSpendableException if an amount is too high
+     * @throws TransactionEncoderException.TPQMigrationAmountBelowFeeException if the sources cannot pay the fee
      */
-    override suspend fun proposePqMigration(
+    override suspend fun proposeTPQMigration(
         account: Account,
-        sources: Map<TransactionPool, PqDraw>
-    ): Proposal = spendService.proposePqMove(account, pqMoveDraws(account, sources))
+        sources: Map<TransactionPool, TPQDraw>
+    ): Proposal = spendService.proposeTPQMove(account, tpqMoveDraws(account, sources))
 
-    /** The fee [proposePqMigration] would charge for the same [sources], also for amounts below it. */
-    override suspend fun getPqMoveFee(
+    /** The fee [proposeTPQMigration] would charge for the same [sources], also for amounts below it. */
+    override suspend fun getTPQMoveFee(
         account: Account,
-        sources: Map<TransactionPool, PqDraw>
-    ): Zatoshi = spendService.quotePqMoveFee(account, pqMoveDraws(account, sources))
+        sources: Map<TransactionPool, TPQDraw>
+    ): Zatoshi = spendService.quoteTPQMoveFee(account, tpqMoveDraws(account, sources))
 
     /**
      * Waits for readiness, checks that the move is available for [account] and what the app asked to move against the
      * balances, and encodes it as the backend's draws. The shielded pools count their available balance in
-     * [walletBalances]; the transparent pool counts only its confirmed, unlocked and mature coins, the only ones the
-     * backend selects (see [unshieldedSpendable]), as `SdkSynchronizer` does.
+     * [walletBalances]; the transparent pool counts only its confirmed, unlocked and mature coins
+     * ([cash.z.ecc.android.sdk.model.AccountBalance.unshieldedSpendable]), the only ones the backend selects, as
+     * `SdkSynchronizer` does.
      *
-     * @throws TransactionEncoderException.ProposalSyncRequiredException while the balances are not known
+     * @throws TransactionEncoderException.ProposalSyncRequiredException while the balances are not known, or the
+     * transparent pool is a source while its spendable value is not
      */
-    private suspend fun pqMoveDraws(
+    private suspend fun tpqMoveDraws(
         account: Account,
-        sources: Map<TransactionPool, PqDraw>
+        sources: Map<TransactionPool, TPQDraw>
     ): LongArray {
         awaitReady()
-        if (!isQuantumSafeAvailable(account)) throw TransactionEncoderException.PqMigrationNotActiveException
+        if (!isQuantumSafeAvailable(account)) throw TransactionEncoderException.TPQMigrationNotActiveException
         val balance =
             walletBalances.value?.get(account.accountUuid)
                 ?: throw TransactionEncoderException.ProposalSyncRequiredException(
                     IllegalStateException("Balances are not known yet")
                 )
-        val unshieldedSpendable =
-            if (TransactionPool.TRANSPARENT in sources) unshieldedSpendable(account) else Zatoshi(0)
-        validatePqSources(sources) { balance.pqMoveSpendable(it, unshieldedSpendable) }
-        return sources.toJniPqMoveDraws()
-    }
-
-    /**
-     * The confirmed, unlocked and mature part of [account]'s unshielded balance: the `unshieldedSpendable` of the
-     * backend's wallet summary, the figure `SdkSynchronizer` checks the transparent source against. The engine's
-     * summary behind [walletBalances] reports only the whole unshielded balance, immature and unconfirmed coins
-     * included. An account the summary does not list, or a wallet with no summary yet, has nothing spendable here.
-     *
-     * @throws TransactionEncoderException.ProposalSyncRequiredException when the summary cannot be read
-     */
-    private suspend fun unshieldedSpendable(account: Account): Zatoshi {
-        val summary =
-            runCatchingCancellable { backend.getWalletSummary() }
-                .getOrElse { throw TransactionEncoderException.ProposalSyncRequiredException(it) }
-        return summary
-            ?.accountBalances
-            ?.firstOrNull { it.accountUuid.contentEquals(account.accountUuid.value) }
-            ?.let { Zatoshi(it.unshieldedSpendable) }
-            ?: Zatoshi(0)
+        validateTPQSources(sources) { balance.tpqMoveSpendable(it) }
+        return sources.toJniTPQMoveDraws()
     }
 
     /**
@@ -1528,7 +1506,7 @@ class SlipstreamSynchronizer internal constructor(
 
     override suspend fun isValidTexAddr(address: String): Boolean = backend.isValidTexAddr(address)
 
-    override suspend fun isPqTransparentAddress(address: String): Boolean = backend.isPqTransparentAddr(address)
+    override suspend fun isTPQAddress(address: String): Boolean = backend.isTPQAddr(address)
 
     override suspend fun canReceiveMemo(address: String): Boolean = backend.canReceiveMemo(address)
 

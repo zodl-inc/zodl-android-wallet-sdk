@@ -103,7 +103,7 @@ sealed interface TransactionDataRequest {
         /**
          * Whether [address] is the Revision 2 unified address of a post-quantum P2SH receiver. Such a request asks for
          * the receiver's complete mined history in the range; the caller stores the response in the order
-         * `TypesafeBackend.orderForStorage` gives and then reports it with `TypesafeBackend.notifyPqHistoryChecked`.
+         * `TypesafeBackend.orderForStorage` gives and then reports it with `TypesafeBackend.notifyTPQHistoryChecked`.
          */
         val isPostQuantum: Boolean = false,
     ) : TransactionDataRequest {

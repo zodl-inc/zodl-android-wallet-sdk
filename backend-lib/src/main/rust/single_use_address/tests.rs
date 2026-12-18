@@ -38,9 +38,8 @@ fn reserving_past_the_gap_limit_is_gap_limit_reached() {
         }
     };
     assert!(!reserved.is_empty());
-    assert_eq!(
-        error.downcast_ref::<GapLimitReached>(),
-        Some(&GapLimitReached),
+    assert!(
+        matches!(error, ReserveError::GapLimitReached(GapLimitReached)),
         "{error}"
     );
     let rendered = format!("{error:#}");
@@ -50,12 +49,15 @@ fn reserving_past_the_gap_limit_is_gap_limit_reached() {
     );
 }
 
-/// Any other failure stays a plain description, not the typed gap-limit error.
+/// Any other failure is not the gap-limit error.
 #[test]
 fn an_unknown_account_is_not_gap_limit_reached() {
     let (mut st, _) = wallet();
     let unknown = AccountUuid::from_uuid(uuid::Uuid::from_bytes([0x42; 16]));
     let error = reserve_single_use_address(st.wallet_mut().db_mut(), unknown)
         .expect_err("an unknown account cannot reserve");
-    assert!(error.downcast_ref::<GapLimitReached>().is_none(), "{error}");
+    assert!(
+        !matches!(error, ReserveError::GapLimitReached(_)),
+        "{error}"
+    );
 }
