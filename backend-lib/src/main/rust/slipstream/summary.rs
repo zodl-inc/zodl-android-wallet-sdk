@@ -53,15 +53,17 @@ use zcash_protocol::value::ZatBalance;
 use super::JniSlipstreamHandle;
 use crate::pq_balance::PqTransparentBalance;
 
-const JNI_POOL_BALANCE: &str = "com/zodl/slipstream/model/SlipstreamPoolBalance";
-const JNI_ACCOUNT_BALANCE: &str = "com/zodl/slipstream/model/SlipstreamAccountBalance";
-const JNI_SCAN_PROGRESS: &str = "com/zodl/slipstream/model/SlipstreamScanProgress";
-const JNI_WALLET_SUMMARY: &str = "com/zodl/slipstream/model/SlipstreamWalletSummary";
+pub(crate) const JNI_POOL_BALANCE: &str = "com/zodl/slipstream/model/SlipstreamPoolBalance";
+pub(crate) const JNI_ACCOUNT_BALANCE: &str = "com/zodl/slipstream/model/SlipstreamAccountBalance";
+pub(crate) const JNI_SCAN_PROGRESS: &str = "com/zodl/slipstream/model/SlipstreamScanProgress";
+pub(crate) const JNI_WALLET_SUMMARY: &str = "com/zodl/slipstream/model/SlipstreamWalletSummary";
 
-const POOL_BALANCE_CTOR: &str = "(JJJJ)V";
-const ACCOUNT_BALANCE_CTOR: &str = "([BLcom/zodl/slipstream/model/SlipstreamPoolBalance;Lcom/zodl/slipstream/model/SlipstreamPoolBalance;Lcom/zodl/slipstream/model/SlipstreamPoolBalance;JJJJ)V";
-const SCAN_PROGRESS_CTOR: &str = "(JJ)V";
-const WALLET_SUMMARY_CTOR: &str = "([Lcom/zodl/slipstream/model/SlipstreamAccountBalance;JJLcom/zodl/slipstream/model/SlipstreamScanProgress;Lcom/zodl/slipstream/model/SlipstreamScanProgress;JJJ)V";
+/// The constructor signatures of the Kotlin model classes above. JNI contract with
+/// `SlipstreamWalletSummary.kt`, pinned by `jni_contract_tests`.
+pub(crate) const POOL_BALANCE_CTOR: &str = "(JJJJ)V";
+pub(crate) const ACCOUNT_BALANCE_CTOR: &str = "([BLcom/zodl/slipstream/model/SlipstreamPoolBalance;Lcom/zodl/slipstream/model/SlipstreamPoolBalance;Lcom/zodl/slipstream/model/SlipstreamPoolBalance;JJJJ)V";
+pub(crate) const SCAN_PROGRESS_CTOR: &str = "(JJ)V";
+pub(crate) const WALLET_SUMMARY_CTOR: &str = "([Lcom/zodl/slipstream/model/SlipstreamAccountBalance;JJLcom/zodl/slipstream/model/SlipstreamScanProgress;Lcom/zodl/slipstream/model/SlipstreamScanProgress;JJJ)V";
 
 /// [E-1] One cached upstream wallet summary + the engine facts it was captured under. Refresh
 /// triggers: a range boundary (`ranges_completed` moved), a state change, or — outside a scan

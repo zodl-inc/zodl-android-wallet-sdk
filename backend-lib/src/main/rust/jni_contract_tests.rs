@@ -5,12 +5,17 @@
 //! The Kotlin sources are read as text at compile time, so a moved Kotlin file fails the build of
 //! these tests.
 
+use std::collections::HashSet;
+
 use zcash_client_backend::proposal::ProposalError;
+use zcash_client_sqlite::error::SqliteClientError;
+use zcash_keys::keys::{DerivationError, transparent::pq::PqDerivationError};
 use zcash_protocol::value::Zatoshis;
 
 use crate::migration_gate::{EXPIRED_CODE, SUBMITTABLE_CODE, WRONG_BRANCH_CODE};
 use crate::quantum_safe::pq_move::{DRAW_ALL, DRAW_COUNT, DRAW_OMITTED, MovePool, PqMoveError};
 use crate::quantum_safe::pq_spend::PqSpendError;
+use crate::quantum_safe::receivers::PqReceiversError;
 
 const JNI_PQ_MOVE_DRAWS: &str =
     include_str!("../java/cash/z/ecc/android/sdk/internal/model/JniPqMoveDraws.kt");
@@ -25,6 +30,10 @@ const NETWORK_UPGRADE: &str = include_str!(
 );
 const MIGRATION_UPGRADE_GATE: &str = include_str!(
     "../../../../sdk-lib/src/main/java/cash/z/ecc/android/sdk/internal/MigrationUpgradeGate.kt"
+);
+#[cfg(feature = "slipstream")]
+const SLIPSTREAM_WALLET_SUMMARY: &str = include_str!(
+    "../../../../slipstream-lib/src/main/java/com/zodl/slipstream/model/SlipstreamWalletSummary.kt"
 );
 
 /// The right-hand side of `const val <name> = <value>` in `source`, trimmed.
@@ -71,35 +80,122 @@ fn kotlin_enum_code(source: &str, entry: &str) -> i64 {
         .unwrap_or_else(|_| panic!("`{entry}({code})` has no integer code"))
 }
 
-/// Every reason [`PqMoveError::reason`] reports, one per refusal category.
-fn pq_move_reasons() -> Vec<String> {
-    [
-        PqMoveError::NotAvailable,
-        PqMoveError::BelowFee,
-        PqMoveError::ExceedsSpendable(MovePool::Transparent),
-        PqMoveError::InvalidSource(MovePool::Transparent),
-        PqMoveError::MixedInputs(ProposalError::EphemeralAddressLinkability),
-        PqMoveError::SyncRequired,
-        PqMoveError::TooLarge(ProposalError::ShieldingIncomplete {
-            value_left: Zatoshis::ZERO,
-        }),
-    ]
-    .iter()
-    .map(|error| error.reason().expect("a refusal category").to_owned())
-    .collect()
+/// Every value `next` yields, starting from `None`, until it returns `None`.
+fn walk<E>(next: fn(Option<&E>) -> Option<E>) -> Vec<E> {
+    let mut all = Vec::new();
+    while let Some(error) = next(all.last()) {
+        all.push(error);
+        assert!(all.len() <= 64, "the walk over the variants does not end");
+    }
+    all
 }
 
-/// Every reason [`PqSpendError::reason`] reports, one per refusal category.
-fn pq_spend_reasons() -> Vec<String> {
-    [
-        PqSpendError::NoSeedDerivation,
-        PqSpendError::SeedMismatch,
-        PqSpendError::PqKeyUnavailable,
-        PqSpendError::PqSigningFailed,
-    ]
-    .iter()
-    .map(|error| error.reason().expect("a refusal category").to_owned())
-    .collect()
+/// The variant after `error` in a walk over every variant of [`PqMoveError`], or `None` after the
+/// last. The `match` has no wildcard, so a new variant does not compile until it has an arm here;
+/// give it its place in the walk, so its reason is compared with the Kotlin constants.
+fn next_pq_move_error(error: Option<&PqMoveError>) -> Option<PqMoveError> {
+    match error {
+        None => Some(PqMoveError::NotAvailable),
+        Some(PqMoveError::NotAvailable) => Some(PqMoveError::BelowFee),
+        Some(PqMoveError::BelowFee) => Some(PqMoveError::ExceedsSpendable(MovePool::Transparent)),
+        Some(PqMoveError::ExceedsSpendable(_)) => {
+            Some(PqMoveError::InvalidSource(MovePool::Transparent))
+        }
+        Some(PqMoveError::InvalidSource(_)) => Some(PqMoveError::MixedInputs(
+            ProposalError::EphemeralAddressLinkability,
+        )),
+        Some(PqMoveError::MixedInputs(_)) => Some(PqMoveError::SyncRequired),
+        Some(PqMoveError::SyncRequired) => {
+            Some(PqMoveError::TooLarge(ProposalError::ShieldingIncomplete {
+                value_left: Zatoshis::ZERO,
+            }))
+        }
+        Some(PqMoveError::TooLarge(_)) => Some(PqMoveError::UnknownAccount),
+        Some(PqMoveError::UnknownAccount) => {
+            Some(PqMoveError::Receivers(PqReceiversError::UnknownAccount))
+        }
+        Some(PqMoveError::Receivers(_)) => Some(PqMoveError::Proposal(
+            ProposalError::EphemeralAddressLinkability,
+        )),
+        Some(PqMoveError::Proposal(_)) => Some(PqMoveError::Other(String::new())),
+        Some(PqMoveError::Other(_)) => None,
+    }
+}
+
+/// The variant after `error` in a walk over every variant of [`PqSpendError`], or `None` after the
+/// last. The `match` has no wildcard, so a new variant does not compile until it has an arm here;
+/// give it its place in the walk, so its reason is compared with the Kotlin constants.
+fn next_pq_spend_error(error: Option<&PqSpendError>) -> Option<PqSpendError> {
+    match error {
+        None => Some(PqSpendError::UnknownAccount),
+        Some(PqSpendError::UnknownAccount) => Some(PqSpendError::NoSeedDerivation),
+        Some(PqSpendError::NoSeedDerivation) => Some(PqSpendError::SeedMismatch),
+        Some(PqSpendError::SeedMismatch) => Some(PqSpendError::Derivation(DerivationError::Empty)),
+        Some(PqSpendError::Derivation(_)) => {
+            Some(PqSpendError::PqDerivation(PqDerivationError::InvalidSeed))
+        }
+        Some(PqSpendError::PqDerivation(_)) => Some(PqSpendError::PqKeyUnavailable),
+        Some(PqSpendError::PqKeyUnavailable) => Some(PqSpendError::PqSigningFailed),
+        Some(PqSpendError::PqSigningFailed) => {
+            Some(PqSpendError::Wallet(SqliteClientError::AccountUnknown))
+        }
+        Some(PqSpendError::Wallet(_)) => None,
+    }
+}
+
+/// The distinct reasons the variants of an error report, sorted, after checking that the walk
+/// visited each variant once.
+fn reasons<E>(all: &[E], reason: fn(&E) -> Option<&'static str>) -> Vec<String> {
+    let variants: HashSet<_> = all.iter().map(std::mem::discriminant).collect();
+    assert_eq!(variants.len(), all.len(), "the walk visits a variant twice");
+    let mut reasons: Vec<String> = all.iter().filter_map(reason).map(str::to_owned).collect();
+    reasons.sort();
+    reasons.dedup();
+    reasons
+}
+
+/// The descriptor JNI gives a parameter of the Kotlin type `ty`, declared in `package`.
+#[cfg(feature = "slipstream")]
+fn jni_descriptor(package: &str, ty: &str) -> String {
+    match ty.trim_end_matches('?') {
+        "Long" => "J".to_owned(),
+        "Int" => "I".to_owned(),
+        "Boolean" => "Z".to_owned(),
+        "ByteArray" => "[B".to_owned(),
+        ty => match ty.strip_prefix("Array<").and_then(|t| t.strip_suffix('>')) {
+            Some(element) => format!("[{}", jni_descriptor(package, element)),
+            None => format!("L{package}/{ty};"),
+        },
+    }
+}
+
+/// The JNI signature of the primary constructor of the Kotlin `data class <class>(...)` in
+/// `source`, read from its `val <name>: <Type>` parameters.
+#[cfg(feature = "slipstream")]
+fn kotlin_ctor_signature(source: &str, class: &str) -> String {
+    let package = source
+        .lines()
+        .find_map(|line| line.strip_prefix("package "))
+        .expect("a Kotlin package")
+        .trim()
+        .replace('.', "/");
+    let header = format!("data class {class}(");
+    let start = source
+        .find(&header)
+        .unwrap_or_else(|| panic!("no `{header}` in the Kotlin source"))
+        + header.len();
+    let parameters: String = source[start..]
+        .lines()
+        .take_while(|line| !line.starts_with(')'))
+        .filter_map(|line| line.trim().strip_prefix("val "))
+        .map(|parameter| {
+            let (_, ty) = parameter
+                .split_once(": ")
+                .unwrap_or_else(|| panic!("`val {parameter}` has no type"));
+            jni_descriptor(&package, ty.trim_end_matches(','))
+        })
+        .collect();
+    format!("({parameters})V")
 }
 
 #[test]
@@ -120,18 +216,16 @@ fn the_pq_move_draws_match_the_kotlin_draws() {
 
 #[test]
 fn the_pq_move_reasons_match_the_kotlin_reasons() {
-    let mut rust = pq_move_reasons();
+    let rust = reasons(&walk(next_pq_move_error), PqMoveError::reason);
     let mut kotlin = kotlin_string_consts(PQ_MOVE_REJECTED_EXCEPTION);
-    rust.sort();
     kotlin.sort();
     assert_eq!(rust, kotlin);
 }
 
 #[test]
 fn the_pq_spend_reasons_match_the_kotlin_reasons() {
-    let mut rust = pq_spend_reasons();
+    let rust = reasons(&walk(next_pq_spend_error), PqSpendError::reason);
     let mut kotlin = kotlin_string_consts(SEED_SPEND_EXCEPTION);
-    rust.sort();
     kotlin.sort();
     assert_eq!(rust, kotlin);
 }
@@ -166,4 +260,31 @@ fn the_mempool_height_matches_the_kotlin_mined_height() {
         kotlin_int_const(JNI_MINED_HEIGHT, "MEMPOOL"),
         crate::MEMPOOL_HEIGHT
     );
+}
+
+#[cfg(feature = "slipstream")]
+#[test]
+fn the_wallet_summary_constructors_match_the_kotlin_classes() {
+    use crate::slipstream::summary::{
+        ACCOUNT_BALANCE_CTOR, JNI_ACCOUNT_BALANCE, JNI_POOL_BALANCE, JNI_SCAN_PROGRESS,
+        JNI_WALLET_SUMMARY, POOL_BALANCE_CTOR, SCAN_PROGRESS_CTOR, WALLET_SUMMARY_CTOR,
+    };
+
+    for (class, signature) in [
+        (JNI_POOL_BALANCE, POOL_BALANCE_CTOR),
+        (JNI_ACCOUNT_BALANCE, ACCOUNT_BALANCE_CTOR),
+        (JNI_SCAN_PROGRESS, SCAN_PROGRESS_CTOR),
+        (JNI_WALLET_SUMMARY, WALLET_SUMMARY_CTOR),
+    ] {
+        let (package, name) = class.rsplit_once('/').expect("a qualified class name");
+        assert!(
+            SLIPSTREAM_WALLET_SUMMARY.contains(&format!("package {}\n", package.replace('/', "."))),
+            "{class} is not in the package of SlipstreamWalletSummary.kt"
+        );
+        assert_eq!(
+            kotlin_ctor_signature(SLIPSTREAM_WALLET_SUMMARY, name),
+            signature,
+            "the constructor of {name}"
+        );
+    }
 }
