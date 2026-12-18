@@ -1,13 +1,17 @@
 package cash.z.ecc.android.sdk.internal.transaction
 
 import cash.z.ecc.android.sdk.exception.TransactionEncoderException
+import cash.z.ecc.android.sdk.internal.Backend
 import cash.z.ecc.android.sdk.internal.SaplingParamFetcher
 import cash.z.ecc.android.sdk.internal.TypesafeBackend
+import cash.z.ecc.android.sdk.internal.TypesafeBackendImpl
 import cash.z.ecc.android.sdk.internal.jni.ProposalInsufficientFundsException
 import cash.z.ecc.android.sdk.internal.jni.ProposalRejectedException
+import cash.z.ecc.android.sdk.internal.model.ProposalUnsafe
 import cash.z.ecc.android.sdk.internal.repository.DerivedDataRepository
 import cash.z.ecc.android.sdk.model.Account
 import cash.z.ecc.android.sdk.model.AccountUuid
+import cash.z.ecc.android.sdk.model.Proposal
 import cash.z.ecc.android.sdk.model.RecipientAddress
 import cash.z.ecc.android.sdk.model.Zatoshi
 import kotlinx.coroutines.CancellationException
@@ -145,6 +149,22 @@ class TransactionEncoderImplErrorMappingTest {
                 }
 
             assertSame(unrelated, exception.rootCause)
+        }
+
+    @Test
+    fun proposeOrchardToIronwoodMigrationMapsATooLargeSweepToProposalTooLarge() =
+        runBlocking {
+            val tooLarge = ProposalRejectedException(ProposalRejectedException.TRANSACTION_TOO_LARGE)
+            val backend = mock(TypesafeBackend::class.java)
+            `when`(backend.proposeOrchardToIronwoodMigration(account)).thenThrow(tooLarge)
+
+            val exception =
+                assertFailsWith<TransactionEncoderException.ProposalTooLargeException> {
+                    encoder(backend).proposeOrchardToIronwoodMigration(account)
+                }
+
+            assertSame(tooLarge, exception.rootCause)
+            assertEquals(null, exception.violation)
         }
 
     @Test
@@ -306,6 +326,69 @@ class TransactionEncoderImplErrorMappingTest {
             val recipient = mock(RecipientAddress::class.java)
             `when`(backend.proposeSendMaxTransfer(account, recipient, null)).thenThrow(backendFailure)
             assertFails { encoder(backend).proposeSendMax(account, recipient, null) }
+        }
+
+    @Test
+    fun proposeShieldingReportsACorruptProposalAsTheShieldingWrapper() =
+        runBlocking<Unit> {
+            val corrupt = mock(ProposalUnsafe::class.java)
+            `when`(corrupt.totalFeeRequired()).thenReturn(15_000L)
+            `when`(corrupt.totalPaymentAmount()).thenReturn(-1L)
+            val backend = mock(Backend::class.java)
+            `when`(
+                backend.proposeShielding(account.accountUuid.value, THRESHOLD.value, null, null)
+            ).thenReturn(corrupt)
+
+            val exception =
+                assertFailsWith<TransactionEncoderException.ProposalShieldingException> {
+                    encoder(TypesafeBackendImpl(backend)).proposeShielding(account, THRESHOLD, null, null)
+                }
+
+            val cause = assertIs<IllegalArgumentException>(exception.rootCause)
+            assertSame(cause, exception.cause)
+            assertEquals(Proposal.NEGATIVE_PAYMENT_AMOUNT_MESSAGE, cause.message)
+        }
+
+    @Test
+    fun proposeTransferReportsACorruptProposalAsTheParametersWrapper() =
+        runBlocking<Unit> {
+            val corrupt = mock(ProposalUnsafe::class.java)
+            `when`(corrupt.totalFeeRequired()).thenReturn(10_000L)
+            `when`(corrupt.totalPaymentAmount()).thenReturn(-1L)
+            val backend = mock(Backend::class.java)
+            `when`(
+                backend.proposeTransfer(account.accountUuid.value, RECIPIENT, AMOUNT.value, null)
+            ).thenReturn(corrupt)
+
+            val exception =
+                assertFailsWith<TransactionEncoderException.ProposalFromParametersException> {
+                    encoder(TypesafeBackendImpl(backend)).proposeTransfer(account, RECIPIENT, AMOUNT, null)
+                }
+
+            val cause = assertIs<IllegalArgumentException>(exception.rootCause)
+            assertEquals(Proposal.NEGATIVE_PAYMENT_AMOUNT_MESSAGE, cause.message)
+        }
+
+    @Test
+    fun proposeSendMaxReportsACorruptProposalAsTheParametersWrapper() =
+        runBlocking<Unit> {
+            val corrupt = mock(ProposalUnsafe::class.java)
+            `when`(corrupt.totalFeeRequired()).thenReturn(10_000L)
+            `when`(corrupt.totalPaymentAmount()).thenReturn(-1L)
+            val recipient = mock(RecipientAddress::class.java)
+            `when`(recipient.encoding).thenReturn(RECIPIENT)
+            val backend = mock(Backend::class.java)
+            `when`(
+                backend.proposeSendMaxTransfer(account.accountUuid.value, RECIPIENT, null, null)
+            ).thenReturn(corrupt)
+
+            val exception =
+                assertFailsWith<TransactionEncoderException.ProposalFromParametersException> {
+                    encoder(TypesafeBackendImpl(backend)).proposeSendMax(account, recipient, null)
+                }
+
+            val cause = assertIs<IllegalArgumentException>(exception.rootCause)
+            assertEquals(Proposal.NEGATIVE_PAYMENT_AMOUNT_MESSAGE, cause.message)
         }
 
     private fun encoder(backend: TypesafeBackend): TransactionEncoderImpl =

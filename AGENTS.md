@@ -146,6 +146,43 @@ all the way to the Rust backend before failing.
   below: that note covers data flowing _out of_ Rust into `Jni*` holders;
   this section covers caller input flowing _toward_ Rust.
 
+### Exception: OHTTP configuration public keys are validated in `Ohttp.configure`
+
+The OHTTP post-quantum key types of `lightwallet-client-lib`
+(`OhttpEnvelopeV2Ed25519Key`, `OhttpEnvelopeV2SlhDsaKey` and
+`OhttpRelayWeightsMlDsaKey`, in `model/OhttpPostQuantumValues.kt`) do not
+validate on construction. This is the one accepted exception to "validate on
+construction through the backend" above, and it is limited to these types.
+
+- **Why.** An app builds its `OhttpConfiguration` from build-time values
+  before it calls into the SDK, at a point where the native library may not
+  be loaded yet. A constructor that called into Rust would force the load
+  there, or fail. A Kotlin check is not an option either: the rule above
+  forbids a second parser, and it would drift from the native one.
+- **What the types do.** They are semantic wrappers (a key cannot be passed
+  where another kind of value is expected), and they only trim the text and
+  lower-case it. They hold public verification keys, never secret material.
+- **Where the check happens.** The native library is the only place that
+  checks the form of these values (`zodl-ohttp-client`), and it does so when
+  the configuration is installed there. That is one of two moments:
+  - The library is already loaded when the app calls `Ohttp.configure`: a
+    malformed envelope key makes `Ohttp.configure` throw
+    `IllegalArgumentException`.
+  - The library is not loaded yet (the case this exception is for):
+    `Ohttp.configure` keeps the configuration and returns, and the check
+    runs when the library loads. Nothing is thrown that the app could
+    catch: a refused key turns OHTTP off for the process (both networks),
+    with one log line that names the field, never the value. Do not rely
+    on a `try`/`catch` around `Ohttp.configure` to detect a bad key.
+
+  In both cases a malformed relay weights key is logged by field name and
+  left out, and no request is sent under a configuration that was not
+  checked.
+- **Do not extend it.** Never add a regex, a prefix check or a length check
+  to these types in Kotlin, and do not copy the pattern for a type that
+  holds secret key material, an address or a seed: those validate on
+  construction, as `UnifiedSpendingKey` does.
+
 ### Key material in errors and logs (MUST)
 
 - Rust side: NEVER interpolate caller-supplied input into `anyhow!` /

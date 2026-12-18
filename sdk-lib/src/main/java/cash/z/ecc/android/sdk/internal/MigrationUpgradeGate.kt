@@ -41,35 +41,36 @@ internal fun migrationGatePhase(
     }
 }
 
-/** Why a transaction must not be submitted. */
-internal enum class SubmissionRefusal {
-    WRONG_BRANCH,
-    EXPIRED
+/** Why a transaction must not be submitted, by the code the Rust layer's submission check gives it. */
+internal enum class SubmissionRefusal(
+    val code: Int
+) {
+    WRONG_BRANCH(1),
+    EXPIRED(2);
+
+    companion object {
+        /** The refusal the Rust layer's [code] stands for, or null for any other code (`0` submittable). */
+        fun fromCode(code: Int?): SubmissionRefusal? = entries.firstOrNull { it.code == code }
+    }
 }
 
 /**
+ * The Rust layer's verdict on a raw transaction at the next height, as [transactionSubmittability] gives it: a code
+ * [SubmissionRefusal.fromCode] decodes, or null when it cannot be judged. Production callers bind
+ * [transactionSubmittability] to their network; a plain JVM unit test, which has no native library, substitutes a
+ * stand-in.
+ */
+internal typealias SubmittabilityCheck = (rawTx: ByteArray, nextHeight: BlockHeight) -> Int?
+
+/**
  * Whether a raw transaction can still be mined at [nextHeight]: it was built for the consensus
- * era of that height and has not expired by then. Both are read from the transaction's fixed prefix.
- * An unreadable transaction does not refuse, so one this check cannot judge is never blocked by it. A
- * zero expiry height means the transaction does not expire.
+ * era of that height and has not expired by then. Both are judged by [submittability], in production the
+ * Rust layer, which reads the transaction with librustzcash. A zero expiry height means the transaction
+ * does not expire. A transaction the check cannot judge does not refuse, so one it cannot read is never
+ * blocked by it.
  */
 internal fun checkSubmittable(
     rawTx: ByteArray,
-    network: ZcashNetwork,
-    nextHeight: BlockHeight
-): SubmissionRefusal? {
-    val expiryHeight = rawTransactionExpiryHeight(rawTx)
-    return when {
-        isBuiltForOtherConsensusEra(rawTx, network, nextHeight) -> {
-            SubmissionRefusal.WRONG_BRANCH
-        }
-
-        expiryHeight != null && expiryHeight != 0L && expiryHeight < nextHeight.value -> {
-            SubmissionRefusal.EXPIRED
-        }
-
-        else -> {
-            null
-        }
-    }
-}
+    nextHeight: BlockHeight,
+    submittability: SubmittabilityCheck,
+): SubmissionRefusal? = SubmissionRefusal.fromCode(submittability(rawTx, nextHeight))

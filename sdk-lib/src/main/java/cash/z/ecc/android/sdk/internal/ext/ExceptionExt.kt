@@ -1,10 +1,13 @@
 package cash.z.ecc.android.sdk.internal.ext
 
+import cash.z.ecc.android.sdk.exception.RustLayerException
 import cash.z.ecc.android.sdk.exception.TransactionEncoderException
 import cash.z.ecc.android.sdk.internal.Twig
 import cash.z.ecc.android.sdk.internal.jni.ProposalInsufficientFundsException
 import cash.z.ecc.android.sdk.internal.jni.ProposalRejectedException
 import cash.z.ecc.android.sdk.internal.jni.ProposalSizeBoundException
+import cash.z.ecc.android.sdk.internal.jni.SeedSpendException
+import cash.z.ecc.android.sdk.internal.jni.SingleUseAddressGapLimitReachedException
 
 @Suppress("SwallowedException", "TooGenericExceptionCaught")
 internal inline fun <R> tryNull(block: () -> R): R? =
@@ -59,23 +62,38 @@ internal const val TREE_SIZE_MISMATCH =
         "expected size at height" // $NON-NLS
 
 /**
+ * The marker the Rust `scanBlocks` puts at the very start of a failure's message when upstream's
+ * `ScanError::is_continuity_error` classifies it as a continuity failure (`SCAN_CONTINUITY_PREFIX` in
+ * `backend-lib`'s `lib.rs`), followed by a colon. It covers the block-hash mismatch and the commitment-tree
+ * conflict, whose texts the list below does not know.
+ */
+internal const val SCAN_CONTINUITY_PREFIX = "SCAN_CONTINUITY:"
+
+/**
+ * The continuity failure texts matched when a message lacks [SCAN_CONTINUITY_PREFIX], lowercased once for the
+ * case-insensitive comparison in [isScanContinuityError].
+ */
+private val SCAN_CONTINUITY_ERROR_MESSAGES =
+    listOf(
+        PREV_HASH_MISMATCH,
+        BLOCK_HEIGHT_DISCONTINUITY,
+        TREE_SIZE_MISMATCH
+    ).map { it.lowercase() }
+
+/**
  * Check whether this error is the result of a failed continuity while scanning new blocks in the Rust layer.
+ *
+ * The Rust layer marks every continuity failure with [SCAN_CONTINUITY_PREFIX]. The older message texts are still
+ * matched as a fallback, for a failure reported without the marker.
  *
  * @return true in case of the check match, false otherwise
  */
 internal fun Throwable.isScanContinuityError(): Boolean {
-    val errorMessages =
-        listOf(
-            PREV_HASH_MISMATCH,
-            BLOCK_HEIGHT_DISCONTINUITY,
-            TREE_SIZE_MISMATCH
-        )
-    errorMessages.forEach { errMessage ->
-        if (this.message?.lowercase()?.contains(errMessage.lowercase()) == true) {
-            return true
+    val message = message ?: return false
+    return message.startsWith(SCAN_CONTINUITY_PREFIX) ||
+        message.lowercase().let { lowercaseMessage ->
+            SCAN_CONTINUITY_ERROR_MESSAGES.any { lowercaseMessage.contains(it) }
         }
-    }
-    return false
 }
 
 // Note: Do NOT change these texts as they match the ones the proposal machinery of
@@ -138,6 +156,10 @@ private fun Throwable.toRejectedProposalException(): TransactionEncoderException
             TransactionEncoderException.ProposalUnsupportedRecipientException(this)
         }
 
+        ProposalRejectedException.INVALID_AMOUNT -> {
+            TransactionEncoderException.ProposalInvalidAmountException(this)
+        }
+
         ProposalRejectedException.SYNC_REQUIRED -> {
             TransactionEncoderException.ProposalSyncRequiredException(this)
         }
@@ -168,3 +190,33 @@ internal fun Throwable.toProposalException(
         } else {
             fallback(this)
         }
+
+/**
+ * Maps a failed `getSingleUseTransparentAddress` call onto its typed exception: a
+ * [SingleUseAddressGapLimitReachedException] within the first [CAUSE_CHAIN_MAX_DEPTH] links of the cause chain
+ * becomes [RustLayerException.SingleUseAddressGapLimitReachedException], anything else
+ * [RustLayerException.GetAddressException].
+ */
+internal fun Throwable.toSingleUseAddressException(): RustLayerException =
+    if (causeChain().any { it is SingleUseAddressGapLimitReachedException }) {
+        RustLayerException.SingleUseAddressGapLimitReachedException(this)
+    } else {
+        RustLayerException.GetAddressException(this)
+    }
+
+/**
+ * The typed exception for the [SeedSpendException] the backend threw when it could not build a proposal from the
+ * seed, or `null` for any other failure, including a [SeedSpendException] of a reason this SDK does not know. Every
+ * caller of the backend's `createProposedTransactions` maps its failure with this, so the typed exceptions are the
+ * same whichever synchronizer built the transactions.
+ */
+internal fun Throwable.asSeedSpendException(): TransactionEncoderException? =
+    (this as? SeedSpendException)?.let {
+        when (it.reason) {
+            SeedSpendException.SEED_MISMATCH -> TransactionEncoderException.SeedMismatchException(it)
+            SeedSpendException.NO_SEED_DERIVATION -> TransactionEncoderException.AccountNotSeedDerivedException(it)
+            SeedSpendException.TPQ_KEY_UNAVAILABLE -> TransactionEncoderException.TPQSpendingKeyUnavailableException(it)
+            SeedSpendException.TPQ_SIGNING_FAILED -> TransactionEncoderException.TPQSigningFailedException(it)
+            else -> null
+        }
+    }

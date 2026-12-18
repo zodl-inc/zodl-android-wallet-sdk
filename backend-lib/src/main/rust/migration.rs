@@ -38,7 +38,7 @@ use jni::{
     objects::{JByteArray, JClass, JLongArray, JObject, JObjectArray, JString, JValue},
     sys::{
         JNI_FALSE, JNI_TRUE, jboolean, jbyteArray, jint, jintArray, jlong, jlongArray, jobject,
-        jobjectArray,
+        jobjectArray, jsize,
     },
 };
 use prost::Message;
@@ -49,12 +49,10 @@ use std::ptr;
 
 use zcash_client_backend::data_api::wallet::input_selection::{LockFilter, LockedInputPolicy};
 use zcash_client_backend::data_api::{InputSource, OutputLockStore, WalletRead};
-#[cfg(test)]
 use zcash_client_backend::keys::UnifiedSpendingKey;
 use zcash_client_backend::wallet::{LockOwner, OutputRef};
 use zcash_client_sqlite::AccountUuid;
 use zcash_client_sqlite::util::SystemClock;
-use zcash_primitives::transaction::fees::zip317::MARGINAL_FEE;
 use zcash_protocol::consensus::{
     BlockHeight, Network, NetworkConstants, Parameters, target_time_between,
 };
@@ -65,9 +63,9 @@ use zcash_protocol::{PoolType, ShieldedPool};
 use zcash_pool_migration::wallet::{WalletMigrationProver, WalletProveError};
 use zcash_pool_migration::{
     engine::{
-        self, MigrationCrypto, MigrationPlan, MigrationState, MigrationTransaction,
-        MigrationTransferId, MigrationTxKind, MigrationTxState, PoolMigrationRead,
-        PoolMigrationWrite, ProveError, RunSizing,
+        self, MigrationPlan, MigrationState, MigrationTransaction, MigrationTransferId,
+        MigrationTxKind, MigrationTxState, PoolMigrationRead, PoolMigrationWrite, ProveError,
+        RunSizing,
     },
     preparation::{PrepInput, PreparationPlan, default_portfolio},
     satisfiability::{
@@ -79,6 +77,7 @@ use zcash_pool_migration::{
 
 use crate::migration_engine::{Backend, EngineError};
 use crate::utils::{catch_unwind, exception::unwrap_exc_or};
+use crate::zip317_fee::marginal_fee_zatoshis;
 
 const JNI_MIGRATION_PROGRESS: &str =
     "cash/z/ecc/android/sdk/internal/model/migration/JniMigrationProgress";
@@ -113,16 +112,20 @@ const JNI_KEYSTONE_BATCH_SIGNED_PCZTS: &str =
 
 /// The zatoshi value below which a leftover post-migration Orchard balance is treated as dust
 /// rather than a residual worth migrating in its own (non-round-number, more identifiable)
-/// transfer. Defined as `2 * MARGINAL_FEE` per Kris Nuttycombe's migratable-total algorithm (team
-/// Slack, 2026-08): currently 10,000 zatoshi (0.0001 ZEC), but this now tracks `MARGINAL_FEE`
-/// rather than being a bare literal, so it moves automatically if ZIP-317's marginal fee ever
-/// changes. Not derived from wallet or account state, so it needs no database access to read.
+/// transfer. Defined as two times the ZIP 317 marginal fee per Kris Nuttycombe's
+/// migratable-total algorithm (team Slack, 2026-08).
 ///
-/// A plain fn, not a `const`, only because [`Zatoshis::into_u64`] (which `u64::from(MARGINAL_FEE)`
-/// goes through) isn't a `const fn` — this is still fixed/deterministic, just recomputed (cheaply)
-/// on every read instead of baked in at compile time.
-fn migration_dust_threshold_zatoshi() -> u64 {
-    u64::from(MARGINAL_FEE) * 2
+/// The marginal fee is the one in effect at `target_height` on the network `params` describes
+/// ([`marginal_fee_zatoshis`]): 10,000 zatoshi before the fee reduction of ZIP 2009 and 2,000
+/// zatoshi from it. Not derived from account state.
+fn migration_dust_threshold_zatoshi<P: Parameters>(params: &P, target_height: BlockHeight) -> u64 {
+    marginal_fee_zatoshis(params, target_height) * 2
+}
+
+/// The Orchard spending key of `usk`, or an error for a key that carries none.
+fn orchard_sk(usk: &UnifiedSpendingKey) -> anyhow::Result<&orchard::keys::SpendingKey> {
+    usk.orchard()
+        .ok_or_else(|| anyhow!("spending key has no Orchard component"))
 }
 
 /// The per-run prepared-note cap for zodl's own in-process signer, well above the crate's
@@ -480,12 +483,15 @@ mod decode_tip_height_tests {
 /// necessarily checkpointed (confirmed live: `root_at_checkpoint_id` returned `None` for a raw
 /// `tip - 1` guess). Used as the anchor for preparation transactions, whose `anchor_boundary()` is
 /// `None` (see `try_prove`'s doc comment).
-fn natural_anchor_height(wallet: &Wallet) -> anyhow::Result<BlockHeight> {
-    wallet
+///
+/// `Ok(None)` means the wallet has no anchor yet: it has not scanned, or its scan trails the chain
+/// tip, as upstream resolves an anchor only once every block up to the policy depth is scanned.
+/// That is the transient "sync first" state, not an error. A failed lookup is still an `Err`.
+fn natural_anchor_height(wallet: &Wallet) -> anyhow::Result<Option<BlockHeight>> {
+    Ok(wallet
         .get_target_and_anchor_heights(std::num::NonZeroU32::MIN)
         .map_err(|e| anyhow!("Error fetching anchor height: {}", e))?
-        .map(|(_, anchor)| anchor)
-        .ok_or_else(|| anyhow!("wallet has no anchor height yet; scan required"))
+        .map(|(_, anchor)| anchor))
 }
 
 /// Computes a fresh preview plan WITHOUT caching it — the read-only building block shared by
@@ -660,7 +666,7 @@ fn commit_or_reuse<R: CryptoRng>(
                 .transactions()
                 .iter()
                 .filter(|t| matches!(t.state(), MigrationTxState::AwaitingSignature))
-                .map(|t| (t.id(), t.pczt().clone()))
+                .filter_map(|t| Some((t.id(), t.pczt()?.to_vec())))
                 .collect();
             return Ok((state, unsigned));
         }
@@ -670,6 +676,63 @@ fn commit_or_reuse<R: CryptoRng>(
     let result = sign(network, target, &mut backend, &migration_plan, rng)?;
     crate::migration_plan_cache::clear(account);
     Ok(result)
+}
+
+/// The JVM class thrown when committing a migration plan fails with upstream's
+/// `CommitError::StalePlan`. The `(String)` constructor signature is part of the JNI contract with
+/// the Kotlin class.
+const STALE_PLAN_EXCEPTION_CLASS: &str =
+    "cash/z/ecc/android/sdk/internal/jni/MigrationStalePlanException";
+
+/// A commit refused with upstream's `CommitError::StalePlan`: the plan no longer matches the
+/// wallet's notes, the fee in effect at the commit height (as across the ZIP 2009 fee reduction)
+/// or the build height, so it must be proposed again. Nothing was built, signed or stored.
+#[derive(Debug)]
+struct StalePlan {
+    context: &'static str,
+}
+
+impl std::fmt::Display for StalePlan {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{}: StalePlan (the plan no longer matches the wallet, the fee schedule or the build \
+             height and must be re-planned)",
+            self.context
+        )
+    }
+}
+
+impl std::error::Error for StalePlan {}
+
+/// Converts a failed commit into the error a commit entry point reports: a [`StalePlan`] for
+/// `CommitError::StalePlan`, which [`throw_if_plan_stale`] raises as its own JVM exception, and
+/// the same `"{context}: {error:?}"` text as before for every other failure.
+fn commit_error<E: std::fmt::Debug>(
+    context: &'static str,
+    error: engine::CommitError<E>,
+) -> anyhow::Error {
+    match error {
+        engine::CommitError::StalePlan => anyhow::Error::new(StalePlan { context }),
+        error => anyhow!("{}: {:?}", context, error),
+    }
+}
+
+/// Raises `MigrationStalePlanException` on the JVM when `error` is a [`StalePlan`], so that Kotlin
+/// can tell a stale plan apart without matching message text. Every other error is left to the
+/// generic exception path; `utils::exception::throw_object` owns the pending-exception contract.
+fn throw_if_plan_stale(env: &mut JNIEnv, error: &anyhow::Error) {
+    if let Some(stale) = error.downcast_ref::<StalePlan>() {
+        let description = stale.to_string();
+        crate::utils::exception::throw_object(env, STALE_PLAN_EXCEPTION_CLASS, |env| {
+            let message = env.new_string(&description)?;
+            env.new_object(
+                STALE_PLAN_EXCEPTION_CLASS,
+                "(Ljava/lang/String;)V",
+                &[JValue::Object(&message)],
+            )
+        });
+    }
 }
 
 fn encode_migration_progress<'a>(
@@ -1204,6 +1267,10 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_
 /// send (`proto::proposal::Proposal::from_standard_proposal(..).encode_to_vec()`), so the Kotlin
 /// side can decode it with the same `Proposal.parseFrom` path an ordinary send already uses —
 /// deliberately not a new, migration-specific encoding.
+///
+/// A sweep too large for a block is thrown as the `transaction_too_large`
+/// `ProposalRejectedException` (see `crate::throw_if_proposal_rejection`); every other failure
+/// is the generic `RuntimeException`.
 #[unsafe(no_mangle)]
 pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_proposeImmediateSendMaxNative<
     'local,
@@ -1218,7 +1285,8 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_
         let (network, mut wallet, _store_conn) = open(system_rng(), env, db_data, network_id)?;
         let account = crate::account_id_from_jni(env, account_uuid)?;
         let proposal =
-            crate::migration_engine::propose_immediate_send_max(&network, &mut wallet, account)?;
+            crate::migration_engine::propose_immediate_send_max(&network, &mut wallet, account)
+                .inspect_err(|e| crate::throw_if_proposal_rejection(env, e))?;
         Ok(crate::utils::rust_bytes_to_java(
             env,
             zcash_client_backend::proto::proposal::Proposal::from_standard_proposal(&proposal)
@@ -1309,7 +1377,8 @@ fn is_prove_ready(
 /// Returns `Ok(true)` if proved (`state` now has this transaction `Proved`, with the proven PCZT
 /// replacing the stored one), `Ok(false)` if its witness/anchor isn't resolvable yet — the funding
 /// note hasn't been observed as spendable yet, or its checkpoint hasn't been reached or was pruned
-/// (`WalletProveError::UnknownSpentNote`/`AnchorNotFound`/`WitnessNotFound`) — this is the ordinary
+/// (`WalletProveError::UnknownSpentNote`/`AnchorNotFound`/`WitnessNotFound`), or, for a
+/// preparation, the wallet has no natural anchor yet (see `natural_anchor_height`) — this is the ordinary
 /// transient "not ready yet" condition, not a failure, matching the old stopgap's `Ok(None)`
 /// contract. Any other error is propagated.
 ///
@@ -1328,9 +1397,22 @@ fn try_prove(
     kind: MigrationTxKind,
     store_conn: &mut Connection,
 ) -> anyhow::Result<bool> {
+    // A preparation with no anchor yet (a wallet before its first scan, or one whose scan trails
+    // the chain tip) is not provable yet, the same transient lane as a transfer whose anchor is
+    // not scanned: leave it `Signed` and let a later sweep retry it.
     let anchor = match kind {
         MigrationTxKind::Transfer { .. } => None,
-        MigrationTxKind::Preparation { .. } => Some(natural_anchor_height(wallet)?),
+        MigrationTxKind::Preparation { .. } => match natural_anchor_height(wallet)? {
+            Some(anchor) => Some(anchor),
+            None => {
+                tracing::info!(
+                    "MIGRATION_DIAG try_prove: {:?} not yet provable (the wallet has no anchor yet; \
+                     its scan has not reached the anchor depth below the chain tip)",
+                    id
+                );
+                return Ok(false);
+            }
+        },
     };
     let params = *wallet.params();
     // The tip the wallet has actually observed and can witness at, which is what bounds the
@@ -1438,10 +1520,7 @@ fn finalize_note_split(
 ) -> anyhow::Result<(Vec<u8>, [u8; 32])> {
     let fvk = {
         let backend = Backend::new(wallet, account, store_conn, *wallet.params())?;
-        backend
-            .orchard_fvk()
-            .cloned()
-            .ok_or_else(|| anyhow!("account has no Orchard full viewing key"))?
+        backend.orchard_fvk()?
     };
     let kind = state
         .transactions()
@@ -1454,6 +1533,16 @@ fn finalize_note_split(
     )
     .map_err(|e| anyhow!("Error finalizing note split: {}", e))?;
     if !proved {
+        // A preparation defers when the wallet has no anchor at all; that is a sync condition, not
+        // a property of the funding note, so it gets its own message.
+        if matches!(kind, MigrationTxKind::Preparation { .. })
+            && natural_anchor_height(wallet)?.is_none()
+        {
+            return Err(anyhow!(
+                "Note-split transaction is not yet finalizable — the wallet has no anchor height \
+                 yet; it must finish syncing before the note split can be proved"
+            ));
+        }
         return Err(anyhow!(
             "Note-split transaction is not yet finalizable — its funding note isn't witnessable yet"
         ));
@@ -1469,7 +1558,10 @@ fn finalize_note_split(
         .iter()
         .find(|t| t.id() == id)
         .expect("just proved above");
-    let bytes = tx.pczt().to_vec();
+    let bytes = tx
+        .pczt()
+        .ok_or_else(|| anyhow!("proven note-split transaction {:?} has no PCZT", id))?
+        .to_vec();
     let extracted = pczt::roles::tx_extractor::TransactionExtractor::new(
         pczt::Pczt::parse(&bytes).map_err(|e| anyhow!("parse proven note-split pczt: {:?}", e))?,
     )
@@ -1529,15 +1621,16 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_
                     network,
                     target,
                     backend,
-                    usk.orchard(),
+                    orchard_sk(&usk)?,
                     migration_plan,
                     rng,
                     ReplanThreshold::DEFAULT,
                 )
-                .map_err(|e| anyhow!("Error committing migration: {:?}", e))?;
+                .map_err(|e| commit_error("Error committing migration", e))?;
                 Ok((state, Vec::new()))
             },
-        )?;
+        )
+        .inspect_err(|e| throw_if_plan_stale(env, e))?;
         let split_id = state
             .transactions()
             .iter()
@@ -1838,7 +1931,7 @@ fn reconcile_invalidated(
         if !matches!(tx.state(), MigrationTxState::Proved) {
             continue;
         }
-        let Some(txid_bytes) = pczt_txid(&mut *rng, tx.pczt()) else {
+        let Some(txid_bytes) = tx.pczt().and_then(|bytes| pczt_txid(&mut *rng, bytes)) else {
             continue;
         };
         let txid = zcash_protocol::TxId::from_bytes(txid_bytes);
@@ -2253,15 +2346,16 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_
                     network,
                     target,
                     backend,
-                    usk.orchard(),
+                    orchard_sk(&usk)?,
                     migration_plan,
                     rng,
                     ReplanThreshold::DEFAULT,
                 )
-                .map_err(|e| anyhow!("Error committing migration schedule: {:?}", e))?;
+                .map_err(|e| commit_error("Error committing migration schedule", e))?;
                 Ok((state, Vec::new()))
             },
-        )?;
+        )
+        .inspect_err(|e| throw_if_plan_stale(env, e))?;
         // MIGRATION_DIAG: dump the committed schedule with the REAL drawn anchor boundaries
         // (the proposal's `anchorHeight` shown to the app is only a duration-display reference —
         // the per-transfer bucket boundaries exist first here, post-commit).
@@ -2585,10 +2679,7 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_
             if state.is_terminal() {
                 return Ok(0);
             }
-            let fvk = backend
-                .orchard_fvk()
-                .cloned()
-                .ok_or_else(|| anyhow!("account has no Orchard full viewing key"))?;
+            let fvk = backend.orchard_fvk()?;
             (state, fvk)
         };
 
@@ -2728,6 +2819,24 @@ fn next_due_transfer_result<'a>(
     })
 }
 
+/// A transfer the engine reports ready to broadcast has no PCZT to extract the transaction from.
+#[derive(Debug)]
+struct MissingPczt(MigrationTransferId);
+
+impl std::fmt::Display for MissingPczt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "proven transfer {:?} has no PCZT", self.0)
+    }
+}
+
+impl std::error::Error for MissingPczt {}
+
+/// The proven PCZT bytes of a transfer that is ready to broadcast, or [`MissingPczt`] when the
+/// store holds none for it.
+fn proven_pczt(tx: &MigrationTransaction) -> Result<&[u8], MissingPczt> {
+    tx.pczt().ok_or(MissingPczt(tx.id()))
+}
+
 /// The next due, deps-mined transfer: tri-state (NOTHING_DUE=0, READY=1, AWAITING_PROOF=2).
 /// `estimated_tip` (pass -1 for none) may only ACCELERATE due-ness; expiry is always checked
 /// against the scanned tip. A terminal migration always returns NOTHING_DUE.
@@ -2829,7 +2938,7 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_
             DueTransferResult::Ready(tx) => {
                 // `Proved` carries the fully witnessed/anchored/proven PCZT bytes (installed by
                 // `finalizeReadyTransfersNative`'s `try_prove`) — extract the txid directly from them.
-                let bytes = tx.pczt();
+                let bytes = proven_pczt(tx)?;
                 let extracted = pczt::roles::tx_extractor::TransactionExtractor::new(
                     pczt::Pczt::parse(bytes)
                         .map_err(|e| anyhow!("parse proven transfer pczt: {:?}", e))?,
@@ -3089,6 +3198,37 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_
     unwrap_exc_or(&mut env, res, ptr::null_mut())
 }
 
+/// A new Java `long[]` holding `values`, as the raw handle a JNI export returns.
+fn long_array(env: &mut JNIEnv, values: &[i64]) -> Result<jlongArray, LongArrayError> {
+    let len = jsize::try_from(values.len()).map_err(|_| LongArrayError::TooLong(values.len()))?;
+    let arr = env.new_long_array(len).map_err(LongArrayError::Jni)?;
+    env.set_long_array_region(&arr, 0, values)
+        .map_err(LongArrayError::Jni)?;
+    Ok(arr.into_raw())
+}
+
+/// Why [`long_array`] could not build a Java `long[]`.
+#[derive(Debug)]
+enum LongArrayError {
+    /// The values do not fit a Java array, whose length is a `jsize`.
+    TooLong(usize),
+    /// The JVM refused to allocate or fill the array.
+    Jni(jni::errors::Error),
+}
+
+impl std::fmt::Display for LongArrayError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            LongArrayError::TooLong(len) => {
+                write!(f, "{len} values do not fit a Java long array")
+            }
+            LongArrayError::Jni(e) => write!(f, "could not build a Java long array: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for LongArrayError {}
+
 /// Reads the two `blocks`-table samples the measured-block-rate estimator needs — the latest
 /// scanned block and the block `window_blocks` below it — via THIS crate's BUNDLED SQLite
 /// (rusqlite), returning `[latest_height, latest_time, older_height, older_time]` (all epoch
@@ -3159,9 +3299,7 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_
                 }
             }
         };
-        let arr = env.new_long_array(out.len() as i32)?;
-        env.set_long_array_region(&arr, 0, &out)?;
-        Ok(arr.into_raw())
+        Ok(long_array(env, &out)?)
     });
     unwrap_exc_or(&mut env, res, std::ptr::null_mut())
 }
@@ -3297,9 +3435,7 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_
             .map_err(|e| anyhow!("migration-summary mmap disable: {}", e))?;
 
         let out = migration_summary(&conn);
-        let arr = env.new_long_array(out.len() as i32)?;
-        env.set_long_array_region(&arr, 0, &out)?;
-        Ok(arr.into_raw())
+        Ok(long_array(env, &out)?)
     });
     unwrap_exc_or(&mut env, res, std::ptr::null_mut())
 }
@@ -3626,10 +3762,12 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_
     unwrap_exc_or(&mut env, res, 0)
 }
 
-/// What the run's stored transactions say about the NU7 upgrade, for a wallet whose next height is
-/// `next_height`: `0` clear (or no migration), `1` a transaction built for the old consensus branch
-/// can no longer be mined, `2` such a transaction may already have been sent, so wait until the
-/// wallet has scanned the block before the activation. See [`crate::migration_gate`].
+/// What the run's stored transactions say about the network upgrades from NU7 on, for a wallet
+/// whose next height is `next_height`, as `[verdict, activationHeight]`. `verdict` is `0` clear (or
+/// no migration), `1` a transaction built for an older consensus branch can no longer be mined, `2`
+/// such a transaction may already have been sent, so wait until the wallet has scanned the block
+/// before the activation. `activationHeight` is the activation height of the upgrade whose era
+/// `next_height` is in when the verdict is `1`, else `0`. See [`crate::migration_gate`].
 #[unsafe(no_mangle)]
 pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_migrationUpgradeVerdictNative<
     'local,
@@ -3640,31 +3778,34 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_
     network_id: jint,
     account_uuid: JByteArray<'local>,
     next_height: jlong,
-) -> jint {
+) -> jlongArray {
     let res = catch_unwind(&mut env, |env| {
         let (_network, wallet, mut store_conn) = open(system_rng(), env, db_data, network_id)?;
         let account = crate::account_id_from_jni(env, account_uuid)?;
         let next_height = decode_tip_height(next_height)?;
         let mut backend = Backend::new(&wallet, account, &mut store_conn, *wallet.params())?;
-        let Some(state) = read_reconciled(&wallet, &mut backend)? else {
-            return Ok(0);
+        let verdict = match read_reconciled(&wallet, &mut backend)? {
+            None => crate::migration_gate::UpgradeVerdict::Clear,
+            Some(state) => {
+                let fully_scanned = wallet
+                    .block_fully_scanned()
+                    .map_err(|e| anyhow!("fully scanned height lookup failed: {}", e))?
+                    .map(|metadata| metadata.block_height());
+                crate::migration_gate::upgrade_verdict(
+                    wallet.params(),
+                    state
+                        .transactions()
+                        .iter()
+                        .filter_map(|t| Some((t.state(), t.pczt()?))),
+                    next_height,
+                    fully_scanned,
+                )
+            }
         };
-        let fully_scanned = wallet
-            .block_fully_scanned()
-            .map_err(|e| anyhow!("fully scanned height lookup failed: {}", e))?
-            .map(|metadata| metadata.block_height());
-        let verdict = crate::migration_gate::upgrade_verdict(
-            wallet.params(),
-            state
-                .transactions()
-                .iter()
-                .map(|t| (t.state(), &t.pczt()[..])),
-            next_height,
-            fully_scanned,
-        );
-        Ok(verdict.code())
+        let out = [i64::from(verdict.code()), verdict.activation_height()];
+        Ok(long_array(env, &out)?)
     });
-    unwrap_exc_or(&mut env, res, 0)
+    unwrap_exc_or(&mut env, res, std::ptr::null_mut())
 }
 
 #[unsafe(no_mangle)]
@@ -3715,30 +3856,42 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_
     unwrap_exc_or(&mut env, res, ptr::null_mut())
 }
 
-/// A fixed protocol-level value (`2 * MARGINAL_FEE`), not derived from any wallet or account
-/// state, so unlike every other export in this file this needs no `db_data`/`network_id`/account
-/// argument and can't fail or panic (no `catch_unwind` / `unwrap_exc_or` needed).
+/// Two times the ZIP 317 marginal fee in effect at the height the wallet builds its next
+/// transaction for ([`target_height`]). It reads that height from the wallet database, as
+/// [`migratableOrchardTotalNative`] does, so the threshold and the total it is compared against
+/// use the same marginal fee.
 #[unsafe(no_mangle)]
 pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_migrationDustThresholdZatoshiNative<
     'local,
 >(
-    _env: JNIEnv<'local>,
+    mut env: JNIEnv<'local>,
     _: JClass<'local>,
+    db_data: JString<'local>,
+    network_id: jint,
 ) -> jlong {
-    migration_dust_threshold_zatoshi() as jlong
+    let res = catch_unwind(&mut env, |env| {
+        let (network, wallet, _store_conn) = open(system_rng(), env, db_data, network_id)?;
+        let target = target_height(&wallet)?;
+        Ok(jlong::try_from(migration_dust_threshold_zatoshi(
+            &network, target,
+        ))?)
+    });
+    unwrap_exc_or(&mut env, res, 0)
 }
 
 /// Kris Nuttycombe's per-note "is the leftover balance actually worth prompting to migrate"
 /// total (Zcash Foundation Slack, MOB-1750 follow-up, 2026-08): `sum(value - MARGINAL_FEE)` over
-/// every spendable Orchard note whose value exceeds `MARGINAL_FEE`. Notes at or below
+/// every spendable Orchard note whose value exceeds `MARGINAL_FEE`, where `MARGINAL_FEE` is the
+/// ZIP 317 marginal fee in effect at the wallet's target height. Notes at or below
 /// `MARGINAL_FEE` cost more to spend than they're worth, so summing net-of-fee value only across
 /// notes actually worth spending answers "how much would the user actually receive if they
 /// migrated everything right now" — replacing the raw aggregate Orchard balance the Kotlin call
 /// site compared against [`migration_dust_threshold_zatoshi`] before this.
 ///
 /// [`InputSource::select_unspent_notes`] already applies the `value > MARGINAL_FEE` filter at the
-/// SQL layer (`zcash_client_sqlite::wallet::common::select_unspent_notes`), so every note this
-/// call sees already qualifies for the sum — no re-filtering needed here.
+/// SQL layer (`zcash_client_sqlite::wallet::common::select_unspent_notes`), with the marginal fee
+/// at the same target height, so every note this call sees already qualifies for the sum — no
+/// re-filtering needed here.
 ///
 /// `LockFilter::Policy(&LockedInputPolicy::Exclude)` matches `migration_engine::Backend`'s own
 /// `spendable_orchard()` (the migration engine's real note-selection view), not the `Unfiltered`
@@ -3760,7 +3913,7 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_
     account_uuid: JByteArray<'local>,
 ) -> jlong {
     let res = catch_unwind(&mut env, |env| {
-        let (_network, wallet, _store_conn) = open(system_rng(), env, db_data, network_id)?;
+        let (network, wallet, _store_conn) = open(system_rng(), env, db_data, network_id)?;
         let account = crate::account_id_from_jni(env, account_uuid)?;
         let target = target_height(&wallet)?;
 
@@ -3774,7 +3927,7 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_
             )
             .map_err(|e| anyhow!("Error reading migratable Orchard total: {}", e))?;
 
-        let marginal_fee = u64::from(MARGINAL_FEE);
+        let marginal_fee = marginal_fee_zatoshis(&network, target);
         let total: u64 = received
             .orchard()
             .iter()
@@ -3818,6 +3971,31 @@ fn account_zip32_derivation(
     ))
 }
 
+/// The external-signer `sign` strategy for `commit_or_reuse`, shared by every
+/// `createUnsigned*PcztNative` entry point: builds the cached plan's transactions unsigned and
+/// returns each as its id and PCZT bytes, for the caller to filter by kind and hand to Keystone.
+fn build_unsigned_preparation_parts<R: CryptoRng>(
+    network: &Network,
+    target: BlockHeight,
+    backend: &mut Backend<Wallet>,
+    migration_plan: &MigrationPlan,
+    rng: &mut R,
+) -> anyhow::Result<MigrationCommitOutcome> {
+    let (state, unsigned) = engine::build_preparation_unsigned(
+        network,
+        target,
+        backend,
+        migration_plan,
+        rng,
+        ReplanThreshold::DEFAULT,
+    )
+    .map_err(|e| commit_error("Error building unsigned migration PCZTs", e))?;
+    Ok((
+        state,
+        unsigned.into_iter().map(|tx| tx.into_parts()).collect(),
+    ))
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_createUnsignedNoteSplitPcztNative<
     'local,
@@ -3843,22 +4021,9 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_
                 target,
             },
             decode_plan_handle(proposal_handle)?,
-            |network, target, backend, migration_plan, rng| {
-                let (state, unsigned) = engine::build_preparation_unsigned(
-                    network,
-                    target,
-                    backend,
-                    migration_plan,
-                    rng,
-                    ReplanThreshold::DEFAULT,
-                )
-                .map_err(|e| anyhow!("Error building unsigned migration PCZTs: {:?}", e))?;
-                Ok((
-                    state,
-                    unsigned.into_iter().map(|tx| tx.into_parts()).collect(),
-                ))
-            },
-        )?;
+            build_unsigned_preparation_parts,
+        )
+        .inspect_err(|e| throw_if_plan_stale(env, e))?;
         let split_id = state
             .transactions()
             .iter()
@@ -3981,22 +4146,9 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_
                 target,
             },
             decode_plan_handle(proposal_handle)?,
-            |network, target, backend, migration_plan, rng| {
-                let (state, unsigned) = engine::build_preparation_unsigned(
-                    network,
-                    target,
-                    backend,
-                    migration_plan,
-                    rng,
-                    ReplanThreshold::DEFAULT,
-                )
-                .map_err(|e| anyhow!("Error building unsigned migration PCZTs: {:?}", e))?;
-                Ok((
-                    state,
-                    unsigned.into_iter().map(|tx| tx.into_parts()).collect(),
-                ))
-            },
-        )?;
+            build_unsigned_preparation_parts,
+        )
+        .inspect_err(|e| throw_if_plan_stale(env, e))?;
         let transfer_ids: std::collections::HashSet<MigrationTransferId> = state
             .transactions()
             .iter()
@@ -4076,22 +4228,9 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_
                 target,
             },
             decode_plan_handle(proposal_handle)?,
-            |network, target, backend, migration_plan, rng| {
-                let (state, unsigned) = engine::build_preparation_unsigned(
-                    network,
-                    target,
-                    backend,
-                    migration_plan,
-                    rng,
-                    ReplanThreshold::DEFAULT,
-                )
-                .map_err(|e| anyhow!("Error building unsigned migration PCZTs: {:?}", e))?;
-                Ok((
-                    state,
-                    unsigned.into_iter().map(|tx| tx.into_parts()).collect(),
-                ))
-            },
-        )?;
+            build_unsigned_preparation_parts,
+        )
+        .inspect_err(|e| throw_if_plan_stale(env, e))?;
         let prep_kinds: std::collections::HashMap<MigrationTransferId, (usize, usize)> = state
             .transactions()
             .iter()
@@ -4329,15 +4468,18 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_
 >(
     mut env: JNIEnv<'local>,
     _: JClass<'local>,
+    network_id: jint,
     split_unsigned: JByteArray<'local>,
     transfer_unsigned: JObjectArray<'local>,
     batch_sign_response: JByteArray<'local>,
 ) -> jobject {
     let res = catch_unwind(&mut env, |env| {
+        let network = crate::parse_network(network_id)?;
         let split_unsigned = crate::utils::java_nullable_bytes_to_rust(env, &split_unsigned)?;
         let transfer_unsigned = decode_byte_array_list(env, &transfer_unsigned)?;
         let batch_sign_response = crate::utils::java_bytes_to_rust(env, &batch_sign_response)?;
         let (split_signed, transfers_signed) = crate::migration_keystone::apply_batch_signatures(
+            network.network_type(),
             split_unsigned.as_deref(),
             &transfer_unsigned,
             &batch_sign_response,
@@ -4538,7 +4680,7 @@ mod live_wallet_signing_tests {
                 &network,
                 target,
                 &mut backend,
-                usk.orchard(),
+                usk.orchard().expect("an Orchard key"),
                 &migration_plan,
                 &mut rng,
                 ReplanThreshold::DEFAULT,
@@ -4553,7 +4695,7 @@ mod live_wallet_signing_tests {
         let fvk = {
             let backend = Backend::new(&wallet, account, &mut store_conn, network)
                 .expect("account exists for migration store");
-            backend.orchard_fvk().expect("fvk").clone()
+            backend.orchard_fvk().expect("fvk")
         };
 
         let ids_and_kinds: Vec<(MigrationTransferId, MigrationTxKind)> = state
@@ -4723,11 +4865,16 @@ mod live_wallet_signing_tests {
         // signed-but-unproven PCZT, still missing its witness/anchor — the same shape
         // `storeSignedNoteSplitPcztNative` receives back from Kotlin after a real Keystone round
         // trip.
-        let ask = orchard::keys::SpendAuthorizingKey::from(usk.orchard());
+        let ask = orchard::keys::SpendAuthorizingKey::from(usk.orchard().expect("an Orchard key"));
         let unsigned_pczt =
             pczt::Pczt::parse(&unsigned_split_bytes).expect("parse unsigned split pczt");
-        let signed_pczt = zcash_pool_migration::build::sign_pczt(system_rng(), unsigned_pczt, &ask)
-            .expect("sign split pczt out-of-process");
+        let signed_pczt = zcash_pool_migration::build::sign_pczt(
+            system_rng(),
+            unsigned_pczt,
+            network.network_type(),
+            &ask,
+        )
+        .expect("sign split pczt out-of-process");
         let signed_bytes = signed_pczt
             .serialize()
             .expect("serialize signed split pczt");
@@ -5571,18 +5718,19 @@ mod next_due_transfer_tests {
         MigrationTransaction::from_parts(
             MigrationTransferId::new(id),
             MigrationTxKind::Transfer { crossing: 0 },
-            vec![0u8; 32], // dummy pczt
-            vec![],        // no deps
+            dummy_built(zcash_protocol::TxId::from_bytes([id as u8; 32])),
+            vec![], // no deps
             BlockHeight::from_u32(scheduled),
             BlockHeight::from_u32(expiry),
             Some(BlockHeight::from_u32(scheduled.saturating_sub(10))), // anchor_boundary
-            zcash_protocol::TxId::from_bytes([id as u8; 32]),
             state,
             None,
             None,
             vec![[id as u8; 32]],
             None,
+            None, // orchard_change
         )
+        .expect("a built state carries a built transaction")
     }
 
     fn preparation(
@@ -5594,18 +5742,19 @@ mod next_due_transfer_tests {
         MigrationTransaction::from_parts(
             MigrationTransferId::new(id),
             MigrationTxKind::Preparation { layer: 0, index: 0 },
-            vec![0u8; 32], // dummy pczt
-            vec![],        // no deps
+            dummy_built(zcash_protocol::TxId::from_bytes([id as u8; 32])),
+            vec![], // no deps
             BlockHeight::from_u32(scheduled),
             BlockHeight::from_u32(expiry),
             Some(BlockHeight::from_u32(scheduled.saturating_sub(10))), // anchor_boundary
-            zcash_protocol::TxId::from_bytes([id as u8; 32]),
             state,
             None,
             None,
             vec![[id as u8; 32]],
             None,
+            None, // orchard_change
         )
+        .expect("a built state carries a built transaction")
     }
 
     /// Drives the real, delegated `next_due_transfer_result` over a fresh in-memory store built
@@ -5696,18 +5845,19 @@ mod next_due_transfer_tests {
         let signed_tx = MigrationTransaction::from_parts(
             MigrationTransferId::new(1),
             MigrationTxKind::Transfer { crossing: 0 },
-            vec![0u8; 32], // dummy pczt
-            vec![],        // no deps
+            dummy_built(zcash_protocol::TxId::from_bytes([1u8; 32])),
+            vec![], // no deps
             BlockHeight::from_u32(scheduled),
             BlockHeight::from_u32(3000),
             Some(BlockHeight::from_u32(980)), // anchor_boundary: settled well ahead of `scheduled`
-            zcash_protocol::TxId::from_bytes([1u8; 32]),
             MigrationTxState::Signed,
             None,
             None,
             vec![[1u8; 32]],
             None,
-        );
+            None, // orchard_change
+        )
+        .expect("a built state carries a built transaction");
         let mut signed_state = make_state(MigrationStatus::InProgress, vec![signed_tx]);
         assert!(
             matches!(
@@ -5875,6 +6025,8 @@ mod next_due_transfer_tests {
     impl PoolMigrationRead for InMemoryStore {
         type Error = anyhow::Error;
 
+        type Crossing = zcash_pool_migration::pools::crossing::OrchardToIronwood;
+
         fn get_migration(&self) -> Result<Option<MigrationState>, Self::Error> {
             Ok(Some(self.state.clone()))
         }
@@ -6031,18 +6183,19 @@ mod next_due_transfer_delegation_tests {
         MigrationTransaction::from_parts(
             MigrationTransferId::new(id),
             MigrationTxKind::Transfer { crossing: 0 },
-            vec![0u8; 32], // dummy pczt
-            vec![],        // no deps
+            dummy_built(zcash_protocol::TxId::from_bytes([id as u8; 32])),
+            vec![], // no deps
             BlockHeight::from_u32(scheduled),
             BlockHeight::from_u32(expiry),
             Some(BlockHeight::from_u32(scheduled.saturating_sub(10))), // anchor_boundary
-            zcash_protocol::TxId::from_bytes([id as u8; 32]),
             MigrationTxState::Proved,
             None,
             Some(unsatisfiable),
             vec![[id as u8; 32]],
             None,
+            None, // orchard_change
         )
+        .expect("a built state carries a built transaction")
     }
 
     /// Drives the OLD hand-rolled filter (pre-delegation), preserved here only as the fixed
@@ -6374,18 +6527,19 @@ mod record_transfer_result_tests {
         MigrationTransaction::from_parts(
             MigrationTransferId::new(id),
             MigrationTxKind::Transfer { crossing: 0 },
-            vec![0u8; 32],
+            dummy_built(zcash_protocol::TxId::from_bytes([id as u8; 32])),
             vec![],
             BlockHeight::from_u32(scheduled),
             BlockHeight::from_u32(expiry),
             Some(BlockHeight::from_u32(scheduled.saturating_sub(10))),
-            zcash_protocol::TxId::from_bytes([id as u8; 32]),
             state,
             None,
             None,
             vec![[id as u8; 32]],
             None,
+            None, // orchard_change
         )
+        .expect("a built state carries a built transaction")
     }
 
     const ACCOUNT: &[u8] = &[1u8; 16];
@@ -6961,18 +7115,19 @@ mod late_dependency_anchor_tests {
         MigrationTransaction::from_parts(
             MigrationTransferId::new(id),
             MigrationTxKind::Preparation { layer: 0, index: 0 },
-            vec![0u8; 32],
+            dummy_built(zcash_protocol::TxId::from_bytes([id as u8; 32])),
             vec![],
             BlockHeight::from_u32(ANCHOR - 100),
             BlockHeight::from_u32(0), // never expires
-            None,
-            zcash_protocol::TxId::from_bytes([id as u8; 32]), // preparation carries no drawn boundary
+            None,                     // preparation carries no drawn boundary
             state,
             None,
             None,
             vec![[id as u8; 32]],
             None,
+            None, // orchard_change
         )
+        .expect("a built state carries a built transaction")
     }
 
     /// A transfer with a drawn `anchor_boundary` that `depends_on` the given preparation ids.
@@ -6985,7 +7140,7 @@ mod late_dependency_anchor_tests {
         MigrationTransaction::from_parts(
             MigrationTransferId::new(id),
             MigrationTxKind::Transfer { crossing: 0 },
-            vec![0u8; 32],
+            dummy_built(zcash_protocol::TxId::from_bytes([id as u8; 32])),
             depends_on
                 .into_iter()
                 .map(MigrationTransferId::new)
@@ -6993,13 +7148,14 @@ mod late_dependency_anchor_tests {
             BlockHeight::from_u32(anchor + 50), // broadcast after the anchor settles
             BlockHeight::from_u32(0),           // never expires (isolate the anchor logic)
             Some(BlockHeight::from_u32(anchor)),
-            zcash_protocol::TxId::from_bytes([id as u8; 32]),
             state,
             None,
             None,
             vec![[id as u8; 32]],
             None,
+            None, // orchard_change
         )
+        .expect("a built state carries a built transaction")
     }
 
     pub(super) fn state_with(transactions: Vec<MigrationTransaction>) -> MigrationState {
@@ -7325,6 +7481,18 @@ mod reanchor_healing_tests {
     }
 }
 
+/// A built transaction for test fixtures: placeholder PCZT bytes under `txid`, never proved,
+/// broadcast or read as PCZT bytes.
+#[cfg(test)]
+fn dummy_built(
+    txid: zcash_protocol::TxId,
+) -> Option<zcash_pool_migration::engine::BuiltTransaction> {
+    Some(zcash_pool_migration::engine::BuiltTransaction::from_parts(
+        vec![0u8; 32],
+        txid,
+    ))
+}
+
 /// A `PoolMigrationRead`/`PoolMigrationWrite` store that answers every chain-fact query with the
 /// healthy "nothing new to report" default (`Satisfiable`, never mined, no persisted migration) and
 /// records writes nowhere. `next_step` (the pure decision the trace/synthetic tests used to call
@@ -7344,6 +7512,8 @@ struct NoOpPoolMigrationStore;
 #[cfg(test)]
 impl PoolMigrationRead for NoOpPoolMigrationStore {
     type Error = EngineError;
+
+    type Crossing = zcash_pool_migration::pools::crossing::OrchardToIronwood;
 
     fn get_migration(&self) -> Result<Option<MigrationState>, Self::Error> {
         Ok(None)
@@ -7430,7 +7600,7 @@ mod state_machine_trace_tests {
     };
     use zcash_protocol::consensus::BlockHeight;
 
-    use super::NoOpPoolMigrationStore;
+    use super::{NoOpPoolMigrationStore, dummy_built};
 
     const EXPIRY: u32 = 4_285_440;
     const BUCKET: u32 = 12;
@@ -7541,7 +7711,7 @@ mod state_machine_trace_tests {
                     MigrationTransaction::from_parts(
                         MigrationTransferId::new(s.id),
                         s.kind,
-                        vec![0u8; 32],
+                        dummy_built(zcash_protocol::TxId::from_bytes([s.id as u8; 32])),
                         s.deps
                             .iter()
                             .map(|d| MigrationTransferId::new(*d))
@@ -7549,13 +7719,14 @@ mod state_machine_trace_tests {
                         BlockHeight::from_u32(s.scheduled),
                         BlockHeight::from_u32(EXPIRY),
                         s.boundary.map(BlockHeight::from_u32),
-                        zcash_protocol::TxId::from_bytes([s.id as u8; 32]),
                         *st,
                         None,   // lock_owner
                         None,   // unsatisfiable
                         vec![], // spend_nullifiers
                         None,   // broadcast_failure_at
+                        None,   // orchard_change
                     )
+                    .expect("a built state carries a built transaction")
                 })
                 .collect();
             let note_split = DenominationPlan::from_stored_parts(
@@ -8070,12 +8241,11 @@ mod state_machine_trace_tests {
         let unsatisfiable_transfer = MigrationTransaction::from_parts(
             MigrationTransferId::new(0),
             MigrationTxKind::Transfer { crossing: 0 },
-            vec![0u8; 32],
+            dummy_built(zcash_protocol::TxId::from_bytes([9; 32])),
             vec![], // depends_on
             BlockHeight::from_u32(1_000),
             BlockHeight::from_u32(EXPIRY),
             Some(BlockHeight::from_u32(1_000)),
-            zcash_protocol::TxId::from_bytes([9; 32]),
             MigrationTxState::Signed,
             None, // lock_owner
             Some((
@@ -8084,7 +8254,9 @@ mod state_machine_trace_tests {
             )),
             vec![], // spend_nullifiers
             None,   // broadcast_failure_at
-        );
+            None,   // orchard_change
+        )
+        .expect("a built state carries a built transaction");
 
         let mut state = MigrationState::from_parts(
             MigrationStatus::Committed,
@@ -8319,9 +8491,7 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_
             estimated,
             BlockSpacing::for_network(wallet.params()),
         )?;
-        let arr = env.new_long_array(4)?;
-        env.set_long_array_region(&arr, 0, &[code, id, next_height, next_kind])?;
-        Ok(arr.into_raw())
+        Ok(long_array(env, &[code, id, next_height, next_kind])?)
     });
     unwrap_exc_or(&mut env, res, ptr::null_mut())
 }
@@ -8575,12 +8745,11 @@ mod wallet_rewind_tests {
         let tx = MigrationTransaction::from_parts(
             MigrationTransferId::new(1),
             MigrationTxKind::Transfer { crossing: 0 },
-            vec![0u8; 32], // dummy pczt — never proved/broadcast/read as PCZT bytes here
-            vec![],        // no dependencies
+            dummy_built(txid),
+            vec![], // no dependencies
             mined_height,
             mined_height + 100,
             Some(mined_height - 10), // anchor_boundary
-            txid,
             MigrationTxState::Mined {
                 txid,
                 height: mined_height,
@@ -8589,7 +8758,9 @@ mod wallet_rewind_tests {
             None,
             vec![[7u8; 32]],
             None,
-        );
+            None, // orchard_change
+        )
+        .expect("a built state carries a built transaction");
         MigrationState::from_parts(
             MigrationStatus::InProgress,
             note_split(),
@@ -8719,6 +8890,218 @@ mod wallet_rewind_tests {
             MigrationStatus::InProgress,
             "a demotion that leaves the migration's only transaction unmined must also revert \
              `Complete` back to `InProgress`"
+        );
+    }
+}
+
+/// A preparation proves against the wallet's natural anchor, which upstream resolves only once
+/// every block up to the policy depth is scanned. A wallet without one yet (no scan, or a scan
+/// that trails the chain tip) is the everyday state, so proving defers rather than failing.
+#[cfg(test)]
+mod preparation_anchor_deferral_tests {
+    use super::*;
+    use secrecy::SecretVec;
+    use zcash_client_backend::data_api::chain::ChainState;
+    use zcash_client_backend::data_api::{AccountBirthday, WalletWrite};
+    use zcash_pool_migration::engine::MigrationStatus;
+    use zcash_primitives::block::BlockHash;
+
+    /// A testnet height past NU5 activation, so the account holds Orchard.
+    const BIRTHDAY: u32 = 2_000_000;
+
+    /// A wallet database file that is removed, with its journal files, when dropped.
+    struct TempWalletFile(std::path::PathBuf);
+
+    impl Drop for TempWalletFile {
+        fn drop(&mut self) {
+            for suffix in ["", "-wal", "-shm", "-journal"] {
+                let mut path = self.0.clone().into_os_string();
+                path.push(suffix);
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+
+    /// A testnet wallet with one account that knows its chain tip, 50 blocks above the account's
+    /// birthday, and has scanned nothing, so it has no anchor.
+    fn wallet_without_anchor() -> (
+        TempWalletFile,
+        Wallet,
+        Connection,
+        AccountUuid,
+        UnifiedSpendingKey,
+    ) {
+        let network = Network::TestNetwork;
+        let file = TempWalletFile(std::env::temp_dir().join(format!(
+            "migration_no_anchor_{}_{}.sqlite3",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("system time after epoch")
+                .as_nanos()
+        )));
+        let (account, usk) = {
+            let mut db = zcash_client_sqlite::WalletDb::for_path(
+                &file.0,
+                network,
+                SystemClock,
+                system_rng(),
+            )
+            .expect("the wallet database opens");
+            zcash_client_sqlite::wallet::init::init_wallet_db(&mut db, None)
+                .expect("the wallet schema initializes");
+            let birthday = AccountBirthday::from_parts(
+                ChainState::empty(BlockHeight::from_u32(BIRTHDAY - 1), BlockHash([0; 32])),
+                None,
+            );
+            let (account, usk) = db
+                .create_account(
+                    "no-anchor",
+                    &SecretVec::new(vec![0x51; 32]),
+                    &birthday,
+                    None,
+                )
+                .expect("the account is created");
+            db.update_chain_tip(BlockHeight::from_u32(BIRTHDAY + 50))
+                .expect("the chain tip updates");
+            (account, usk)
+        };
+        let (wallet, store_conn) =
+            open_at(system_rng(), &file.0, network).expect("the wallet opens for migration");
+        (file, wallet, store_conn, account, usk)
+    }
+
+    fn signed_preparation() -> MigrationTransaction {
+        MigrationTransaction::from_parts(
+            MigrationTransferId::new(0),
+            MigrationTxKind::Preparation { layer: 0, index: 0 },
+            dummy_built(zcash_protocol::TxId::from_bytes([0; 32])),
+            vec![],
+            BlockHeight::from_u32(BIRTHDAY + 40),
+            BlockHeight::from_u32(BIRTHDAY + 80),
+            None,
+            MigrationTxState::Signed,
+            None,
+            None,
+            vec![[0; 32]],
+            None,
+            None,
+        )
+        .expect("a built state carries a built transaction")
+    }
+
+    #[test]
+    fn a_wallet_whose_scan_trails_the_tip_has_no_natural_anchor() {
+        let (_file, wallet, _store_conn, _account, _usk) = wallet_without_anchor();
+
+        assert_eq!(
+            natural_anchor_height(&wallet).expect("the anchor lookup succeeds"),
+            None
+        );
+    }
+
+    #[test]
+    fn proving_a_preparation_defers_while_the_wallet_has_no_anchor() {
+        let (_file, mut wallet, mut store_conn, account, usk) = wallet_without_anchor();
+        let fvk = orchard::keys::FullViewingKey::from(usk.orchard().expect("an Orchard key"));
+        let mut state = super::next_due_transfer_tests::make_state(
+            MigrationStatus::InProgress,
+            vec![signed_preparation()],
+        );
+
+        let proved = try_prove(
+            system_rng(),
+            &mut system_rng(),
+            &mut wallet,
+            account,
+            fvk,
+            &mut state,
+            MigrationTransferId::new(0),
+            MigrationTxKind::Preparation { layer: 0, index: 0 },
+            &mut store_conn,
+        )
+        .expect("a preparation without an anchor is deferred, not an error");
+
+        assert!(!proved, "the preparation must not report as proved");
+        assert!(
+            matches!(state.transactions()[0].state(), MigrationTxState::Signed),
+            "the preparation must stay Signed for a later sweep"
+        );
+    }
+
+    #[test]
+    fn finalizing_a_note_split_without_an_anchor_blames_sync_not_the_note() {
+        let (_file, mut wallet, mut store_conn, account, _usk) = wallet_without_anchor();
+        let mut state = super::next_due_transfer_tests::make_state(
+            MigrationStatus::InProgress,
+            vec![signed_preparation()],
+        );
+
+        let err = finalize_note_split(
+            system_rng(),
+            &mut system_rng(),
+            &mut wallet,
+            account,
+            &mut store_conn,
+            &mut state,
+            MigrationTransferId::new(0),
+        )
+        .expect_err("a note split without an anchor cannot be finalized");
+
+        let message = err.to_string();
+        assert!(
+            message.contains("the wallet has no anchor height yet"),
+            "the error must name the missing anchor: {message}"
+        );
+        assert!(
+            !message.contains("funding note isn't witnessable"),
+            "the error must not blame the funding note: {message}"
+        );
+        assert!(
+            matches!(state.transactions()[0].state(), MigrationTxState::Signed),
+            "the note split must stay Signed"
+        );
+    }
+}
+
+/// A stale plan crosses the JNI boundary as its own exception, so it must reach the JNI entry
+/// points as a [`StalePlan`] rather than as plain text.
+#[cfg(test)]
+mod stale_plan_tests {
+    use super::*;
+
+    #[test]
+    fn a_stale_plan_is_typed() {
+        let error = commit_error(
+            "Error committing migration schedule",
+            engine::CommitError::<String>::StalePlan,
+        );
+
+        let stale = error
+            .downcast_ref::<StalePlan>()
+            .expect("a stale plan is a StalePlan");
+        assert_eq!(stale.context, "Error committing migration schedule");
+        assert!(
+            error
+                .to_string()
+                .starts_with("Error committing migration schedule: StalePlan")
+        );
+    }
+
+    #[test]
+    fn every_other_commit_failure_keeps_its_text() {
+        let error = commit_error(
+            "Error committing migration",
+            engine::CommitError::<String>::NoMigrationInProgress,
+        );
+
+        assert!(error.downcast_ref::<StalePlan>().is_none());
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "Error committing migration: {:?}",
+                engine::CommitError::<String>::NoMigrationInProgress
+            )
         );
     }
 }

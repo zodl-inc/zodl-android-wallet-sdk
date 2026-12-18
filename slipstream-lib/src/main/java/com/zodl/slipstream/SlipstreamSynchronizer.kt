@@ -23,6 +23,7 @@ import cash.z.ecc.android.sdk.exception.PcztException
 import cash.z.ecc.android.sdk.exception.RustLayerException
 import cash.z.ecc.android.sdk.exception.TorInitializationErrorException
 import cash.z.ecc.android.sdk.exception.TorUnavailableException
+import cash.z.ecc.android.sdk.exception.TransactionEncoderException
 import cash.z.ecc.android.sdk.ext.ConsensusBranchId
 import cash.z.ecc.android.sdk.ext.ZcashSdk
 import cash.z.ecc.android.sdk.internal.Backend
@@ -34,7 +35,9 @@ import cash.z.ecc.android.sdk.internal.Twig
 import cash.z.ecc.android.sdk.internal.TypesafeBackendImpl
 import cash.z.ecc.android.sdk.internal.exchange.UsdExchangeRateFetcher
 import cash.z.ecc.android.sdk.internal.ext.getNoBackupFilesDirSuspend
+import cash.z.ecc.android.sdk.internal.jni.QuantumSafeUnavailableException
 import cash.z.ecc.android.sdk.internal.jni.RustBackend
+import cash.z.ecc.android.sdk.internal.jni.SingleUseAddressGapLimitReachedException
 import cash.z.ecc.android.sdk.internal.ledger.LedgerPcztSigner
 import cash.z.ecc.android.sdk.internal.ledger.TypesafeLedgerBackendImpl
 import cash.z.ecc.android.sdk.internal.model.JniRewindResult
@@ -45,12 +48,16 @@ import cash.z.ecc.android.sdk.internal.model.TorHttp
 import cash.z.ecc.android.sdk.internal.model.TreeState
 import cash.z.ecc.android.sdk.internal.requireNotMainWalletAlias
 import cash.z.ecc.android.sdk.internal.storage.preference.EncryptedPreferenceProvider
+import cash.z.ecc.android.sdk.internal.toJniTPQMoveDraws
+import cash.z.ecc.android.sdk.internal.tpqMoveSpendable
 import cash.z.ecc.android.sdk.internal.transaction.MigrationTransactionMarks
 import cash.z.ecc.android.sdk.internal.transaction.PendingSubmitPlanStore
 import cash.z.ecc.android.sdk.internal.transaction.submitTransaction
 import cash.z.ecc.android.sdk.internal.transaction.walletTipForSubmission
+import cash.z.ecc.android.sdk.internal.validateTPQSources
 import cash.z.ecc.android.sdk.ledger.LedgerAccountBinding
 import cash.z.ecc.android.sdk.ledger.LedgerApduTransport
+import cash.z.ecc.android.sdk.ledger.LedgerSiblingAccount
 import cash.z.ecc.android.sdk.ledger.LedgerSigningProgress
 import cash.z.ecc.android.sdk.model.Account
 import cash.z.ecc.android.sdk.model.AccountCreateSetup
@@ -67,14 +74,17 @@ import cash.z.ecc.android.sdk.model.OvkPolicy
 import cash.z.ecc.android.sdk.model.Pczt
 import cash.z.ecc.android.sdk.model.PercentDecimal
 import cash.z.ecc.android.sdk.model.Proposal
+import cash.z.ecc.android.sdk.model.QuantumSafeConditions
 import cash.z.ecc.android.sdk.model.RawTransaction
 import cash.z.ecc.android.sdk.model.RecipientAddress
 import cash.z.ecc.android.sdk.model.SdkFlags
 import cash.z.ecc.android.sdk.model.SingleUseTransparentAddress
 import cash.z.ecc.android.sdk.model.SubmitRejection
+import cash.z.ecc.android.sdk.model.TPQDraw
 import cash.z.ecc.android.sdk.model.TransactionId
 import cash.z.ecc.android.sdk.model.TransactionOutput
 import cash.z.ecc.android.sdk.model.TransactionOverview
+import cash.z.ecc.android.sdk.model.TransactionPool
 import cash.z.ecc.android.sdk.model.TransactionRecipient
 import cash.z.ecc.android.sdk.model.TransactionSizeBound
 import cash.z.ecc.android.sdk.model.TransactionSubmitResult
@@ -450,6 +460,13 @@ class SlipstreamSynchronizer internal constructor(
         get() = startBirthday
 
     override val broadcaster: Broadcaster get() = broadcasterImpl
+
+    /**
+     * `true`, as in `SdkSynchronizer`: the shared backend proposes payments of a software account with the spend
+     * policy that spends its PQ transparent coins after its shielded funds, and [createProposedTransactions] signs
+     * them with the seed.
+     */
+    override val supportsTPQSpending: Boolean = true
 
     override val rejectedTransactions: Flow<Map<TransactionId, SubmitRejection>>
         get() = planStore?.rejectedTransactions ?: flowOf(emptyMap())
@@ -1166,6 +1183,123 @@ class SlipstreamSynchronizer internal constructor(
         }
 
     /**
+     * A read-only lookup, so it waits only for the wallet database ([awaitDbReady]), like [getAccounts]: a database
+     * that never becomes ready fails with [SlipstreamNotReadyException], not with
+     * [RustLayerException.QuantumSafeConditionsException].
+     *
+     * @throws SlipstreamNotReadyException when the wallet database never became ready
+     * @throws RustLayerException.QuantumSafeConditionsException when [account] is not in the wallet, or the wallet
+     * cannot be read
+     */
+    @Throws(SlipstreamNotReadyException::class, RustLayerException.QuantumSafeConditionsException::class)
+    override suspend fun getQuantumSafeConditions(account: Account): QuantumSafeConditions {
+        awaitDbReady()
+        return runCatchingCancellable {
+            QuantumSafeConditions.new(backend.getQuantumSafeConditions(account.accountUuid.value))
+        }.getOrElse { throw RustLayerException.QuantumSafeConditionsException(it) }
+    }
+
+    /**
+     * Whether the move is available for [account]: the wallet reports every Quantum Safe condition as holding (see
+     * `SdkSynchronizer.isQuantumSafeAvailable`, which this mirrors). A failed read of the conditions, such as an
+     * account that is not in the wallet, is "not available".
+     */
+    private suspend fun isQuantumSafeAvailable(account: Account): Boolean =
+        runCatchingCancellable { getQuantumSafeConditions(account).allHold }.getOrDefault(false)
+
+    /**
+     * Stores the account's post-quantum receivers, derived from [seed] under ZIP 333 (see
+     * `SdkSynchronizer.provisionTPQReceivers`, which this mirrors).
+     *
+     * @throws TransactionEncoderException.TPQMigrationNotActiveException while the move is not available for [account]
+     * @throws RustLayerException.ProvisionTPQReceiversException for a seed the account was not derived from, or a wallet
+     * failure
+     */
+    override suspend fun provisionTPQReceivers(
+        account: Account,
+        seed: FirstClassByteArray
+    ) {
+        awaitReady()
+        if (!isQuantumSafeAvailable(account)) throw TransactionEncoderException.TPQMigrationNotActiveException
+        runCatchingCancellable { backend.provisionTPQReceivers(account.accountUuid.value, seed.byteArray) }
+            .getOrElse {
+                throw when (it) {
+                    is QuantumSafeUnavailableException -> TransactionEncoderException.TPQMigrationNotActiveException
+                    else -> RustLayerException.ProvisionTPQReceiversException(it)
+                }
+            }
+    }
+
+    /**
+     * The account's most recently issued post-quantum-only address, issuing the first one from its stored receivers
+     * when none is issued yet (see `SdkSynchronizer.getTPQAddress`, which this mirrors). `null` while the
+     * move is not available for [account], or before [provisionTPQReceivers] has stored the receivers.
+     *
+     * @throws RustLayerException.GetAddressException for a wallet failure
+     */
+    override suspend fun getTPQAddress(account: Account): String? {
+        awaitReady()
+        if (!isQuantumSafeAvailable(account)) return null
+        return runCatchingCancellable { backend.getTPQAddress(account.accountUuid.value) }
+            .getOrElse {
+                if (it is QuantumSafeUnavailableException) {
+                    null
+                } else {
+                    throw RustLayerException.GetAddressException(it)
+                }
+            }
+    }
+
+    /**
+     * Proposes the move of [sources] to the account's own post-quantum receiver (see
+     * `SdkSynchronizer.proposeTPQMigration`, which this mirrors): one version 7 transaction that takes the fee from what
+     * arrives, the change of an exact request back to Ironwood. A pool moved in full moves what is spendable in it now.
+     *
+     * @throws TransactionEncoderException.TPQMigrationNotActiveException while the move is not available for [account]
+     * @throws TransactionEncoderException.ProposalSyncRequiredException while the balances are not known, or the wallet
+     * must sync further
+     * @throws TransactionEncoderException.TPQMigrationNothingSelectedException if nothing moves
+     * @throws TransactionEncoderException.TPQMigrationInvalidSourceException if a source is not allowed
+     * @throws TransactionEncoderException.TPQMigrationAmountExceedsSpendableException if an amount is too high
+     * @throws TransactionEncoderException.TPQMigrationAmountBelowFeeException if the sources cannot pay the fee
+     */
+    override suspend fun proposeTPQMigration(
+        account: Account,
+        sources: Map<TransactionPool, TPQDraw>
+    ): Proposal = spendService.proposeTPQMove(account, tpqMoveDraws(account, sources))
+
+    /** The fee [proposeTPQMigration] would charge for the same [sources], also for amounts below it. */
+    override suspend fun getTPQMoveFee(
+        account: Account,
+        sources: Map<TransactionPool, TPQDraw>
+    ): Zatoshi = spendService.quoteTPQMoveFee(account, tpqMoveDraws(account, sources))
+
+    /**
+     * Waits for readiness, checks that the move is available for [account] and what the app asked to move against the
+     * balances, and encodes it as the backend's draws. The shielded pools count their available balance in
+     * [walletBalances]; the transparent pool counts only its confirmed, unlocked and mature coins
+     * ([cash.z.ecc.android.sdk.model.AccountBalance.unshieldedSpendable]), the only ones the backend selects, as
+     * `SdkSynchronizer` does.
+     *
+     * @throws TransactionEncoderException.ProposalSyncRequiredException while the balances are not known, or the
+     * transparent pool is a source while its spendable value is not
+     */
+    private suspend fun tpqMoveDraws(
+        account: Account,
+        sources: Map<TransactionPool, TPQDraw>
+    ): LongArray {
+        awaitReady()
+        if (!isQuantumSafeAvailable(account)) throw TransactionEncoderException.TPQMigrationNotActiveException
+        val balance =
+            walletBalances.value?.get(account.accountUuid)
+                ?: throw TransactionEncoderException.ProposalSyncRequiredException(
+                    IllegalStateException("Balances are not known yet")
+                )
+        validateTPQSources(sources) { balance.tpqMoveSpendable(it) }
+        return sources.toJniTPQMoveDraws()
+    }
+
+    /**
      * Gated on full readiness like [getSingleUseTransparentAddress]: it takes a new address, so it writes to the
      * address tables.
      */
@@ -1286,13 +1420,14 @@ class SlipstreamSynchronizer internal constructor(
 
     override suspend fun createProposedTransactions(
         proposal: Proposal,
-        usk: UnifiedSpendingKey,
+        account: Account,
+        seed: FirstClassByteArray,
         ovkPolicy: OvkPolicy,
         sizeBound: TransactionSizeBound
     ): Flow<TransactionSubmitResult> {
         awaitReady()
         return spendService
-            .createProposedTransactions(proposal, usk, ovkPolicy, sizeBound)
+            .createProposedTransactions(proposal, account, seed, ovkPolicy, sizeBound)
             .recordingOutcomes()
     }
 
@@ -1344,6 +1479,7 @@ class SlipstreamSynchronizer internal constructor(
         accountUuid: AccountUuid,
         binding: LedgerAccountBinding,
         transport: LedgerApduTransport,
+        siblingAccounts: List<LedgerSiblingAccount>,
         onProgress: ((LedgerSigningProgress) -> Unit)?
     ): Pczt {
         awaitReady()
@@ -1354,7 +1490,8 @@ class SlipstreamSynchronizer internal constructor(
             accountUuid = accountUuid,
             binding = binding,
             transport = transport,
-            onProgress = onProgress
+            onProgress = onProgress,
+            siblingAccounts = siblingAccounts
         )
     }
 
@@ -1368,6 +1505,10 @@ class SlipstreamSynchronizer internal constructor(
         backend.isValidUnifiedAddr(address)
 
     override suspend fun isValidTexAddr(address: String): Boolean = backend.isValidTexAddr(address)
+
+    override suspend fun isTPQAddress(address: String): Boolean = backend.isTPQAddr(address)
+
+    override suspend fun canReceiveMemo(address: String): Boolean = backend.canReceiveMemo(address)
 
     /** R49: composition of R45-R48 in their exact order, `AddressType.Invalid` on failure (ports `SdkSynchronizer.kt`'s `validateAddress`). */
     override suspend fun validateAddress(address: String): AddressType =
@@ -1647,10 +1788,17 @@ class SlipstreamSynchronizer internal constructor(
      * Gated on full readiness, unlike its read-only neighbours: `getSingleUseTransparentAddress`
      * RESERVES an address (`reserve_next_n_ephemeral_addresses`), so it writes to the very tables
      * the preparation tail is still provisioning.
+     *
+     * A reached gap limit is thrown as [RustLayerException.SingleUseAddressGapLimitReachedException], as
+     * `SdkSynchronizer` throws it; every other failure is the backend's own exception, as before.
      */
     override suspend fun getSingleUseTransparentAddress(accountUuid: AccountUuid): SingleUseTransparentAddress {
         awaitReady()
-        return SingleUseTransparentAddress.new(backend.getSingleUseTransparentAddress(accountUuid.value))
+        return try {
+            SingleUseTransparentAddress.new(backend.getSingleUseTransparentAddress(accountUuid.value))
+        } catch (e: SingleUseAddressGapLimitReachedException) {
+            throw RustLayerException.SingleUseAddressGapLimitReachedException(e)
+        }
     }
 
     override suspend fun checkSingleUseTransparentAddress(accountUuid: AccountUuid): Boolean =

@@ -16,6 +16,7 @@ import co.electriccoin.lightwallet.client.OhttpResponseEvents
 import co.electriccoin.lightwallet.client.OhttpResponseHead
 import co.electriccoin.lightwallet.client.OhttpResponseOpener
 import co.electriccoin.lightwallet.client.OhttpSealedRequest
+import co.electriccoin.lightwallet.client.OhttpSuite
 import co.electriccoin.lightwallet.client.OhttpVerifiedKey
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
@@ -52,6 +53,12 @@ internal class FakeOhttpCodec(
     val sealedKeys = mutableListOf<ByteArray>()
     val sealedRequests = mutableListOf<OhttpCodecRequest>()
     val sealedBodies = mutableListOf<ByteArray>()
+
+    /** The `pinnedSuite` of every [encapsulate], in order. */
+    val sealedPins = mutableListOf<OhttpSuite>()
+
+    /** The suite every [encapsulate] reports. */
+    var sealSuite: OhttpSuite = OhttpSuite.UNPINNED
     val completed = mutableListOf<Completion>()
     val freed = mutableListOf<Long>()
     val signedConfigUrls = mutableListOf<String>()
@@ -204,10 +211,44 @@ internal class FakeOhttpCodec(
         relayList.takeIf { it.isNotEmpty() && gatewayHost == "ohttp-gateway-testnet.example" }
             ?: listOfNotNull(relayUrlFor(gatewayHost))
 
+    /** What [keySourcesFor] answers; null (the default) for the list order of [relaysFor]. */
+    var keySourceOrder: List<String>? = null
+
+    override fun keySourcesFor(gatewayHost: String): List<String> = keySourceOrder ?: relaysFor(gatewayHost)
+
+    /** What [relayWeightsSources] answers: the relays to ask for the relay weights object alone. */
+    var weightsSources: List<String> = emptyList()
+
+    /** The envelopes handed to [takeRelayWeights], and what it answers (whether one gave a valid object). */
+    val weightsEnvelopes = mutableListOf<ByteArray>()
+    var weightsTaken = true
+
+    override fun relayWeightsSources(
+        gatewayHost: String,
+        nowSeconds: Long,
+    ): List<String> = weightsSources
+
+    override fun takeRelayWeights(
+        gatewayHost: String,
+        envelope: ByteArray,
+        nowSeconds: Long,
+    ): Boolean {
+        weightsEnvelopes.add(envelope)
+        return weightsTaken
+    }
+
     override fun chooseRelayFor(gatewayHost: String): String? {
         chooseCalls++
         return choices.removeFirstOrNull() ?: relayUrlFor(gatewayHost)
     }
+
+    /** The relays a version 2 relay weights object excludes now: [relayPermitted] is false for them. */
+    val excludedRelays = mutableSetOf<String>()
+
+    override fun relayPermitted(
+        gatewayHost: String,
+        relayUrl: String,
+    ): Boolean = relayUrl !in excludedRelays
 
     /** The `ineligible` set of every [chooseRelayFor] with a criterion, in order. */
     val ineligibleSeen = mutableListOf<Set<String>>()
@@ -406,14 +447,16 @@ internal class FakeOhttpCodec(
     override fun encapsulate(
         key: ByteArray,
         request: OhttpCodecRequest,
+        pinnedSuite: OhttpSuite,
     ): OhttpSealedRequest {
         val opener = nextOpener++
         liveOpeners.add(opener)
         sealedKeys.add(key)
         sealedRequests.add(request)
+        sealedPins.add(pinnedSuite)
         val body = "sealed-$opener".toByteArray()
         sealedBodies.add(body)
-        return OhttpSealedRequest(body = body, opener = ResponseOpenerImpl(opener))
+        return OhttpSealedRequest(body = body, opener = ResponseOpenerImpl(opener), suite = sealSuite)
     }
 
     private fun complete(

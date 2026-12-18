@@ -8,6 +8,7 @@ import cash.z.ecc.android.sdk.internal.model.Checkpoint
 import cash.z.ecc.android.sdk.model.BlockHeight
 import cash.z.ecc.android.sdk.model.FirstClassByteArray
 import cash.z.ecc.android.sdk.model.SizeBoundViolation
+import cash.z.ecc.android.sdk.model.TransactionPool
 import cash.z.ecc.android.sdk.model.ZcashNetwork
 import co.electriccoin.lightwallet.client.model.BlockHeightUnsafe
 
@@ -36,6 +37,45 @@ sealed class RustLayerException(
     ) : RustLayerException(
             "Error while requesting the current address from the Rust layer over JNI. This might mean that the SDK is" +
                 " not yet correctly set up.",
+            cause
+        )
+
+    /**
+     * The account has reached its gap limit of single-use transparent addresses, so
+     * `Synchronizer.getSingleUseTransparentAddress` cannot issue another one yet. Reservations never expire: an unpaid
+     * single-use address keeps counting toward the limit, and a paid one frees its place only after its payment has
+     * 100 confirmations. The app can tell the user to wait for earlier deposits to confirm. Every other failure of
+     * that call is a [GetAddressException].
+     */
+    class SingleUseAddressGapLimitReachedException(
+        cause: Throwable
+    ) : RustLayerException(
+            "The account has reached its gap limit of single-use addresses; earlier ones must be paid and confirmed " +
+                "before another can be issued.",
+            cause
+        )
+
+    /**
+     * `Synchronizer.getQuantumSafeConditions` could not read the conditions: the account is not in the wallet, or
+     * the wallet cannot be read.
+     */
+    class QuantumSafeConditionsException(
+        cause: Throwable
+    ) : RustLayerException(
+            "Error while reading the Quantum Safe conditions of an account from the Rust layer over JNI.",
+            cause
+        )
+
+    /**
+     * `Synchronizer.provisionTPQReceivers` could not store the account's post-quantum receivers after the move was
+     * found available for the account: the seed is not the one the account was derived from, or the wallet failed
+     * while the receivers were stored. An account the wallet does not know is reported as not available instead.
+     * Nothing was stored. The message and the cause carry no seed or key material.
+     */
+    class ProvisionTPQReceiversException(
+        cause: Throwable
+    ) : RustLayerException(
+            "Error while storing the post-quantum receivers of an account through the Rust layer over JNI.",
             cause
         )
 
@@ -655,6 +695,52 @@ sealed class TransactionEncoderException(
             rootCause
         )
 
+    /**
+     * Transactions could not be created because the seed passed for the proposal is not the seed its account was
+     * derived from. Nothing was created. Neither the message nor [rootCause] carries the seed.
+     */
+    data class SeedMismatchException(
+        val rootCause: Throwable
+    ) : TransactionEncoderException(
+            "Transactions could not be created because the seed is not the one the account was derived from",
+            rootCause
+        )
+
+    /**
+     * Transactions could not be created from a seed because the proposal's account records no derivation from a
+     * seed, as a view-only account. Nothing was created. A hardware wallet account builds its transactions through
+     * `Synchronizer.createPcztFromProposal`.
+     */
+    data class AccountNotSeedDerivedException(
+        val rootCause: Throwable
+    ) : TransactionEncoderException(
+            "Transactions could not be created because the account is not derived from a seed",
+            rootCause
+        )
+
+    /**
+     * Transactions could not be created because a post-quantum transparent coin the proposal spends has no key the
+     * seed can sign it with: the wallet holds no spending data for the coin, or its key is not one the seed derives.
+     * Nothing was created.
+     */
+    data class TPQSpendingKeyUnavailableException(
+        val rootCause: Throwable
+    ) : TransactionEncoderException(
+            "Transactions could not be created because a post-quantum coin has no key to sign it with",
+            rootCause
+        )
+
+    /**
+     * Transactions could not be created because signing a post-quantum transparent coin the proposal spends failed.
+     * Nothing was created.
+     */
+    data class TPQSigningFailedException(
+        val rootCause: Throwable
+    ) : TransactionEncoderException(
+            "Transactions could not be created because signing a post-quantum coin failed",
+            rootCause
+        )
+
     data class ProposalFromUriException(
         val rootCause: Throwable
     ) : TransactionEncoderException(
@@ -686,8 +772,9 @@ sealed class TransactionEncoderException(
 
     /**
      * Signals that a proposal could not be created because its transaction would spend too many
-     * notes to fit in a block, or to stay within the
-     * [cash.z.ecc.android.sdk.model.TransactionSizeBound] the caller passed. A send-max cannot back
+     * notes to fit in a block, would exceed a ZIP 218 shielded action limit of a block (from NU7),
+     * or would not stay within the [cash.z.ecc.android.sdk.model.TransactionSizeBound] the caller
+     * passed. A send-max cannot back
      * off to a smaller amount, so the wallet's notes must first be consolidated (or the amount sent
      * in several transactions).
      *
@@ -727,6 +814,19 @@ sealed class TransactionEncoderException(
         )
 
     /**
+     * Signals that a proposal could not be created because a payment is below the smallest amount its output may
+     * carry: below the relay dust threshold of ZIP 273 (57 zatoshis at the time of writing) for a post-quantum output,
+     * or zero for a recipient paid only through a transparent output, which consensus forbids. Neither the amount
+     * nor the recipient is part of the message. Propose again with a larger amount.
+     */
+    data class ProposalInvalidAmountException(
+        val rootCause: Throwable
+    ) : TransactionEncoderException(
+            "The proposal could not be created because an amount is below the smallest amount its output may carry",
+            rootCause
+        )
+
+    /**
      * Signals that a proposal could not be created because the wallet has not scanned enough of the
      * chain to select notes and an anchor for it: the backend reported that a scan is required.
      * Let the synchronizer catch up, then propose again.
@@ -746,4 +846,47 @@ sealed class TransactionEncoderException(
             "The proposal could not be created because the wallet must sync further first",
             rootCause
         )
+
+    /** A PQ migration was requested with no source pool, or only sources that move nothing. */
+    data object TPQMigrationNothingSelectedException : TransactionEncoderException(
+        "The PQ migration has no source selected"
+    ) {
+        private fun readResolve(): Any = TPQMigrationNothingSelectedException
+    }
+
+    /** A PQ migration source is not allowed: the PQ pool itself, or a custom amount for the transparent pool. */
+    data class TPQMigrationInvalidSourceException(
+        val pool: TransactionPool
+    ) : TransactionEncoderException("$pool cannot be used as a PQ migration source with this amount")
+
+    /** A PQ migration asks for more from [pool] than it holds spendable. */
+    data class TPQMigrationAmountExceedsSpendableException(
+        val pool: TransactionPool
+    ) : TransactionEncoderException("The requested amount from $pool is above its spendable balance")
+
+    /** The fee would swallow everything a PQ migration moves. */
+    data object TPQMigrationAmountBelowFeeException : TransactionEncoderException(
+        "The PQ migration amount does not cover the fee"
+    ) {
+        private fun readResolve(): Any = TPQMigrationAmountBelowFeeException
+    }
+
+    /**
+     * PQ migration is not available for the account: NU8 is not active at the block after the chain tip, the account
+     * is not derived from the wallet's seed, or the `Synchronizer` implementation does not offer it.
+     */
+    data object TPQMigrationNotActiveException : TransactionEncoderException(
+        "The PQ migration is not available yet"
+    ) {
+        private fun readResolve(): Any = TPQMigrationNotActiveException
+    }
+
+    /**
+     * Core refuses to build the selection as one transaction because of ephemeral address linkability
+     * (`ProposalError::EphemeralAddressLinkability`). Mixing shielded and transparent inputs in one transaction is
+     * allowed and is not the cause.
+     */
+    data class TPQMigrationMixedInputsUnsupportedException(
+        val detail: String
+    ) : TransactionEncoderException("The selected sources cannot move in one transaction: $detail")
 }

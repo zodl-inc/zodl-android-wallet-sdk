@@ -4,17 +4,21 @@ import android.content.Context
 import cash.z.ecc.android.sdk.Synchronizer
 import cash.z.ecc.android.sdk.WalletInitMode
 import cash.z.ecc.android.sdk.exception.InitializeException
+import cash.z.ecc.android.sdk.exception.RustLayerException
 import cash.z.ecc.android.sdk.exception.TorUnavailableException
+import cash.z.ecc.android.sdk.exception.TransactionEncoderException
 import cash.z.ecc.android.sdk.internal.Backend
 import cash.z.ecc.android.sdk.internal.FastestServerFetcher
 import cash.z.ecc.android.sdk.internal.model.JniAccount
 import cash.z.ecc.android.sdk.internal.model.JniAccountUsk
+import cash.z.ecc.android.sdk.internal.model.JniQuantumSafeConditions
 import cash.z.ecc.android.sdk.internal.model.JniRewindResult
 import cash.z.ecc.android.sdk.internal.model.LazyTorClient
 import cash.z.ecc.android.sdk.internal.model.RecoveryProgress
 import cash.z.ecc.android.sdk.internal.model.ScanProgress
 import cash.z.ecc.android.sdk.internal.model.TreeState
 import cash.z.ecc.android.sdk.internal.model.WalletSummary
+import cash.z.ecc.android.sdk.internal.toJniTPQMoveDraws
 import cash.z.ecc.android.sdk.model.Account
 import cash.z.ecc.android.sdk.model.AccountBalance
 import cash.z.ecc.android.sdk.model.AccountCreateSetup
@@ -23,9 +27,12 @@ import cash.z.ecc.android.sdk.model.BlockHeight
 import cash.z.ecc.android.sdk.model.FirstClassByteArray
 import cash.z.ecc.android.sdk.model.PercentDecimal
 import cash.z.ecc.android.sdk.model.Proposal
+import cash.z.ecc.android.sdk.model.QuantumSafeConditions
 import cash.z.ecc.android.sdk.model.RecipientAddress
 import cash.z.ecc.android.sdk.model.SdkFlags
+import cash.z.ecc.android.sdk.model.TPQDraw
 import cash.z.ecc.android.sdk.model.TransactionId
+import cash.z.ecc.android.sdk.model.TransactionPool
 import cash.z.ecc.android.sdk.model.WalletBalance
 import cash.z.ecc.android.sdk.model.Zatoshi
 import cash.z.ecc.android.sdk.model.ZcashNetwork
@@ -89,6 +96,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.milliseconds
@@ -171,6 +179,236 @@ class SlipstreamSynchronizerLifecycleTest {
                 assertFailsWith<IllegalArgumentException> { synchronizer.proposeSendMax(account, recipient, null) }
             }
             verifyNoInteractions(spendService)
+        } finally {
+            synchronizer.close()
+        }
+    }
+
+    @Test
+    fun the_post_quantum_recipient_check_is_the_backend_answer_for_the_address() {
+        val backend = mock(Backend::class.java)
+        val synchronizer = buildSynchronizer(backend = backend)
+        val recipient = "tutest1recipient"
+        try {
+            runBlocking {
+                `when`(backend.isTPQAddr(recipient)).thenReturn(true)
+
+                assertTrue(synchronizer.isTPQAddress(recipient))
+                assertFalse(synchronizer.isTPQAddress("utest1other"))
+            }
+        } finally {
+            synchronizer.close()
+        }
+    }
+
+    @Test
+    fun the_memo_capability_check_is_the_backend_answer_for_the_address() {
+        val backend = mock(Backend::class.java)
+        val synchronizer = buildSynchronizer(backend = backend)
+        val recipient = "utest1recipient"
+        try {
+            runBlocking {
+                `when`(backend.canReceiveMemo(recipient)).thenReturn(true)
+
+                assertTrue(synchronizer.canReceiveMemo(recipient))
+                assertFalse(synchronizer.canReceiveMemo("tutest1other"))
+            }
+        } finally {
+            synchronizer.close()
+        }
+    }
+
+    @Test
+    fun quantum_safe_conditions_are_read_from_the_backend_and_mapped() {
+        val backend = mock(Backend::class.java)
+        val synchronizer = buildSynchronizer(backend = backend)
+        val account = Account.new(AccountUuid.new(ByteArray(ACCOUNT_UUID_BYTES)))
+        try {
+            runBlocking {
+                `when`(backend.getQuantumSafeConditions(account.accountUuid.value)).thenReturn(
+                    JniQuantumSafeConditions(isSeedAccount = true, isUpgradeActive = false)
+                )
+
+                assertEquals(
+                    QuantumSafeConditions(isSeedAccount = true, isUpgradeActive = false),
+                    synchronizer.getQuantumSafeConditions(account)
+                )
+            }
+        } finally {
+            synchronizer.close()
+        }
+    }
+
+    @Test
+    fun a_failed_read_of_the_quantum_safe_conditions_is_a_typed_exception() {
+        val backend = mock(Backend::class.java)
+        val synchronizer = buildSynchronizer(backend = backend)
+        val account = Account.new(AccountUuid.new(ByteArray(ACCOUNT_UUID_BYTES)))
+        val failure = RuntimeException("Account not found")
+        try {
+            runBlocking {
+                `when`(backend.getQuantumSafeConditions(account.accountUuid.value)).thenThrow(failure)
+
+                val thrown =
+                    assertFailsWith<RustLayerException.QuantumSafeConditionsException> {
+                        synchronizer.getQuantumSafeConditions(account)
+                    }
+                assertSame(failure, thrown.cause)
+            }
+        } finally {
+            synchronizer.close()
+        }
+    }
+
+    @Test
+    fun provisioning_post_quantum_receivers_is_not_active_while_a_condition_does_not_hold() {
+        val backend = mock(Backend::class.java)
+        val synchronizer = buildSynchronizer(backend = backend)
+        val account = Account.new(AccountUuid.new(ByteArray(ACCOUNT_UUID_BYTES)))
+        val seed = ByteArray(SEED_BYTES)
+        try {
+            runBlocking {
+                `when`(backend.getQuantumSafeConditions(account.accountUuid.value)).thenReturn(
+                    JniQuantumSafeConditions(isSeedAccount = true, isUpgradeActive = false)
+                )
+
+                assertFailsWith<TransactionEncoderException.TPQMigrationNotActiveException> {
+                    synchronizer.provisionTPQReceivers(account, FirstClassByteArray(seed))
+                }
+                verify(backend, never()).provisionTPQReceivers(account.accountUuid.value, seed)
+            }
+        } finally {
+            synchronizer.close()
+        }
+    }
+
+    @Test
+    fun provisioning_post_quantum_receivers_goes_to_the_backend_and_wraps_its_failure() {
+        val backend = mock(Backend::class.java)
+        val synchronizer = buildSynchronizer(backend = backend)
+        val account = Account.new(AccountUuid.new(ByteArray(ACCOUNT_UUID_BYTES)))
+        val seed = ByteArray(SEED_BYTES)
+        val failure = RuntimeException("not the seed of this account")
+        try {
+            runBlocking {
+                `when`(backend.getQuantumSafeConditions(account.accountUuid.value)).thenReturn(ALL_HOLD)
+
+                synchronizer.provisionTPQReceivers(account, FirstClassByteArray(seed))
+                verify(backend).provisionTPQReceivers(account.accountUuid.value, seed)
+
+                `when`(backend.provisionTPQReceivers(account.accountUuid.value, seed)).thenThrow(failure)
+                val thrown =
+                    assertFailsWith<RustLayerException.ProvisionTPQReceiversException> {
+                        synchronizer.provisionTPQReceivers(account, FirstClassByteArray(seed))
+                    }
+                assertSame(failure, thrown.cause)
+            }
+        } finally {
+            synchronizer.close()
+        }
+    }
+
+    @Test
+    fun the_post_quantum_address_is_the_backend_answer_and_null_while_a_condition_does_not_hold() {
+        val backend = mock(Backend::class.java)
+        val synchronizer = buildSynchronizer(backend = backend)
+        val account = Account.new(AccountUuid.new(ByteArray(ACCOUNT_UUID_BYTES)))
+        try {
+            runBlocking {
+                `when`(backend.getQuantumSafeConditions(account.accountUuid.value)).thenReturn(ALL_HOLD)
+                `when`(backend.getTPQAddress(account.accountUuid.value)).thenReturn("tutest1address")
+                assertEquals("tutest1address", synchronizer.getTPQAddress(account))
+
+                `when`(backend.getQuantumSafeConditions(account.accountUuid.value)).thenReturn(
+                    JniQuantumSafeConditions(isSeedAccount = false, isUpgradeActive = true)
+                )
+                assertNull(synchronizer.getTPQAddress(account))
+            }
+        } finally {
+            synchronizer.close()
+        }
+    }
+
+    @Test
+    fun unshielded_funds_that_are_not_spendable_yet_move_nothing() {
+        val backend = mock(Backend::class.java)
+        val spendService = mock(SlipstreamSpendService::class.java)
+        val account = Account.new(AccountUuid.new(ByteArray(ACCOUNT_UUID_BYTES)))
+        val synchronizer =
+            buildSynchronizer(
+                backend = backend,
+                spendService = spendService,
+                walletBalancesOverride =
+                    MutableStateFlow(mapOf(account.accountUuid to unshieldedOnlyBalance(Zatoshi(0L))))
+            )
+        try {
+            runBlocking {
+                `when`(backend.getQuantumSafeConditions(account.accountUuid.value)).thenReturn(ALL_HOLD)
+
+                assertFailsWith<TransactionEncoderException.TPQMigrationNothingSelectedException> {
+                    synchronizer.proposeTPQMigration(account, TRANSPARENT_ALL)
+                }
+                assertFailsWith<TransactionEncoderException.TPQMigrationNothingSelectedException> {
+                    synchronizer.getTPQMoveFee(account, TRANSPARENT_ALL)
+                }
+                verifyNoInteractions(spendService)
+            }
+        } finally {
+            synchronizer.close()
+        }
+    }
+
+    @Test
+    fun only_the_spendable_unshielded_funds_can_move() {
+        val backend = mock(Backend::class.java)
+        val spendService = mock(SlipstreamSpendService::class.java)
+        val account = Account.new(AccountUuid.new(ByteArray(ACCOUNT_UUID_BYTES)))
+        val proposal = mock(Proposal::class.java)
+        val draws = TRANSPARENT_ALL.toJniTPQMoveDraws()
+        val synchronizer =
+            buildSynchronizer(
+                backend = backend,
+                spendService = spendService,
+                walletBalancesOverride =
+                    MutableStateFlow(
+                        mapOf(account.accountUuid to unshieldedOnlyBalance(Zatoshi(UNSHIELDED_SPENDABLE)))
+                    )
+            )
+        try {
+            runBlocking {
+                `when`(backend.getQuantumSafeConditions(account.accountUuid.value)).thenReturn(ALL_HOLD)
+                `when`(spendService.proposeTPQMove(account, draws)).thenReturn(proposal)
+
+                assertSame(proposal, synchronizer.proposeTPQMigration(account, TRANSPARENT_ALL))
+            }
+        } finally {
+            synchronizer.close()
+        }
+    }
+
+    @Test
+    fun an_unknown_spendable_unshielded_value_is_sync_required() {
+        val backend = mock(Backend::class.java)
+        val spendService = mock(SlipstreamSpendService::class.java)
+        val account = Account.new(AccountUuid.new(ByteArray(ACCOUNT_UUID_BYTES)))
+        val synchronizer =
+            buildSynchronizer(
+                backend = backend,
+                spendService = spendService,
+                walletBalancesOverride = MutableStateFlow(mapOf(account.accountUuid to unshieldedOnlyBalance(null)))
+            )
+        try {
+            runBlocking {
+                `when`(backend.getQuantumSafeConditions(account.accountUuid.value)).thenReturn(ALL_HOLD)
+
+                assertFailsWith<TransactionEncoderException.ProposalSyncRequiredException> {
+                    synchronizer.proposeTPQMigration(account, TRANSPARENT_ALL)
+                }
+                assertFailsWith<TransactionEncoderException.ProposalSyncRequiredException> {
+                    synchronizer.getTPQMoveFee(account, TRANSPARENT_ALL)
+                }
+                verifyNoInteractions(spendService)
+            }
         } finally {
             synchronizer.close()
         }
@@ -2700,6 +2938,29 @@ class SlipstreamSynchronizerLifecycleTest {
         private const val LATCH_TIMEOUT_SECONDS = 2L
         private const val STARTING_BIRTHDAY_VALUE = 2_000_000L
         private const val ACCOUNT_UUID_BYTES = 16
+        private val ALL_HOLD =
+            JniQuantumSafeConditions(isSeedAccount = true, isUpgradeActive = true)
+
+        /** An account's whole unshielded balance, immature and unconfirmed coins included. */
+        private const val UNSHIELDED_BALANCE = 70_000L
+
+        /** The confirmed, unlocked and mature part of [UNSHIELDED_BALANCE]. */
+        private const val UNSHIELDED_SPENDABLE = 30_000L
+
+        /**
+         * An account that holds only [UNSHIELDED_BALANCE], of which [unshieldedSpendable] is confirmed, unlocked and
+         * mature, `null` while not known.
+         */
+        private fun unshieldedOnlyBalance(unshieldedSpendable: Zatoshi?) =
+            AccountBalance(
+                sapling = WalletBalance(Zatoshi(0L), Zatoshi(0L), Zatoshi(0L)),
+                orchard = WalletBalance(Zatoshi(0L), Zatoshi(0L), Zatoshi(0L)),
+                ironwood = WalletBalance(Zatoshi(0L), Zatoshi(0L), Zatoshi(0L)),
+                unshielded = Zatoshi(UNSHIELDED_BALANCE),
+                unshieldedSpendable = unshieldedSpendable
+            )
+
+        private val TRANSPARENT_ALL = mapOf(TransactionPool.TRANSPARENT to TPQDraw.All)
 
         /** Deferred-preparation fixtures: the anchor resolves ABOVE the requested birthday. */
         private const val REQUESTED_BIRTHDAY_VALUE = 2_100_000L

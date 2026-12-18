@@ -246,6 +246,10 @@ mod tests {
     use zcash_client_backend::tor::http::TimeoutPhase;
 
     fn runtime() -> PreferredRuntime {
+        // As `RustBackend.initOnLoad` does before any TLS: with the sync engine two rustls
+        // providers are compiled in, and the runtime's TLS needs a process-wide default.
+        #[cfg(feature = "slipstream")]
+        slipstream_core::tls::install_default_crypto_provider();
         PreferredRuntime::create().expect("runtime")
     }
 

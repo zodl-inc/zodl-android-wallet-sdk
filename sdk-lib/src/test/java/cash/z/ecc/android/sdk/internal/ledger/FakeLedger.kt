@@ -4,6 +4,7 @@ import cash.z.ecc.android.sdk.exception.LedgerException
 import cash.z.ecc.android.sdk.ledger.LedgerApduTransport
 import cash.z.ecc.android.sdk.ledger.LedgerAppVersion
 import cash.z.ecc.android.sdk.ledger.LedgerDeviceIdentity
+import cash.z.ecc.android.sdk.ledger.LedgerSiblingAccount
 import cash.z.ecc.android.sdk.model.AccountUuid
 import cash.z.ecc.android.sdk.model.Pczt
 import cash.z.ecc.android.sdk.model.UnifiedFullViewingKey
@@ -87,6 +88,9 @@ internal class FakeLedgerBackend(
     var exportsClosed = 0
     var identityChecks = 0
 
+    /** The sibling accounts each signing session was built with, in order. */
+    val sessionSiblings = mutableListOf<List<LedgerSiblingAccount>>()
+
     override val policy =
         LedgerPolicy(
             cmdNotAcceptedRetryBudget = 3,
@@ -128,6 +132,17 @@ internal class FakeLedgerBackend(
             throw LedgerException.InvalidInput(reason = "empty key")
         } else {
             "utest1-" + ufvk.encoding
+        }
+
+    /** `tm-` followed by the key, or [LedgerException.InvalidInput] for an empty key. */
+    override fun expectedTransparentAddress(
+        ufvk: UnifiedFullViewingKey,
+        network: ZcashNetwork
+    ): String =
+        if (ufvk.encoding.isEmpty()) {
+            throw LedgerException.InvalidInput(reason = "empty key")
+        } else {
+            "tm-" + ufvk.encoding
         }
 
     override fun unifiedAddressApdu(
@@ -233,9 +248,11 @@ internal class FakeLedgerBackend(
         pczt: Pczt,
         deviceIdentity: LedgerDeviceIdentity,
         zip32AccountIndex: Zip32AccountIndex,
-        firmwareVersionReply: ByteArray
+        firmwareVersionReply: ByteArray,
+        siblingAccounts: List<LedgerSiblingAccount>
     ): LedgerSignSession {
         FakeLedgerProtocol.payload(firmwareVersionReply)
+        sessionSiblings.add(siblingAccounts)
         return FakeSignSession(streamPackets) { sessionsClosed++ }
     }
 }

@@ -12,19 +12,16 @@ import cash.z.ecc.android.sdk.Synchronizer
 import cash.z.ecc.android.sdk.demoapp.BaseDemoFragment
 import cash.z.ecc.android.sdk.demoapp.CURRENT_ZIP_32_ACCOUNT_INDEX
 import cash.z.ecc.android.sdk.demoapp.databinding.FragmentGetBalanceBinding
-import cash.z.ecc.android.sdk.demoapp.ext.requireApplicationContext
 import cash.z.ecc.android.sdk.demoapp.util.SyncBlockchainBenchmarkTrace
 import cash.z.ecc.android.sdk.demoapp.util.fromResources
 import cash.z.ecc.android.sdk.ext.convertZatoshiToZec
 import cash.z.ecc.android.sdk.ext.convertZatoshiToZecString
 import cash.z.ecc.android.sdk.ext.toUsdString
 import cash.z.ecc.android.sdk.internal.Twig
+import cash.z.ecc.android.sdk.model.FirstClassByteArray
 import cash.z.ecc.android.sdk.model.PercentDecimal
 import cash.z.ecc.android.sdk.model.WalletBalance
 import cash.z.ecc.android.sdk.model.Zatoshi
-import cash.z.ecc.android.sdk.model.ZcashNetwork
-import cash.z.ecc.android.sdk.model.Zip32AccountIndex
-import cash.z.ecc.android.sdk.tool.DerivationTool
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.filterNotNull
@@ -61,7 +58,6 @@ class GetBalanceFragment : BaseDemoFragment<FragmentGetBalanceBinding>() {
 
         val seedPhrase = sharedViewModel.seedPhrase.value
         val seed = Mnemonics.MnemonicCode(seedPhrase).toSeed()
-        val network = ZcashNetwork.fromResources(requireApplicationContext())
 
         binding.refreshExchangeRate.apply {
             setOnClickListener {
@@ -76,18 +72,13 @@ class GetBalanceFragment : BaseDemoFragment<FragmentGetBalanceBinding>() {
         binding.shield.apply {
             setOnClickListener {
                 lifecycleScope.launch {
-                    val usk =
-                        DerivationTool.getInstance().deriveUnifiedSpendingKey(
-                            seed,
-                            network,
-                            Zip32AccountIndex.new(CURRENT_ZIP_32_ACCOUNT_INDEX)
-                        )
                     sharedViewModel.synchronizerFlow.value?.let { synchronizer ->
                         val account = synchronizer.getAccounts()[CURRENT_ZIP_32_ACCOUNT_INDEX.toInt()]
                         synchronizer.proposeShielding(account, Zatoshi(100000))?.let { it1 ->
                             synchronizer.createProposedTransactions(
                                 it1,
-                                usk
+                                account,
+                                FirstClassByteArray(seed)
                             )
                         }
                     }

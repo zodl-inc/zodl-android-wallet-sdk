@@ -2,7 +2,6 @@
 // limit than the default 128 to lay out an async block.
 #![recursion_limit = "256"]
 use std::convert::{Infallible, TryFrom, TryInto};
-use std::error::Error;
 use std::io;
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::panic;
@@ -17,14 +16,17 @@ use http_body_util::BodyExt;
 use jni::{
     JNIEnv,
     objects::{JByteArray, JClass, JLongArray, JObject, JObjectArray, JString, JValue},
-    sys::{JNI_FALSE, JNI_TRUE, jboolean, jbyteArray, jint, jlong, jobject, jobjectArray, jstring},
+    sys::{
+        JNI_FALSE, JNI_TRUE, jboolean, jbyteArray, jint, jintArray, jlong, jobject, jobjectArray,
+        jstring,
+    },
 };
 use nonempty::NonEmpty;
 use prost::Message;
 use rand::CryptoRng;
 use secrecy::{ExposeSecret, SecretVec};
 use tor_rtcompat::ToplevelBlockOn;
-use tracing::{debug, error};
+use tracing::{debug, error, warn};
 use tracing_subscriber::prelude::*;
 use tracing_subscriber::reload;
 use uuid::Uuid;
@@ -36,14 +38,13 @@ use pczt::{
 use transparent::{
     address::{Script, TransparentAddress},
     bundle::{OutPoint, TxOut},
-    keys::TransparentKeyScope,
 };
 use zcash_address::{
     ToAddress, ZcashAddress,
     unified::{self, Container, Encoding, Item as _},
 };
 use zcash_client_backend::{
-    address::{Address, UnifiedAddress},
+    address::{Address, TransparentReceiver, UnifiedAddress},
     data_api::{
         Account, AccountBalance, AccountBirthday, AccountPurpose, AccountSource, BirthdayError,
         CoinbaseFilter, InputSource, OutputStatusFilter, SeedRelevance, TransactionDataRequest,
@@ -51,12 +52,12 @@ use zcash_client_backend::{
         WalletRead, WalletSummary, WalletWrite, Zip32Derivation,
         anchor_retention::AnchorRetentionInterval,
         chain::{CommitmentTreeRoot, ScanSummary, scan_cached_blocks},
-        error::Error as DataApiError,
+        error::{Error as DataApiError, PcztError},
         scanning::{ScanPriority, ScanRange},
         wallet::{
             self, SignerView, create_pczt_from_proposal, create_proposed_transactions,
             decrypt_and_store_transaction, extract_and_store_transaction_from_pczt,
-            input_selection::{GreedyInputSelector, LockFilter, SpendPolicy},
+            input_selection::{GreedyInputSelector, LockFilter, LockedInputPolicy},
             propose_shielding, propose_transfer, redact_pczt_for_signer,
         },
     },
@@ -66,13 +67,13 @@ use zcash_client_backend::{
         DecodingError, Era, ReceiverRequirement, ReceiverRequirementError, UnifiedAddressRequest,
         UnifiedFullViewingKey, UnifiedIncomingViewingKey, UnifiedSpendingKey,
     },
-    proposal::ProposalError,
+    proposal::{MaxTransactionSize, ProposalError},
     proto::{proposal::Proposal, service::TreeState},
     tor::{
         DormantMode,
         http::{HttpError, cryptex},
     },
-    wallet::{Exposure, GapMetadata, NoteId, OvkPolicy, WalletTransparentOutput},
+    wallet::{Exposure, NoteId, OvkPolicy, WalletTransparentOutput},
     zip321::{Payment, TransactionRequest},
 };
 use zcash_client_sqlite::{
@@ -82,6 +83,7 @@ use zcash_client_sqlite::{
     util::SystemClock,
     wallet::init::{WalletMigrationError, init_wallet_db},
 };
+use zcash_keys::keys::transparent::TransparentKeyScope;
 use zcash_primitives::{
     block::BlockHash,
     merkle_tree::HashSer,
@@ -97,7 +99,7 @@ use zcash_protocol::{
     consensus::{
         BlockHeight, BranchId, Network,
         Network::{MainNetwork, TestNetwork},
-        NetworkConstants, NetworkType, Parameters,
+        NetworkConstants, NetworkType, NetworkUpgrade, Parameters,
     },
     memo::{Memo, MemoBytes},
     value::{ZatBalance, Zatoshis},
@@ -124,7 +126,10 @@ mod liberated_payment;
 mod coinbase_onramp;
 mod coinbase_onramp_jni;
 mod gift_card;
+#[cfg(test)]
+mod jni_contract_tests;
 mod ledger;
+mod memo_recipient;
 mod migration;
 mod migration_engine;
 mod migration_gate;
@@ -134,15 +139,25 @@ mod migration_send_max;
 mod ohttp;
 mod ohttp_config;
 mod ohttp_hosts;
+mod ohttp_pq;
+mod ohttp_relay_sources;
+mod ohttp_state_files;
 mod payment_uri;
 mod pczt_txid;
+#[cfg(test)]
+mod pczt_validation_tests;
 mod proposal_error;
 mod proving;
+mod quantum_safe;
 mod send_max;
 mod signer_budget;
+mod single_use_address;
 mod size_bound;
 mod tor;
 mod tor_http;
+mod tpq_balance;
+mod tpq_history;
+mod tpq_recipient;
 #[cfg(test)]
 mod unified_r0;
 mod utils;
@@ -359,6 +374,16 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_initOnLoa
     let registry = registry.with(android_layer);
     registry.with(trace_event_layer).init();
 
+    // Before any TLS in the process (Tor, voting, lightwalletd, the sync engine): the rustls
+    // process-wide default provider. The sync engine compiles aws-lc-rs in beside the ring that
+    // Tor support keeps, so rustls no longer picks a default by itself and a TLS client built on
+    // the default would panic. The engine's provider is installed unless one is installed
+    // already (offering X25519MLKEM768 first, also on Arti's TLS to Tor relays); installing it
+    // again, or another library trying to install ring later, changes nothing and never panics.
+    // The engine logs which provider is the default, once.
+    #[cfg(feature = "slipstream")]
+    slipstream_core::tls::install_default_crypto_provider();
+
     // Log panics instead of writing them to stderr.
     log_panics::init();
 
@@ -409,6 +434,8 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_initBlock
 /// - 0 if successful.
 /// - 1 if the seed must be provided in order to execute the requested migrations.
 /// - 2 if the provided seed is not relevant to any of the derived accounts in the wallet.
+///
+/// See [`init_data_db`].
 #[unsafe(no_mangle)]
 pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_initDataDb<'local>(
     mut env: JNIEnv<'local>,
@@ -424,28 +451,111 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_initDataD
 
         let seed = utils::java_nullable_bytes_to_rust(env, &seed)?.map(SecretVec::new);
 
-        match init_wallet_db(&mut db_data, seed) {
-            Ok(()) => Ok(0),
-            Err(e)
-                if matches!(
-                    e.source().and_then(|e| e.downcast_ref()),
-                    Some(&WalletMigrationError::SeedRequired)
-                ) =>
-            {
-                Ok(1)
-            }
-            Err(e)
-                if matches!(
-                    e.source().and_then(|e| e.downcast_ref()),
-                    Some(&WalletMigrationError::SeedNotRelevant)
-                ) =>
-            {
-                Ok(2)
-            }
-            Err(e) => Err(anyhow!("Error while initializing data DB: {}", e)),
-        }
+        init_data_db(&mut db_data, seed).map(|status| status as jint)
     });
     unwrap_exc_or(&mut env, res, -1)
+}
+
+/// How [`init_data_db`] left the wallet database.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum InitDataDbStatus {
+    /// The database is initialized and migrated.
+    Ready = 0,
+    /// A migration needs the seed, and none was given.
+    SeedRequired = 1,
+    /// The seed given derives none of the wallet's derived accounts.
+    SeedNotRelevant = 2,
+}
+
+/// Whether `e` is a migration that failed because it requires the seed.
+fn seed_required<E: std::error::Error + 'static>(e: &E) -> bool {
+    matches!(
+        e.source().and_then(|e| e.downcast_ref()),
+        Some(&WalletMigrationError::SeedRequired)
+    )
+}
+
+/// Whether `e` is a migration that failed because the seed derives none of the wallet's
+/// accounts.
+fn seed_not_relevant<E: std::error::Error + 'static>(e: &E) -> bool {
+    matches!(
+        e.source().and_then(|e| e.downcast_ref()),
+        Some(&WalletMigrationError::SeedNotRelevant)
+    )
+}
+
+/// Initializes or migrates the wallet database, as `initDataDb` does.
+///
+/// Preconditions: None.
+///
+/// Inputs: `db` is the wallet; `seed` the wallet's seed, when the caller has it.
+///
+/// Outputs: the [`InitDataDbStatus`], or the migration's error.
+///
+/// Side effects: the migrations run without the seed first; the seed is given to them only when
+/// one of them requires it (`WalletMigrationError::SeedRequired`), upstream's documented pattern.
+/// With the seed and a migrated database, upstream's `init_wallet_db` also stores the post-quantum
+/// receivers of the seed's accounts and registers their keys, including the key of a stored
+/// receiver that has none, such as the receiver at index zero an earlier SDK build stored
+/// (zcash/librustzcash#3734). So on every network, mainnet included, this then runs
+/// [`quantum_safe::receivers::provision_on_open`], which provisions the accounts of the seed. Its
+/// failure is logged and never stops the wallet opening.
+///
+/// Upstream requests no post-quantum history below NU8, and the post-quantum address and the move
+/// stay unavailable until NU8 is active, by the Quantum Safe conditions. The Slipstream engine
+/// serves post-quantum history requests from a server that advertises post-quantum transparent
+/// support and skips them otherwise.
+fn init_data_db<P, CL, R>(
+    db: &mut WalletDb<rusqlite::Connection, P, CL, R>,
+    seed: Option<SecretVec<u8>>,
+) -> anyhow::Result<InitDataDbStatus>
+where
+    P: Parameters + 'static,
+    CL: zcash_client_sqlite::util::Clock + Clone + 'static,
+    R: rand::Rng + Clone + 'static,
+{
+    init_data_db_with(db, seed, |db, seed| init_wallet_db(db, seed))
+}
+
+/// [`init_data_db`] with the migration step `migrate` in place of `init_wallet_db`, so tests can
+/// stand in for a migration that requires the seed.
+fn init_data_db_with<P, CL, R, E, M>(
+    db: &mut WalletDb<rusqlite::Connection, P, CL, R>,
+    seed: Option<SecretVec<u8>>,
+    mut migrate: M,
+) -> anyhow::Result<InitDataDbStatus>
+where
+    P: Parameters + 'static,
+    CL: zcash_client_sqlite::util::Clock + Clone + 'static,
+    R: rand::Rng + Clone + 'static,
+    E: std::error::Error + 'static,
+    M: FnMut(&mut WalletDb<rusqlite::Connection, P, CL, R>, Option<SecretVec<u8>>) -> Result<(), E>,
+{
+    let status = match (migrate(db, None), &seed) {
+        (Ok(()), None) => InitDataDbStatus::Ready,
+        (Ok(()), Some(seed)) => match db.seed_relevance_to_derived_accounts(seed)? {
+            SeedRelevance::Relevant { .. } | SeedRelevance::NoAccounts => InitDataDbStatus::Ready,
+            SeedRelevance::NotRelevant | SeedRelevance::NoDerivedAccounts => {
+                InitDataDbStatus::SeedNotRelevant
+            }
+        },
+        (Err(e), None) if seed_required(&e) => InitDataDbStatus::SeedRequired,
+        (Err(e), Some(seed)) if seed_required(&e) => {
+            match migrate(db, Some(SecretVec::new(seed.expose_secret().clone()))) {
+                Ok(()) => InitDataDbStatus::Ready,
+                Err(e) if seed_required(&e) => InitDataDbStatus::SeedRequired,
+                Err(e) if seed_not_relevant(&e) => InitDataDbStatus::SeedNotRelevant,
+                Err(e) => return Err(anyhow!("Error while initializing data DB: {}", e)),
+            }
+        }
+        (Err(e), _) => return Err(anyhow!("Error while initializing data DB: {}", e)),
+    };
+    if let (InitDataDbStatus::Ready, Some(seed)) = (status, seed)
+        && let Err(e) = quantum_safe::receivers::provision_on_open(db, seed)
+    {
+        warn!("Could not provision the post-quantum receivers when opening the wallet: {e}");
+    }
+    Ok(status)
 }
 
 const JNI_ACCOUNT: &str = "cash/z/ecc/android/sdk/internal/model/JniAccount";
@@ -1155,6 +1265,12 @@ fn encode_single_use_taddr<'a>(
 
 /// Generates and returns an ephemeral address for one-time use, such as when receiving a swap from
 /// a decentralized exchange.
+///
+/// A reservation never expires: an unpaid single-use address keeps counting toward the gap
+/// limit, and a paid one frees the window only after its payment has 100 confirmations. When the
+/// account has reached the gap limit, the call throws the typed
+/// `SingleUseAddressGapLimitReachedException`; every other failure is the generic
+/// `RuntimeException`.
 #[unsafe(no_mangle)]
 pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_getSingleUseTaddr<'local>(
     mut env: JNIEnv<'local>,
@@ -1169,41 +1285,312 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_getSingle
         let mut db_data = wallet_db(system_rng(), env, network, db_data)?;
         let account_uuid = account_id_from_jni(env, account_uuid)?;
 
-        match db_data.reserve_next_n_ephemeral_addresses(account_uuid, 1) {
-            Ok(addrs) => {
-                if let Some((addr, meta)) = addrs.first() {
-                    match meta.exposure() {
-                        Exposure::Exposed {
-                            gap_metadata:
-                                GapMetadata::InGap {
-                                    gap_position,
-                                    gap_limit,
-                                },
-                            ..
-                        } => Ok(encode_single_use_taddr(
-                            env,
-                            &network,
-                            addr,
-                            gap_position,
-                            gap_limit,
-                        )?
-                        .into_raw()),
-                        _ => Err(anyhow!(
-                            "Exposure metadata invalid for a newly generated address."
-                        )),
+        let (addr, gap_position, gap_limit) =
+            single_use_address::reserve_single_use_address(&mut db_data, account_uuid)
+                .inspect_err(|e| {
+                    if let single_use_address::ReserveError::GapLimitReached(gap_limit_reached) = e
+                    {
+                        throw_gap_limit_reached(env, gap_limit_reached);
                     }
-                } else {
-                    Err(anyhow!("Unable to reserve a new one-time-use address"))
-                }
-            }
-            Err(e) => Err(anyhow!(
-                "Error while generating one-time-use address: {}",
-                e
-            )),
-        }
+                })?;
+        Ok(encode_single_use_taddr(env, &network, &addr, gap_position, gap_limit)?.into_raw())
     });
 
     unwrap_exc_or(&mut env, res, ptr::null_mut())
+}
+
+/// The Kotlin class [`Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_quantumSafeConditions`]
+/// returns. Its `(boolean, boolean)` constructor is part of the JNI contract.
+const QUANTUM_SAFE_CONDITIONS_CLASS: &str =
+    "cash/z/ecc/android/sdk/internal/model/JniQuantumSafeConditions";
+
+/// Returns the conditions for the move to a post-quantum (Quantum Safe) address to be available
+/// for the account: whether it is derived from the wallet's seed, whether NU8 is active at the
+/// block after the wallet's chain tip (never, for a wallet that has not scanned) (see
+/// [`quantum_safe::quantum_safe_conditions`]).
+///
+/// Throws a `RuntimeException` when `account_uuid` is not an account of the wallet, or the wallet
+/// cannot be read.
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_quantumSafeConditions<
+    'local,
+>(
+    mut env: JNIEnv<'local>,
+    _: JClass<'local>,
+    db_data: JString<'local>,
+    account_uuid: JByteArray<'local>,
+    network_id: jint,
+) -> jobject {
+    let res = catch_unwind(&mut env, |env| {
+        let _span = tracing::info_span!("RustBackend.quantumSafeConditions").entered();
+        let network = parse_network(network_id)?;
+        let db_data = wallet_db(system_rng(), env, network, db_data)?;
+        let account_uuid = account_id_from_jni(env, account_uuid)?;
+
+        let conditions = quantum_safe::quantum_safe_conditions(&db_data, &network, account_uuid)?;
+        Ok(env
+            .new_object(
+                QUANTUM_SAFE_CONDITIONS_CLASS,
+                "(ZZ)V",
+                &[
+                    JValue::from(conditions.account_origin == quantum_safe::AccountOrigin::Seed),
+                    JValue::from(conditions.nu8_status == quantum_safe::Nu8Status::Active),
+                ],
+            )?
+            .into_raw())
+    });
+    unwrap_exc_or(&mut env, res, ptr::null_mut())
+}
+
+/// The JVM class thrown when a Quantum Safe condition does not hold for the account (see
+/// [`quantum_safe::receivers::TpqReceiversError::unavailable`]). Its `(String)` constructor is
+/// part of the JNI contract with the Kotlin class.
+const QUANTUM_SAFE_UNAVAILABLE_EXCEPTION_CLASS: &str =
+    "cash/z/ecc/android/sdk/internal/jni/QuantumSafeUnavailableException";
+
+/// Throws the typed `QuantumSafeUnavailableException` for an `error` that says the move is not
+/// available for the account; leaves every other error to the generic `RuntimeException`.
+fn throw_if_quantum_safe_unavailable(
+    env: &mut JNIEnv,
+    error: &quantum_safe::receivers::TpqReceiversError,
+) {
+    if let Some(
+        quantum_safe::receivers::Unavailable::NotSeedAccount
+        | quantum_safe::receivers::Unavailable::UpgradeInactive,
+    ) = error.unavailable()
+    {
+        utils::exception::throw_with_message(
+            env,
+            QUANTUM_SAFE_UNAVAILABLE_EXCEPTION_CLASS,
+            &error.to_string(),
+        );
+    }
+}
+
+/// See [`quantum_safe::receivers::provision_tpq_receivers`].
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_provisionTPQReceivers<
+    'local,
+>(
+    mut env: JNIEnv<'local>,
+    _: JClass<'local>,
+    db_data: JString<'local>,
+    account_uuid: JByteArray<'local>,
+    seed: JByteArray<'local>,
+    network_id: jint,
+) {
+    let res = catch_unwind(&mut env, |env| {
+        let _span = tracing::info_span!("RustBackend.provisionTPQReceivers").entered();
+        let network = parse_network(network_id)?;
+        let mut db_data = wallet_db_for_write(system_rng(), env, network, db_data)?;
+        let account_uuid = account_id_from_jni(env, account_uuid)?;
+        let seed = secret_from_jni(env, seed)?;
+
+        quantum_safe::receivers::provision_tpq_receivers(
+            &mut db_data,
+            &network,
+            account_uuid,
+            seed,
+        )
+        .inspect_err(|e| throw_if_quantum_safe_unavailable(env, e))?;
+        Ok(())
+    });
+    unwrap_exc_or(&mut env, res, ())
+}
+
+/// See [`quantum_safe::receivers::tpq_address`]; `None` is `null`.
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_getTPQAddress<'local>(
+    mut env: JNIEnv<'local>,
+    _: JClass<'local>,
+    db_data: JString<'local>,
+    account_uuid: JByteArray<'local>,
+    network_id: jint,
+) -> jstring {
+    let res = catch_unwind(&mut env, |env| {
+        let _span = tracing::info_span!("RustBackend.getTPQAddress").entered();
+        let network = parse_network(network_id)?;
+        let mut db_data = wallet_db_for_write(system_rng(), env, network, db_data)?;
+        let account_uuid = account_id_from_jni(env, account_uuid)?;
+
+        let address = quantum_safe::receivers::tpq_address(&mut db_data, &network, account_uuid)
+            .inspect_err(|e| throw_if_quantum_safe_unavailable(env, e))?;
+        match address {
+            Some(address) => Ok(env.new_string(address.encode(&network))?.into_raw()),
+            None => Ok(ptr::null_mut()),
+        }
+    });
+    unwrap_exc_or(&mut env, res, ptr::null_mut())
+}
+
+/// The JVM class thrown when the post-quantum move is refused for a reason the Kotlin SDK reports
+/// as a typed exception (see [`quantum_safe::tpq_move::TpqMoveError::reason`]). Its
+/// `(String, String, String)` constructor, taking the reason, the pool name (or null) and the
+/// message, is part of the JNI contract with the Kotlin class.
+const TPQ_MOVE_REJECTED_EXCEPTION_CLASS: &str =
+    "cash/z/ecc/android/sdk/internal/jni/TPQMoveRejectedException";
+
+/// Throws the typed `TPQMoveRejectedException` for an `error` that has a reason; leaves every
+/// other error to the generic `RuntimeException`.
+fn throw_if_tpq_move_rejected(env: &mut JNIEnv, error: &quantum_safe::tpq_move::TpqMoveError) {
+    let Some(reason) = error.reason() else {
+        return;
+    };
+    utils::exception::throw_object(env, TPQ_MOVE_REJECTED_EXCEPTION_CLASS, |env| {
+        let reason = env.new_string(reason)?;
+        let pool = match error.pool() {
+            Some(pool) => JObject::from(env.new_string(pool.name())?),
+            None => JObject::null(),
+        };
+        let message = env.new_string(error.to_string())?;
+        env.new_object(
+            TPQ_MOVE_REJECTED_EXCEPTION_CLASS,
+            "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V",
+            &[
+                JValue::Object(&reason),
+                JValue::Object(&pool),
+                JValue::Object(&message),
+            ],
+        )
+    });
+}
+
+/// Reads the per-pool draws of the post-quantum move the Kotlin SDK sends (see
+/// [`quantum_safe::tpq_move::sources_from_draws`]).
+fn tpq_move_sources_from_jni(
+    env: &mut JNIEnv,
+    draws: &JLongArray,
+) -> Result<zcash_client_backend::data_api::wallet::pq_transfer::PqTransferSources, TpqMoveDrawsError>
+{
+    if draws.is_null() {
+        return Err(TpqMoveDrawsError::Null);
+    }
+    let len = env.get_array_length(draws)?;
+    let len = usize::try_from(len).map_err(|_| TpqMoveDrawsError::Length(len))?;
+    let mut values = vec![0i64; len];
+    env.get_long_array_region(draws, 0, &mut values)?;
+    Ok(quantum_safe::tpq_move::sources_from_draws(&values)?)
+}
+
+/// Why [`tpq_move_sources_from_jni`] could not read the draws of the post-quantum move.
+#[derive(Debug)]
+#[non_exhaustive]
+enum TpqMoveDrawsError {
+    /// The Kotlin SDK passed no array.
+    Null,
+    /// The JVM reported a negative array length.
+    Length(jni::sys::jsize),
+    /// The array could not be read across JNI.
+    Jni(jni::errors::Error),
+    /// The draws are not one valid draw per source pool.
+    Invalid(quantum_safe::tpq_move::InvalidDraws),
+}
+
+impl std::fmt::Display for TpqMoveDrawsError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            TpqMoveDrawsError::Null => f.write_str("The post-quantum move draws are null"),
+            TpqMoveDrawsError::Length(len) => {
+                write!(
+                    f,
+                    "The post-quantum move draws have an invalid length: {len}"
+                )
+            }
+            TpqMoveDrawsError::Jni(e) => {
+                write!(f, "Unable to read the post-quantum move draws: {e}")
+            }
+            TpqMoveDrawsError::Invalid(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+/// `Display` already carries the text of the inner error (it is the message the Kotlin exception
+/// shows), so `source()` returns `None` rather than print it a second time in an error chain.
+impl std::error::Error for TpqMoveDrawsError {}
+
+impl From<jni::errors::Error> for TpqMoveDrawsError {
+    fn from(e: jni::errors::Error) -> Self {
+        TpqMoveDrawsError::Jni(e)
+    }
+}
+
+impl From<quantum_safe::tpq_move::InvalidDraws> for TpqMoveDrawsError {
+    fn from(e: quantum_safe::tpq_move::InvalidDraws) -> Self {
+        TpqMoveDrawsError::Invalid(e)
+    }
+}
+
+/// See [`quantum_safe::tpq_move::propose_tpq_move`]. Returns the encoded proposal, to create with
+/// `createProposedTransactions`.
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_proposeTPQMove<'local>(
+    mut env: JNIEnv<'local>,
+    _: JClass<'local>,
+    db_data: JString<'local>,
+    account_uuid: JByteArray<'local>,
+    draws: JLongArray<'local>,
+    network_id: jint,
+) -> jbyteArray {
+    let res = catch_unwind(&mut env, |env| {
+        let _span = tracing::info_span!("RustBackend.proposeTPQMove").entered();
+        let network = parse_network(network_id)?;
+        let db_data = wallet_db(system_rng(), env, network, db_data)?;
+        let account_uuid = account_id_from_jni(env, account_uuid)?;
+        let sources = tpq_move_sources_from_jni(env, &draws)?;
+
+        let proposal =
+            quantum_safe::tpq_move::propose_tpq_move(&db_data, &network, account_uuid, sources)
+                .inspect_err(|e| throw_if_tpq_move_rejected(env, e))?;
+
+        Ok(utils::rust_bytes_to_java(
+            env,
+            Proposal::from_standard_proposal(&proposal)
+                .encode_to_vec()
+                .as_ref(),
+        )?
+        .into_raw())
+    });
+    unwrap_exc_or(&mut env, res, ptr::null_mut())
+}
+
+/// See [`quantum_safe::tpq_move::quote_tpq_move`]. Returns the fee in zatoshis.
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_getTPQMoveFee<'local>(
+    mut env: JNIEnv<'local>,
+    _: JClass<'local>,
+    db_data: JString<'local>,
+    account_uuid: JByteArray<'local>,
+    draws: JLongArray<'local>,
+    network_id: jint,
+) -> jlong {
+    let res = catch_unwind(&mut env, |env| {
+        let _span = tracing::info_span!("RustBackend.getTPQMoveFee").entered();
+        let network = parse_network(network_id)?;
+        let db_data = wallet_db(system_rng(), env, network, db_data)?;
+        let account_uuid = account_id_from_jni(env, account_uuid)?;
+        let sources = tpq_move_sources_from_jni(env, &draws)?;
+
+        let fee = quantum_safe::tpq_move::quote_tpq_move(&db_data, &network, account_uuid, sources)
+            .inspect_err(|e| throw_if_tpq_move_rejected(env, e))?;
+
+        Ok(jlong::try_from(u64::from(fee))?)
+    });
+    unwrap_exc_or(&mut env, res, -1)
+}
+
+/// The JVM class thrown when the account has reached its gap limit of single-use addresses. Its
+/// `(String)` constructor is part of the JNI contract with the Kotlin class.
+const GAP_LIMIT_REACHED_EXCEPTION_CLASS: &str =
+    "cash/z/ecc/android/sdk/internal/jni/SingleUseAddressGapLimitReachedException";
+
+/// Throws the typed `SingleUseAddressGapLimitReachedException` for `error`, whose message carries
+/// neither an address nor an index.
+fn throw_gap_limit_reached(env: &mut JNIEnv, error: &single_use_address::GapLimitReached) {
+    utils::exception::throw_with_message(
+        env,
+        GAP_LIMIT_REACHED_EXCEPTION_CLASS,
+        &error.to_string(),
+    );
 }
 
 bitflags! {
@@ -1312,7 +1699,7 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_getTransp
             tracing::info_span!("RustBackend.getTransparentReceiverForUnifiedAddress").entered();
         let (network, ua) = parse_ua(env, ua)?;
 
-        if let Some(taddr) = ua.transparent() {
+        if let Some(taddr) = ua.transparent().and_then(|receiver| receiver.legacy()) {
             let taddr = match taddr {
                 TransparentAddress::PublicKeyHash(data) => {
                     ZcashAddress::from_transparent_p2pkh(network, *data)
@@ -1394,10 +1781,13 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_listTrans
         let account = account_id_from_jni(env, account_uuid)?;
 
         // Zashi does not support standalone keys, so we do not request standalone receivers.
+        // A post-quantum P2SH receiver has no encoding other than a unified address, so only the
+        // P2PKH and P2SH receivers are listed.
         match db_data.get_transparent_receivers(account, true, false) {
             Ok(receivers) => {
                 let transparent_receivers = receivers
                     .keys()
+                    .filter_map(TransparentReceiver::legacy)
                     .map(|taddr| {
                         let taddr = match taddr {
                             TransparentAddress::PublicKeyHash(data) => {
@@ -1541,6 +1931,51 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_isValidTe
     unwrap_exc_or(&mut env, res, JNI_FALSE)
 }
 
+/// See [`tpq_recipient::recipient_route`]. Text that is not an address returns false; only a bad
+/// network id or string throws.
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_isTPQAddress<'local>(
+    mut env: JNIEnv<'local>,
+    _: JClass<'local>,
+    addr: JString<'local>,
+    network_id: jint,
+) -> jboolean {
+    let res = catch_unwind(&mut env, |env| {
+        let _span = tracing::info_span!("RustBackend.isTPQAddress").entered();
+        let network = parse_network(network_id)?;
+        let addr = utils::java_string_to_rust(env, &addr)?;
+
+        match tpq_recipient::recipient_route(&network, &addr) {
+            tpq_recipient::RecipientRoute::PostQuantum => Ok(JNI_TRUE),
+            tpq_recipient::RecipientRoute::Other => Ok(JNI_FALSE),
+        }
+    });
+    unwrap_exc_or(&mut env, res, JNI_FALSE)
+}
+
+/// See [`memo_recipient::can_receive_memo`]. Text that is not an address for the network returns
+/// false; only a bad network id or string throws.
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_canReceiveMemo<'local>(
+    mut env: JNIEnv<'local>,
+    _: JClass<'local>,
+    addr: JString<'local>,
+    network_id: jint,
+) -> jboolean {
+    let res = catch_unwind(&mut env, |env| {
+        let _span = tracing::info_span!("RustBackend.canReceiveMemo").entered();
+        let network = parse_network(network_id)?;
+        let addr = utils::java_string_to_rust(env, &addr)?;
+
+        if memo_recipient::can_receive_memo(&network, &addr) {
+            Ok(JNI_TRUE)
+        } else {
+            Ok(JNI_FALSE)
+        }
+    });
+    unwrap_exc_or(&mut env, res, JNI_FALSE)
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_getTotalTransparentBalance<
     'local,
@@ -1558,33 +1993,59 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_getTotalT
         let addr = utils::java_string_to_rust(env, &address)?;
         let taddr = TransparentAddress::decode(&network, &addr)?;
 
-        let min_confirmations = NonZeroU32::MIN;
-
-        let (target, _) = db_data
-            .get_target_and_anchor_heights(min_confirmations)
-            .map_err(|e| anyhow!("Error while fetching target height: {}", e))?
-            .context("Target height not available; scan required.")?;
-
-        let amount = db_data
-            .get_spendable_transparent_outputs(
-                &taddr,
-                target,
-                wallet::ConfirmationsPolicy::MIN,
-                CoinbaseFilter::AllTransparentOutputs,
-                // Balance display, not a spend selection — show the true total regardless of any
-                // lock another in-flight proposal might hold, matching pre-locking behavior.
-                LockFilter::Unfiltered,
-            )
-            .map_err(|e| anyhow!("Error while fetching verified balance: {}", e))?
-            .iter()
-            .map(|utxo| utxo.txout().value())
-            .sum::<Option<Zatoshis>>()
-            .ok_or_else(|| anyhow!("Balance overflowed MAX_MONEY"))?;
+        let amount = total_transparent_balance(&db_data, &taddr)?;
 
         Ok(ZatBalance::from(amount).into())
     });
 
     unwrap_exc_or(&mut env, res, -1)
+}
+
+/// The height a transparent balance or a shielding proposal reads transparent outputs at: the
+/// block after the chain tip.
+///
+/// The wallet's `get_target_and_anchor_heights` also resolves an anchor, and returns nothing until
+/// every block from the newest checkpoint up to the policy depth is scanned. Transparent reads
+/// never use the anchor, so asking for it would fail them while the scan trails the tip, which is
+/// the everyday case. This takes the same chain tip plus one that the wallet uses for its target,
+/// so whenever an anchor exists the target is unchanged.
+fn transparent_target_height<DbT>(db: &DbT) -> anyhow::Result<wallet::TargetHeight>
+where
+    DbT: WalletRead,
+    <DbT as WalletRead>::Error: std::fmt::Display,
+{
+    db.chain_height()
+        .map_err(|e| anyhow!("Error while fetching chain height: {}", e))?
+        .map(|tip| wallet::TargetHeight::from(tip + 1))
+        .context("Target height not available; scan required.")
+}
+
+/// The total of the transparent outputs received at `taddr`, whether or not they are confirmed or
+/// locked by an in-flight proposal: the body of `getTotalTransparentBalance`.
+fn total_transparent_balance<DbT>(db: &DbT, taddr: &TransparentAddress) -> anyhow::Result<Zatoshis>
+where
+    DbT: WalletRead + InputSource<Error = <DbT as WalletRead>::Error>,
+    <DbT as WalletRead>::Error: std::fmt::Display,
+{
+    let target = transparent_target_height(db)?;
+
+    db.get_spendable_transparent_outputs(
+        &TransparentReceiver::Legacy(*taddr),
+        target,
+        wallet::ConfirmationsPolicy::MIN,
+        // With the zero-confirmation shielding allowance of `MIN`, shielding requires no
+        // confirmations of a transparent output, so every received output counts.
+        wallet::SpendPurpose::Shielding,
+        CoinbaseFilter::AllTransparentOutputs,
+        // Balance display, not a spend selection — show the true total regardless of any
+        // lock another in-flight proposal might hold, matching pre-locking behavior.
+        LockFilter::Unfiltered,
+    )
+    .map_err(|e| anyhow!("Error while fetching verified balance: {}", e))?
+    .iter()
+    .map(|utxo| utxo.txout().value())
+    .sum::<Option<Zatoshis>>()
+    .ok_or_else(|| anyhow!("Balance overflowed MAX_MONEY"))
 }
 
 #[unsafe(no_mangle)]
@@ -2051,10 +2512,37 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_getChainT
 
 const JNI_ACCOUNT_BALANCE: &str = "cash/z/ecc/android/sdk/internal/model/JniAccountBalance";
 
+/// The constructor signature of `JniAccountBalance`. JNI contract with the Kotlin class, pinned by
+/// `jni_contract_tests`.
+const ACCOUNT_BALANCE_CTOR: &str = "([BJJJJJJJJJJJJJJJJ)V";
+
+/// The transparent figures of an account that `JniAccountBalance` carries, from the balance
+/// `getWalletSummary` reads under the default confirmations policy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct UnshieldedFigures {
+    /// Every coin at the account's P2PKH and P2SH receivers. Upstream reports the post-quantum
+    /// coins on their own, outside this figure, so each coin counts once and none is offered for
+    /// shielding.
+    total: Zatoshis,
+    /// The part of [`Self::total`] with the confirmations a payment requires, unlocked and
+    /// mature, which is what a post-quantum move selects.
+    spendable: Zatoshis,
+}
+
+impl UnshieldedFigures {
+    fn of(balance: &AccountBalance) -> Self {
+        Self {
+            total: balance.unshielded_balance().total(),
+            spendable: balance.unshielded_balance().spendable_value(),
+        }
+    }
+}
+
 fn encode_account_balance<'a>(
     env: &mut JNIEnv<'a>,
     account_uuid: &AccountUuid,
     balance: &AccountBalance,
+    pq: &tpq_balance::TpqBalance,
 ) -> jni::errors::Result<JObject<'a>> {
     let sapling_verified_balance = ZatBalance::from(balance.sapling_balance().spendable_value());
     let sapling_change_pending =
@@ -2082,11 +2570,15 @@ fn encode_account_balance<'a>(
         ZatBalance::from(balance.ironwood_balance().value_pending_spendability());
     let ironwood_locked = ZatBalance::from(balance.ironwood_balance().locked_value());
 
-    let unshielded = ZatBalance::from(balance.unshielded_balance().total());
+    let unshielded_figures = UnshieldedFigures::of(balance);
+    let unshielded = ZatBalance::from(unshielded_figures.total);
+    let unshielded_spendable = ZatBalance::from(unshielded_figures.spendable);
+    let tpq_spendable = ZatBalance::from(pq.spendable());
+    let tpq_pending = ZatBalance::from(pq.pending());
 
     env.new_object(
         JNI_ACCOUNT_BALANCE,
-        "([BJJJJJJJJJJJJJ)V",
+        ACCOUNT_BALANCE_CTOR,
         &[
             (&env.byte_array_from_slice(account_uuid.expose_uuid().as_bytes())?).into(),
             JValue::Long(sapling_verified_balance.into()),
@@ -2102,6 +2594,9 @@ fn encode_account_balance<'a>(
             JValue::Long(ironwood_value_pending.into()),
             JValue::Long(ironwood_locked.into()),
             JValue::Long(unshielded.into()),
+            JValue::Long(unshielded_spendable.into()),
+            JValue::Long(tpq_spendable.into()),
+            JValue::Long(tpq_pending.into()),
         ],
     )
 }
@@ -2116,13 +2611,21 @@ fn encode_wallet_summary<'a>(
     env: &mut JNIEnv<'a>,
     summary: WalletSummary<AccountUuid>,
 ) -> anyhow::Result<JObject<'a>> {
-    let account_balances = summary.account_balances().iter().collect::<Vec<_>>();
+    let account_balances = summary
+        .account_balances()
+        .iter()
+        .map(|(account_uuid, balance)| {
+            tpq_balance::TpqBalance::of(balance)
+                .map(|pq| (account_uuid, balance, pq))
+                .map_err(|e| anyhow!("{e}"))
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
 
     let account_balances = utils::rust_vec_to_java(
         env,
         account_balances,
         JNI_ACCOUNT_BALANCE,
-        |env, (account_uuid, balance)| encode_account_balance(env, account_uuid, balance),
+        |env, (account_uuid, balance, pq)| encode_account_balance(env, account_uuid, balance, &pq),
     )?;
 
     let (recovery_progress_numerator, recovery_progress_denominator) =
@@ -2176,8 +2679,9 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_getWallet
         let network = parse_network(network_id)?;
         let db_data = wallet_db(system_rng(), env, network, db_data)?;
 
+        let confirmations_policy = wallet::ConfirmationsPolicy::default();
         match db_data
-            .get_wallet_summary(wallet::ConfirmationsPolicy::default())
+            .get_wallet_summary(confirmations_policy)
             .map_err(|e| anyhow!("Error while fetching scan progress: {}", e))?
         {
             Some(summary) => Ok(encode_wallet_summary(env, summary)?.into_raw()),
@@ -2198,6 +2702,7 @@ fn encode_scan_range<'a>(
         ScanPriority::OpenAdjacent => 30,
         ScanPriority::FoundNote => 40,
         ScanPriority::ChainTip => 50,
+        ScanPriority::Anchor => 55,
         ScanPriority::Verify => 60,
     };
     env.new_object(
@@ -2284,14 +2789,131 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_scanBlock
             limit,
         ) {
             Ok(scan_summary) => Ok(encode_scan_summary(env, scan_summary)?.into_raw()),
-            Err(e) => Err(anyhow!(
-                "Rust error while scanning blocks (limit {:?}): {}",
-                limit,
-                e
-            )),
+            Err(e) => Err(scan_blocks_error(limit, e)),
         }
     });
     unwrap_exc_or(&mut env, res, ptr::null_mut())
+}
+
+/// The stable marker at the very start of a `scanBlocks` failure that the Kotlin
+/// `CompactBlockProcessor` reads as "rewind and rescan" (`isScanContinuityError` in
+/// `ExceptionExt.kt`).
+///
+/// Kotlin cannot classify a scan failure from its text without drifting from upstream, which
+/// already knows which `ScanError` variants are continuity failures, so the classification is made
+/// here, by `ScanError::is_continuity_error`, and carried as this prefix.
+const SCAN_CONTINUITY_PREFIX: &str = "SCAN_CONTINUITY";
+
+/// Builds the error `scanBlocks` reports, marking continuity failures with
+/// [`SCAN_CONTINUITY_PREFIX`]. Every other failure keeps its text.
+fn scan_blocks_error<E: std::fmt::Display, B: std::fmt::Display>(
+    limit: usize,
+    e: zcash_client_backend::data_api::chain::error::Error<E, B>,
+) -> anyhow::Error {
+    use zcash_client_backend::data_api::chain::error::Error as ChainError;
+
+    match e {
+        ChainError::Scan(ref scan_error) if scan_error.is_continuity_error() => anyhow!(
+            "{SCAN_CONTINUITY_PREFIX}: Rust error while scanning blocks (limit {limit:?}): {e}"
+        ),
+        e => anyhow!("Rust error while scanning blocks (limit {limit:?}): {e}"),
+    }
+}
+
+#[cfg(test)]
+mod scan_blocks_error_tests {
+    use incrementalmerkletree::{Address, Level};
+    use zcash_client_backend::{data_api::chain::error::Error as ChainError, scanning::ScanError};
+    use zcash_primitives::block::BlockHash;
+    use zcash_protocol::{ShieldedPool, TxId, consensus::BlockHeight};
+
+    use super::{SCAN_CONTINUITY_PREFIX, scan_blocks_error};
+
+    /// Kotlin rewinds the scan on a continuity failure and surfaces every other scan failure, so
+    /// the prefix that tells them apart must follow upstream's own classification exactly,
+    /// including the block-hash mismatch and the commitment-tree conflict upstream added. A wallet
+    /// or block-source error is never a continuity failure, whatever its text says.
+    #[test]
+    fn only_continuity_scan_errors_carry_the_continuity_prefix() {
+        let at_height = BlockHeight::from_u32(20);
+        let scan_errors = vec![
+            ScanError::PrevHashMismatch { at_height },
+            ScanError::BlockHashMismatch {
+                at_height,
+                stored: BlockHash([1; 32]),
+                scanned: BlockHash([2; 32]),
+            },
+            ScanError::CommitmentTreeConflict {
+                pool: ShieldedPool::Orchard,
+                at_height,
+                address: Address::from_parts(Level::from(3), 0),
+            },
+            ScanError::BlockHeightDiscontinuity {
+                prev_height: at_height,
+                new_height: BlockHeight::from_u32(22),
+            },
+            ScanError::TreeSizeMismatch {
+                protocol: ShieldedPool::Sapling,
+                at_height,
+                given: 5,
+                computed: 6,
+            },
+            ScanError::TreeSizeUnknown {
+                protocol: ShieldedPool::Orchard,
+                at_height,
+            },
+            ScanError::TreeSizeInvalid {
+                protocol: ShieldedPool::Orchard,
+                at_height,
+            },
+            ScanError::TreeSizeOverflow {
+                protocol: ShieldedPool::Sapling,
+                at_height,
+            },
+            ScanError::EncodingInvalid {
+                at_height,
+                txid: TxId::from_bytes([0; 32]),
+                pool_type: ShieldedPool::Sapling,
+                index: 0,
+            },
+            ScanError::TransparentPrevoutInvalid {
+                at_height,
+                txid: TxId::from_bytes([0; 32]),
+                index: 0,
+            },
+        ];
+
+        let mut continuity_count = 0;
+        for scan_error in scan_errors {
+            let is_continuity = scan_error.is_continuity_error();
+            continuity_count += usize::from(is_continuity);
+            let message =
+                scan_blocks_error(100, ChainError::<String, String>::Scan(scan_error)).to_string();
+            assert_eq!(
+                message.starts_with(&format!("{SCAN_CONTINUITY_PREFIX}: ")),
+                is_continuity,
+                "unexpected classification of {message}",
+            );
+            assert!(message.contains("Rust error while scanning blocks (limit 100): "));
+        }
+        assert_eq!(continuity_count, 5);
+
+        let wallet = scan_blocks_error(
+            100,
+            ChainError::<String, String>::Wallet(
+                "The parent hash of proposed block does not correspond".to_string(),
+            ),
+        );
+        assert!(!wallet.to_string().starts_with(SCAN_CONTINUITY_PREFIX));
+    }
+
+    /// A failure that is not a continuity failure keeps exactly the text it always had.
+    #[test]
+    fn a_non_continuity_failure_keeps_its_text() {
+        let source = ChainError::<String, String>::BlockSource("missing block".to_string());
+        let expected = format!("Rust error while scanning blocks (limit 7): {source}");
+        assert_eq!(scan_blocks_error(7, source).to_string(), expected);
+    }
 }
 
 const TRANSACTION_STATUS_FILTER: &str =
@@ -2300,7 +2922,7 @@ const OUTPUT_STATUS_FILTER: &str = "cash/z/ecc/android/sdk/internal/model/JniOut
 
 fn encode_transaction_data_request<'a>(
     env: &mut JNIEnv<'a>,
-    net: NetworkType,
+    network: &Network,
     transaction_data_request: TransactionDataRequest,
 ) -> jni::errors::Result<JObject<'a>> {
     match transaction_data_request {
@@ -2315,21 +2937,14 @@ fn encode_transaction_data_request<'a>(
             &[(&env.byte_array_from_slice(txid.as_ref())?).into()],
         ),
         TransactionDataRequest::TransactionsInvolvingAddress(txs) => {
-            let address = txs.address();
+            let is_post_quantum = txs.address().pq_p2sh().is_some();
             let block_range_start = txs.block_range_start();
             let block_range_end = txs.block_range_end();
             let request_at = txs.request_at();
             let tx_status_filter = txs.tx_status_filter();
             let output_status_filter = txs.output_status_filter();
 
-            let taddr = match address {
-                TransparentAddress::PublicKeyHash(data) => {
-                    ZcashAddress::from_transparent_p2pkh(net, data)
-                }
-                TransparentAddress::ScriptHash(data) => {
-                    ZcashAddress::from_transparent_p2sh(net, data)
-                }
-            };
+            let lookup_address = txs.lookup_address(network);
 
             let request_at = request_at.map_or(-1, |t| {
                 t.duration_since(UNIX_EPOCH)
@@ -2377,15 +2992,16 @@ fn encode_transaction_data_request<'a>(
             env.new_object(
                 "cash/z/ecc/android/sdk/internal/model/JniTransactionDataRequest$TransactionsInvolvingAddress",
                 format!(
-                    "(Ljava/lang/String;JJJL{TRANSACTION_STATUS_FILTER};L{OUTPUT_STATUS_FILTER};)V"
+                    "(Ljava/lang/String;JJJL{TRANSACTION_STATUS_FILTER};L{OUTPUT_STATUS_FILTER};Z)V"
                 ),
                 &[
-                    (&env.new_string(taddr.encode())?).into(),
+                    (&env.new_string(lookup_address.encode())?).into(),
                     JValue::Long(i64::from(u32::from(block_range_start))),
                     JValue::Long(block_range_end.map(u32::from).map(i64::from).unwrap_or(-1)),
                     JValue::Long(request_at),
                     JValue::Object(&tx_status_filter),
                     JValue::Object(&output_status_filter),
+                    JValue::Bool(u8::from(is_post_quantum)),
                 ],
             )
         }
@@ -2410,17 +3026,132 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_transacti
             .transaction_data_requests()
             .map_err(|e| anyhow!("Error while fetching transaction data requests: {}", e))?;
 
-        let net = network.network_type();
-
         Ok(utils::rust_vec_to_java(
             env,
             ranges,
             "cash/z/ecc/android/sdk/internal/model/JniTransactionDataRequest",
-            |env, request| encode_transaction_data_request(env, net, request),
+            |env, request| encode_transaction_data_request(env, &network, request),
         )?
         .into_raw())
     });
     unwrap_exc_or(&mut env, res, ptr::null_mut())
+}
+
+/// The mined height `orderTransactionsForStorage` receives for a transaction in the mempool. JNI
+/// contract with the Kotlin `JniMinedHeight.MEMPOOL`.
+const MEMPOOL_HEIGHT: jlong = -1;
+
+/// Returns the positions of the transactions `txs`, mined at `mined_heights` ([`MEMPOOL_HEIGHT`]
+/// for a transaction in the mempool), in the order a post-quantum history response must be stored
+/// in (see [`tpq_history::storage_order`]).
+///
+/// Fails if the two arrays differ in length, a height is neither [`MEMPOOL_HEIGHT`] nor a block
+/// height, or a transaction does not parse.
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_orderTransactionsForStorage<
+    'local,
+>(
+    mut env: JNIEnv<'local>,
+    _: JClass<'local>,
+    txs: JObjectArray<'local>,
+    mined_heights: JLongArray<'local>,
+) -> jintArray {
+    let res = catch_unwind(&mut env, |env| {
+        let _span = tracing::info_span!("RustBackend.orderTransactionsForStorage").entered();
+        if txs.is_null() || mined_heights.is_null() {
+            return Err(anyhow!(
+                "The transactions to order and their heights must not be null"
+            ));
+        }
+        let count = env.get_array_length(&txs)?;
+        if env.get_array_length(&mined_heights)? != count {
+            return Err(anyhow!(
+                "Each transaction to order needs exactly one mined height"
+            ));
+        }
+        let mut heights = vec![0i64; usize::try_from(count)?];
+        env.get_long_array_region(&mined_heights, 0, &mut heights)?;
+
+        let transactions = heights
+            .into_iter()
+            .zip(0..count)
+            .map(|(height, i)| {
+                let mined_height = match height {
+                    MEMPOOL_HEIGHT => None,
+                    height => Some(BlockHeight::from(u32::try_from(height).map_err(|_| {
+                        anyhow!("Invalid mined height {height} of a transaction to order")
+                    })?)),
+                };
+                let tx_bytes = JByteArray::from(env.get_object_array_element(&txs, i)?);
+                if tx_bytes.is_null() {
+                    return Err(anyhow!("A transaction to order is null"));
+                }
+                let tx_bytes = utils::java_bytes_to_rust(env, &tx_bytes)?;
+                // As in `decryptAndStoreTransaction`, the branch ID only matters to transactions
+                // below version 5, and only for what ordering never reads.
+                let tx = Transaction::read(&tx_bytes[..], BranchId::Sapling)?;
+                Ok(tpq_history::ResponseTransaction::of(&tx, mined_height))
+            })
+            .collect::<anyhow::Result<Vec<_>>>()?;
+
+        let order = tpq_history::storage_order(&transactions)
+            .into_iter()
+            .map(jint::try_from)
+            .collect::<Result<Vec<_>, _>>()?;
+        let array = env.new_int_array(count)?;
+        env.set_int_array_region(&array, 0, &order)?;
+        Ok(array.into_raw())
+    });
+    unwrap_exc_or(&mut env, res, ptr::null_mut())
+}
+
+/// Records that the post-quantum history of `lookup_address` over the blocks from
+/// `start_height` up to but excluding `end_height` has been evaluated and its whole response
+/// stored (see [`tpq_history::notify_tpq_history_checked`]).
+///
+/// Returns whether a request from `start_height` was still pending and its progress recorded. Fails for a height
+/// outside the block height range, and when the wallet cannot record the progress.
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_notifyTPQHistoryChecked<
+    'local,
+>(
+    mut env: JNIEnv<'local>,
+    _: JClass<'local>,
+    db_data: JString<'local>,
+    lookup_address: JString<'local>,
+    start_height: jlong,
+    end_height: jlong,
+    network_id: jint,
+) -> jboolean {
+    let res = catch_unwind(&mut env, |env| {
+        let _span = tracing::info_span!("RustBackend.notifyTPQHistoryChecked").entered();
+        let network = parse_network(network_id)?;
+        let mut db_data = wallet_db(system_rng(), env, network, db_data)?;
+        let lookup_address = java_string_to_rust(env, &lookup_address)?;
+        let start = BlockHeight::from(
+            u32::try_from(start_height)
+                .map_err(|_| anyhow!("Invalid start height {start_height}"))?,
+        );
+        let end = BlockHeight::from(
+            u32::try_from(end_height).map_err(|_| anyhow!("Invalid end height {end_height}"))?,
+        );
+
+        let notified = tpq_history::notify_tpq_history_checked(
+            &mut db_data,
+            &network,
+            &lookup_address,
+            start,
+            end,
+        )
+        .map_err(|e| {
+            anyhow!(
+                "Error while recording the checked post-quantum history: {}",
+                e
+            )
+        })?;
+        Ok(if notified { JNI_TRUE } else { JNI_FALSE })
+    });
+    unwrap_exc_or(&mut env, res, JNI_FALSE)
 }
 
 #[unsafe(no_mangle)]
@@ -2684,6 +3415,8 @@ fn zip317_helper<DbT>(
             StandardFeeRule::Zip317,
             change_memo,
             ShieldedPool::Orchard,
+            // Rejecting dust is also what makes upstream refuse a post-quantum payment below the
+            // post-quantum dust threshold instead of proposing it (pinned in `send_max`'s tests).
             DustOutputPolicy::default(),
             split_policy,
         ),
@@ -2727,6 +3460,9 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_proposeTr
 
 /// Proposes a ZIP 317 transfer fulfilling the ZIP 321 `payment_uri` from `account_uuid`,
 /// splitting change by the policy [`change_split_policy`] selects for the account's source.
+/// It selects the account's notes under the spend policy [`quantum_safe::tpq_spend::spend_policy`]
+/// selects for that source: an account derived from the wallet's seed also spends its
+/// post-quantum coins once its shielded funds do not cover the payment.
 ///
 /// This is the whole database-level body of `proposeTransferFromUri`; the JNI entry point only
 /// decodes its arguments, opens the wallet, and encodes the returned proposal. A proposal that
@@ -2768,7 +3504,8 @@ where
         &change_strategy,
         request,
         wallet::ConfirmationsPolicy::default(),
-        &SpendPolicy::default(),
+        &quantum_safe::tpq_spend::spend_policy(account.source()),
+        MaxTransactionSize::default(),
         None,
         None,
     )
@@ -2781,6 +3518,9 @@ where
 
 /// Proposes a ZIP 317 transfer of `value` to `to` (with an optional `memo`) from `account_uuid`,
 /// splitting change by the policy [`change_split_policy`] selects for the account's source.
+/// It selects the account's notes under the spend policy [`quantum_safe::tpq_spend::spend_policy`]
+/// selects for that source: an account derived from the wallet's seed also spends its
+/// post-quantum coins once its shielded funds do not cover the payment.
 ///
 /// This is the whole database-level body of `proposeTransfer`; the JNI entry point only decodes
 /// its arguments, opens the wallet, and encodes the returned proposal. A proposal that exceeds
@@ -2825,7 +3565,8 @@ where
         &change_strategy,
         request,
         wallet::ConfirmationsPolicy::default(),
-        &SpendPolicy::default(),
+        &quantum_safe::tpq_spend::spend_policy(account.source()),
+        MaxTransactionSize::default(),
         None,
         None,
     )
@@ -2930,12 +3671,15 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_proposeSh
 /// selects for the account's source. Returns `None`, and creates no proposal, when there are no
 /// transparent funds to shield.
 ///
-/// Funds count once they reach `shielding_threshold` at an address, unconfirmed funds included.
-/// When `transparent_receiver` is given it must be one of the account's own transparent
-/// receivers, standalone keys excepted (the wallet does not support them), and only its funds are
-/// shielded. Otherwise the funds of every non-ephemeral address are shielded together (see the
-/// privacy warnings on `transparentReceiver` in `Synchronizer.proposeShielding`'s documentation),
-/// or, when only ephemeral addresses hold funds, those of exactly one of them.
+/// An address is shielded from once the funds there that a shielding transaction can spend reach
+/// `shielding_threshold` (see [`shieldable_values`]): unconfirmed funds included, as the shielding
+/// rule allows zero confirmations, but not locked funds, immature coinbase outputs or outputs worth
+/// no more than the marginal fee. When `transparent_receiver` is given it must be one of the
+/// account's own transparent receivers, standalone keys excepted (the wallet does not support
+/// them), and only its funds are shielded. Otherwise the funds of every non-ephemeral address are
+/// shielded together (see the privacy warnings on `transparentReceiver` in
+/// `Synchronizer.proposeShielding`'s documentation), or, when only ephemeral addresses hold funds,
+/// those of exactly one of them.
 ///
 /// This is the whole database-level body of `proposeShielding`; the JNI entry point only decodes
 /// its arguments, opens the wallet, and encodes the returned proposal.
@@ -2967,7 +3711,7 @@ where
                 Address::Transparent(addr) => {
                     if db_data
                         .get_transparent_receivers(account_uuid, true, false)?
-                        .contains_key(&addr)
+                        .contains_key(&TransparentReceiver::Legacy(addr))
                     {
                         Ok(Some(addr))
                     } else {
@@ -2978,50 +3722,45 @@ where
         },
     }?;
 
+    // The target is the block after the chain tip, which includes unconfirmed funds. It needs no
+    // anchor, so a call with nothing to shield returns no proposal while the scan trails the tip.
+    // Upstream `propose_shielding` still refuses when there are funds to shield and no anchor.
+    let target_height = transparent_target_height(db_data)?;
+    // Only P2PKH and P2SH funds are shielded: post-quantum coins count as spendable transparent
+    // funds and are never offered for shielding; a payment spends them instead. The
+    // balances name the receivers that hold funds, with their key origins; what counts towards
+    // the threshold is what a shielding transaction can spend there, not the balances' spendable
+    // value, which since zcash_client_sqlite 0.24 follows the payment rule and so leaves out
+    // unconfirmed funds that shielding may spend.
     let account_receivers = db_data
-        .get_target_and_anchor_heights(NonZeroU32::MIN)
-        .map_err(|e| anyhow!("Error while fetching anchor height: {}", e))
-        .and_then(|opt| {
-            opt.map(|(target, _)| target)
-                .ok_or_else(|| anyhow!("height not available; scan required."))
-        })
-        .and_then(|target_height| {
-            db_data
-                .get_transparent_balances(account_uuid, target_height, confirmations_policy)
-                .map_err(|e| {
-                    anyhow!(
-                        "Error while fetching transparent balances for {:?}: {}",
-                        account_uuid,
-                        e,
-                    )
-                })
-        })?;
+        .get_transparent_balances(account_uuid, target_height, confirmations_policy)
+        .map_err(|e| {
+            anyhow!(
+                "Error while fetching transparent balances for {:?}: {}",
+                account_uuid,
+                e,
+            )
+        })?
+        .into_iter()
+        .filter_map(|(receiver, (origin, _))| receiver.legacy().map(|addr| (*addr, origin)))
+        .collect::<Vec<_>>();
 
-    let from_addrs: Vec<TransparentAddress> = match transparent_receiver {
-        Some(addr) => account_receivers
-            .get(&addr)
-            .and_then(|(_, balance)| {
-                (balance.spendable_value() >= shielding_threshold).then_some(addr)
-            })
-            .into_iter()
-            .collect(),
-        None => {
-            let (ephemeral, non_ephemeral): (Vec<_>, Vec<_>) = account_receivers
-                .into_iter()
-                .filter(|(_, (_, balance))| balance.spendable_value() >= shielding_threshold)
-                .partition(|(_, (origin, _))| matches!(origin, TransparentKeyOrigin::Derived { scope } if *scope == TransparentKeyScope::EPHEMERAL));
+    let shieldable = shieldable_values(
+        db_data,
+        network,
+        account_receivers.iter().map(|(addr, _)| *addr),
+        target_height,
+        confirmations_policy,
+    )?;
 
-            if non_ephemeral.is_empty() {
-                ephemeral
-                    .into_iter()
-                    .take(1)
-                    .map(|(addr, _)| addr)
-                    .collect()
-            } else {
-                non_ephemeral.into_iter().map(|(addr, _)| addr).collect()
-            }
-        }
-    };
+    let from_addrs = select_shielding_sources(
+        account_receivers.into_iter().map(|(addr, origin)| {
+            let value = shieldable.get(&addr).copied().unwrap_or(Zatoshis::ZERO);
+            (addr, origin, value)
+        }),
+        shielding_threshold,
+        transparent_receiver,
+    );
 
     if from_addrs.is_empty() {
         return Ok(None);
@@ -3039,21 +3778,159 @@ where
     let (change_strategy, input_selector) =
         zip317_helper(memo, change_split_policy(Some(account.source())));
 
+    // Upstream shields from any transparent receiver; only the legacy ones chosen above are
+    // passed, so post-quantum coins are never shielded.
+    let from_receivers = from_addrs
+        .into_iter()
+        .map(TransparentReceiver::from)
+        .collect::<Vec<_>>();
     let proposal = propose_shielding::<_, _, _, _, Infallible>(
         db_data,
         network,
         &input_selector,
         &change_strategy,
         shielding_threshold,
-        &from_addrs,
+        &from_receivers,
         account_uuid,
         confirmations_policy,
         CoinbaseFilter::AllTransparentOutputs,
+        MaxTransactionSize::default(),
         None,
     )
     .map_err(|e| rejection_error("Error while shielding transaction", classify(e)))?;
 
     Ok(Some(Proposal::from_standard_proposal(&proposal)))
+}
+
+/// Why [`shieldable_values`] could not find the value a shielding transaction can spend at each
+/// receiver.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+enum ShieldableValuesError<E> {
+    /// The wallet database could not list the transparent outputs a shielding transaction may
+    /// spend. The message carries the database error's text, as the JNI layer throws only the
+    /// top-level message, so the database error is not also exposed as the source.
+    #[error("Error while fetching the transparent outputs to shield: {0}")]
+    Read(E),
+    /// The outputs at one receiver sum to more than the maximum money supply.
+    #[error("The transparent outputs to shield overflow")]
+    Overflow,
+}
+
+/// The value at each of `receivers` that a shielding transaction can spend at `target_height`
+/// under `confirmations_policy`: the sum of the outputs there that upstream's shielding proposal
+/// selects from ([`InputSource::get_spendable_transparent_outputs_for_addresses`] for
+/// [`wallet::SpendPurpose::Shielding`]), which leaves out immature coinbase outputs and, under the
+/// selector's default [`LockedInputPolicy::Exclude`], outputs locked by an in-flight proposal.
+/// That upstream query already leaves out outputs worth no more than the ZIP 317 marginal fee at
+/// `target_height`; the local skip of such outputs in [`sum_shieldable_values`] is a redundant
+/// safeguard and filters nothing further. A receiver without such outputs is absent from the map.
+fn shieldable_values<DbT, P>(
+    db_data: &DbT,
+    network: &P,
+    receivers: impl IntoIterator<Item = TransparentAddress>,
+    target_height: wallet::TargetHeight,
+    confirmations_policy: wallet::ConfirmationsPolicy,
+) -> Result<
+    std::collections::HashMap<TransparentAddress, Zatoshis>,
+    ShieldableValuesError<<DbT as InputSource>::Error>,
+>
+where
+    DbT: InputSource,
+    P: Parameters,
+{
+    let receivers = receivers
+        .into_iter()
+        .map(TransparentReceiver::from)
+        .collect::<Vec<_>>();
+    let marginal_fee = zip317_fee::marginal_fee(network, BlockHeight::from(target_height));
+    let outputs = db_data
+        .get_spendable_transparent_outputs_for_addresses(
+            &receivers,
+            target_height,
+            confirmations_policy,
+            wallet::SpendPurpose::Shielding,
+            CoinbaseFilter::AllTransparentOutputs,
+            LockFilter::Policy(&LockedInputPolicy::Exclude),
+        )
+        .map_err(ShieldableValuesError::Read)?;
+
+    sum_shieldable_values(
+        outputs
+            .iter()
+            .map(|output| (output.recipient(), output.value())),
+        marginal_fee,
+    )
+}
+
+/// The summing step of [`shieldable_values`]: the value of `outputs` (each output's recipient
+/// and value) per legacy transparent address, skipping outputs worth no more than `marginal_fee`
+/// and outputs at a post-quantum receiver.
+fn sum_shieldable_values<E>(
+    outputs: impl IntoIterator<Item = (TransparentReceiver, Zatoshis)>,
+    marginal_fee: Zatoshis,
+) -> Result<std::collections::HashMap<TransparentAddress, Zatoshis>, ShieldableValuesError<E>> {
+    let mut values = std::collections::HashMap::new();
+    for (recipient, output_value) in outputs {
+        if output_value <= marginal_fee {
+            continue;
+        }
+        let Some(addr) = recipient.legacy().copied() else {
+            continue;
+        };
+        let value = values.entry(addr).or_insert(Zatoshis::ZERO);
+        *value = (*value + output_value).ok_or(ShieldableValuesError::Overflow)?;
+    }
+    Ok(values)
+}
+
+/// The addresses a shielding proposal draws from, given each of the account's legacy transparent
+/// receivers that holds funds, with its key origin and its value from [`shieldable_values`].
+///
+/// An address qualifies once its value reaches `shielding_threshold`. With `requested`, only that
+/// address is drawn from, and only if it is among `receivers` and qualifies. Otherwise every
+/// qualifying non-ephemeral address is drawn from, or, when only ephemeral addresses qualify,
+/// exactly one of them.
+///
+/// The threshold is checked here against each address's gross sum only. Upstream's
+/// `propose_shielding` then applies its own selection limits to the chosen addresses: it caps the
+/// number of transparent inputs one transaction may take, keeping the most valuable outputs, and
+/// drops the inputs the change strategy names as dust, those that cost more to spend than they are
+/// worth, such as small P2SH inputs. Because of them, upstream can draw less from a chosen address
+/// than its sum here, or nothing at all, and when the selected total falls below
+/// `shielding_threshold` it refuses with insufficient funds instead of returning no proposal.
+fn select_shielding_sources(
+    receivers: impl IntoIterator<Item = (TransparentAddress, TransparentKeyOrigin, Zatoshis)>,
+    shielding_threshold: Zatoshis,
+    requested: Option<TransparentAddress>,
+) -> Vec<TransparentAddress> {
+    let qualifying = receivers
+        .into_iter()
+        .filter(|(_, _, value)| *value >= shielding_threshold);
+
+    match requested {
+        Some(requested) => qualifying
+            .filter(|(addr, _, _)| *addr == requested)
+            .take(1)
+            .map(|(addr, _, _)| addr)
+            .collect(),
+        None => {
+            let (ephemeral, non_ephemeral): (Vec<_>, Vec<_>) =
+                qualifying.partition(|(_, origin, _)| {
+                    matches!(origin, TransparentKeyOrigin::Derived { scope } if *scope == TransparentKeyScope::EPHEMERAL)
+                });
+
+            if non_ephemeral.is_empty() {
+                ephemeral
+                    .into_iter()
+                    .take(1)
+                    .map(|(addr, _, _)| addr)
+                    .collect()
+            } else {
+                non_ephemeral.into_iter().map(|(addr, _, _)| addr).collect()
+            }
+        }
+    }
 }
 
 /// The JVM class thrown when creating transactions from a proposal fails with
@@ -3070,7 +3947,12 @@ const ANCHOR_NOT_FOUND_EXCEPTION_CLASS: &str =
 /// typed throw wins when it succeeds and the generic `RuntimeException` remains the fallback
 /// when it does not.
 ///
-/// A [`ProposalError::TransactionTooLarge`] failure is thrown as exactly the generic
+/// A PCZT that would have to pay a post-quantum receiver ([`PcztError::PqReceiverNotSupported`])
+/// fails with a fixed message saying so, and the `unsupported_address`
+/// `ProposalRejectedException` attached as a suppressed exception.
+///
+/// A [`ProposalError::TransactionTooLarge`] or [`ProposalError::ShieldedActionLimitExceeded`]
+/// (ZIP 218) failure is thrown as exactly the generic
 /// `RuntimeException`, with exactly the message, that every other failure gets, so no caller
 /// sees a different exception; the `transaction_too_large` `ProposalRejectedException` is
 /// attached to it only as a suppressed exception (see [`throw_with_suppressed_rejection`]).
@@ -3099,8 +3981,31 @@ where
             )
         });
     }
+    // UPSTREAM(lrz): PCZT support for post-quantum receivers. Until librustzcash can put a
+    // post-quantum output in a PCZT, a hardware wallet (Ledger, Keystone) cannot pay a unified
+    // address whose only receiver is post-quantum. The failure keeps the generic exception and
+    // gets a fixed message, with `unsupported_address` attached as a suppressed reason. That
+    // reason is internal detail: no public SDK accessor reads it, and on the Slipstream path it
+    // sits on the cause rather than on the exception the caller sees.
+    if let DataApiError::Pczt(PcztError::PqReceiverNotSupported) = &e {
+        debug!("{context}: {e}");
+        let error = anyhow!(
+            "{}: a PCZT cannot pay a post-quantum receiver yet, so a hardware wallet cannot sign \
+             this payment",
+            context
+        );
+        throw_with_suppressed_rejection(
+            env,
+            &error.to_string(),
+            &ProposalRejection::UnsupportedAddress,
+        );
+        return error;
+    }
     let error = anyhow!("{}: {}", context, e);
-    if let DataApiError::Proposal(ProposalError::TransactionTooLarge { .. }) = &e {
+    if let DataApiError::Proposal(
+        ProposalError::TransactionTooLarge { .. } | ProposalError::ShieldedActionLimitExceeded(_),
+    ) = &e
+    {
         throw_with_suppressed_rejection(
             env,
             &error.to_string(),
@@ -3146,8 +4051,10 @@ fn ovk_policy_from_jni(discard_ovk: jboolean) -> OvkPolicy {
     }
 }
 
-/// Builds the transactions of `proposal`, loading the Sapling parameters only when the
-/// proposal has a Sapling component (see [`proving::proposal_requires_sapling_proofs`]).
+/// Builds the transactions of `proposal` with `spending_keys`, loading the Sapling parameters
+/// only when the proposal has a Sapling component (see
+/// [`proving::proposal_requires_sapling_proofs`]). A failure to sign a post-quantum input is
+/// thrown as the typed `SeedSpendException` (see [`throw_seed_spend_exception`]).
 #[allow(clippy::too_many_arguments)]
 fn create_transactions_for_proposal(
     env: &mut JNIEnv,
@@ -3157,12 +4064,11 @@ fn create_transactions_for_proposal(
         StandardFeeRule,
         zcash_client_sqlite::ReceivedNoteId,
     >,
-    usk: UnifiedSpendingKey,
+    spending_keys: &wallet::SpendingKeys,
     ovk_policy: OvkPolicy,
     spend_params: JString,
     output_params: JString,
 ) -> anyhow::Result<NonEmpty<TxId>> {
-    let spending_keys = wallet::SpendingKeys::from_unified_spending_key(usk);
     let txids = if proving::proposal_requires_sapling_proofs(proposal) {
         let spend_params = path_from_jni(env, spend_params)?;
         let output_params = path_from_jni(env, output_params)?;
@@ -3174,7 +4080,7 @@ fn create_transactions_for_proposal(
             &mut system_rng(),
             &prover,
             &prover,
-            &spending_keys,
+            spending_keys,
             ovk_policy,
             proposal,
             None,
@@ -3188,21 +4094,58 @@ fn create_transactions_for_proposal(
             &mut system_rng(),
             &prover,
             &prover,
-            &spending_keys,
+            spending_keys,
             ovk_policy,
             proposal,
             None,
         )
     };
-    txids.map_err(|e| map_proposal_error(env, "Error while creating transactions", e))
+    txids.map_err(|e| {
+        let context = "Error while creating transactions";
+        match quantum_safe::tpq_spend::TpqSpendError::of_create_error(&e) {
+            Some(failure) => {
+                debug!("{context}: {e}");
+                throw_seed_spend_exception(env, &failure);
+                anyhow!("{context}: {failure}")
+            }
+            None => map_proposal_error(env, context, e),
+        }
+    })
 }
 
-/// Creates the transactions of the given proposal and stores them in the wallet.
+/// The JVM class thrown when the transactions of a proposal cannot be built from the wallet's
+/// seed for a reason the Kotlin SDK reports as a typed exception (see
+/// [`quantum_safe::tpq_spend::TpqSpendError::reason`]). Its `(String, String)` constructor, taking
+/// the reason and the message, is part of the JNI contract with the Kotlin class.
+const SEED_SPEND_EXCEPTION_CLASS: &str = "cash/z/ecc/android/sdk/internal/jni/SeedSpendException";
+
+/// Throws the typed `SeedSpendException` for an `error` that has a reason; leaves every other
+/// error to the generic `RuntimeException`. The message carries neither the seed nor a key.
+fn throw_seed_spend_exception(env: &mut JNIEnv, error: &quantum_safe::tpq_spend::TpqSpendError) {
+    let Some(reason) = error.reason() else {
+        return;
+    };
+    utils::exception::throw_object(env, SEED_SPEND_EXCEPTION_CLASS, |env| {
+        let reason = env.new_string(reason)?;
+        let message = env.new_string(error.to_string())?;
+        env.new_object(
+            SEED_SPEND_EXCEPTION_CLASS,
+            "(Ljava/lang/String;Ljava/lang/String;)V",
+            &[JValue::Object(&reason), JValue::Object(&message)],
+        )
+    });
+}
+
+/// Creates the transactions of the given proposal for `account_uuid` and stores them in the
+/// wallet, with the keys `seed` derives for the account (see
+/// [`quantum_safe::tpq_spend::spending_keys`]): its spending key, and every post-quantum key the
+/// wallet registered for it.
 ///
-/// `discard_ovk` selects [`OvkPolicy::Discard`] instead of [`OvkPolicy::Sender`]: the outputs
-/// are then not recoverable with the account's outgoing viewing key, so nobody holding the
-/// spending key can later learn their recipients. The Sapling parameter paths are read only
-/// when the proposal spends or creates a Sapling note.
+/// `seed` is read into a [`SecretVec`], which erases it when it is dropped, and never reaches a
+/// log or an error. `discard_ovk` selects [`OvkPolicy::Discard`] instead of
+/// [`OvkPolicy::Sender`]: the outputs are then not recoverable with the account's outgoing
+/// viewing key, so nobody holding the spending key can later learn their recipients. The Sapling
+/// parameter paths are read only when the proposal spends or creates a Sapling note.
 #[unsafe(no_mangle)]
 pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_createProposedTransactions<
     'local,
@@ -3211,7 +4154,8 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_createPro
     _: JClass<'local>,
     db_data: JString<'local>,
     proposal: JByteArray<'local>,
-    usk: JByteArray<'local>,
+    account_uuid: JByteArray<'local>,
+    seed: JByteArray<'local>,
     spend_params: JString<'local>,
     output_params: JString<'local>,
     discard_ovk: jboolean,
@@ -3222,7 +4166,8 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_createPro
         let _span = tracing::info_span!("RustBackend.createProposedTransaction").entered();
         let network = parse_network(network_id)?;
         let mut db_data = wallet_db_for_write(system_rng(), env, network, db_data)?;
-        let usk = decode_usk(env, usk)?;
+        let account_uuid = account_id_from_jni(env, account_uuid)?;
+        let seed = secret_from_jni(env, seed)?;
         let bound = size_bound_from_jni(env, &size_bound)?;
 
         let proposal = Proposal::decode(utils::java_bytes_to_rust(env, &proposal)?.as_slice())
@@ -3236,12 +4181,16 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_createPro
             &bound,
         )?;
 
+        let spending_keys =
+            quantum_safe::tpq_spend::spending_keys(&db_data, &network, account_uuid, seed)
+                .inspect_err(|e| throw_seed_spend_exception(env, e))?;
+
         let txids = create_transactions_for_proposal(
             env,
             &mut db_data,
             &network,
             &proposal,
-            usk,
+            &spending_keys,
             ovk_policy_from_jni(discard_ovk),
             spend_params,
             output_params,
@@ -3438,7 +4387,7 @@ fn rejection_error(context: &str, rejection: ProposalRejection) -> anyhow::Error
 
 /// Throws the typed JVM exception (see [`throw_proposal_rejection`]) when `error` carries a
 /// classified [`ProposalRejection`]; any other error is left to the generic exception path.
-fn throw_if_proposal_rejection(env: &mut JNIEnv, error: &anyhow::Error) {
+pub(crate) fn throw_if_proposal_rejection(env: &mut JNIEnv, error: &anyhow::Error) {
     if let Some(rejection) = error.downcast_ref::<ProposalRejection>() {
         throw_proposal_rejection(env, rejection);
     }
@@ -3612,7 +4561,7 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_requiresS
 
         let pczt = parse_pczt(env, pczt)?;
 
-        let prover = Prover::new(pczt);
+        let prover = Prover::new(pczt).map_err(|_| InvalidPczt)?;
 
         Ok(if prover.requires_sapling_proofs() {
             JNI_TRUE
@@ -3656,7 +4605,7 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_addProofs
                 .map(|bundle_version| bundle_version.circuit_version())
         };
 
-        let mut prover = Prover::new(pczt);
+        let mut prover = Prover::new(pczt).map_err(|_| InvalidPczt)?;
 
         if prover.requires_orchard_proof() {
             let circuit_version = circuit_version_for(orchard::ValuePool::Orchard).ok_or_else(|| {
@@ -3768,18 +4717,272 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_branchIdF
 ) -> jlong {
     let res = panic::catch_unwind(|| {
         let _span = tracing::info_span!("RustBackend.branchIdForHeight").entered();
-        let network = parse_network(network_id)?;
-        let height = BlockHeight::try_from(height)
-            .map_err(|_| anyhow!("Invalid block height: {}", height))?;
-        let branch: BranchId = BranchId::for_height(&network, height);
-        let branch_id: u32 = u32::from(branch);
-        debug!(
-            "For height {} found consensus branch {:?} with id {}",
-            height, branch, branch_id
-        );
-        Ok(branch_id.into())
+        branch_id_for_height(network_id, height)
     });
     unwrap_exc_or(&mut env, res, -1)
+}
+
+/// The consensus branch ID of the block at `height` on the network `network_id`, as
+/// [`BranchId::for_height`] gives it.
+fn branch_id_for_height(network_id: jint, height: jlong) -> anyhow::Result<jlong> {
+    let network = parse_network(network_id)?;
+    let height =
+        BlockHeight::try_from(height).map_err(|_| anyhow!("Invalid block height: {}", height))?;
+    let branch: BranchId = BranchId::for_height(&network, height);
+    let branch_id: u32 = u32::from(branch);
+    debug!(
+        "For height {} found consensus branch {:?} with id {}",
+        height, branch, branch_id
+    );
+    Ok(branch_id.into())
+}
+
+/// What `transactionSubmittability` returns when it cannot judge the transaction: the bytes are
+/// not a transaction `zcash_primitives` can read, the network is unknown or the height is out of
+/// range. `RustBackend.checkTransactionSubmittable` in backend-lib passes it on, and the Kotlin
+/// submission check then refuses nothing.
+const SUBMITTABILITY_UNKNOWN: jint = -1;
+
+/// Whether the serialized transaction `raw_tx` can still be mined in the block at `next_height`
+/// on the network `network_id`, as [`migration_gate::check_submittable`] judges it:
+/// [`migration_gate::SUBMITTABLE_CODE`] it can, [`migration_gate::WRONG_BRANCH_CODE`] it was
+/// built for another consensus branch than that block's, [`migration_gate::EXPIRED_CODE`] it has
+/// expired by then, or [`SUBMITTABILITY_UNKNOWN`] when it cannot be judged. Throws only when the
+/// byte array cannot be read from the JVM.
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_transactionSubmittability<
+    'local,
+>(
+    mut env: JNIEnv<'local>,
+    _: JClass<'local>,
+    raw_tx: JByteArray<'local>,
+    next_height: jlong,
+    network_id: jint,
+) -> jint {
+    let res = catch_unwind(&mut env, |env| {
+        let _span = tracing::info_span!("RustBackend.transactionSubmittability").entered();
+        let raw_tx = utils::java_bytes_to_rust(env, &raw_tx)?;
+        Ok(match submittability_arguments(network_id, next_height) {
+            Ok((network, next_height)) => submittability_code(&network, &raw_tx, next_height),
+            Err(e) => {
+                warn!("Not judging the transaction before submitting it: {}", e);
+                SUBMITTABILITY_UNKNOWN
+            }
+        })
+    });
+    unwrap_exc_or(&mut env, res, SUBMITTABILITY_UNKNOWN)
+}
+
+/// An argument of `transactionSubmittability` that [`submittability_arguments`] cannot convert.
+#[derive(Debug)]
+#[non_exhaustive]
+enum InvalidSubmittabilityArgument {
+    /// The network code is neither testnet nor mainnet.
+    UnknownNetwork(jint),
+    /// The next height is not a block height.
+    InvalidHeight(jlong),
+}
+
+impl std::fmt::Display for InvalidSubmittabilityArgument {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            InvalidSubmittabilityArgument::UnknownNetwork(network_id) => {
+                write!(f, "Invalid network type: {}", network_id)
+            }
+            InvalidSubmittabilityArgument::InvalidHeight(next_height) => {
+                write!(f, "Invalid block height: {}", next_height)
+            }
+        }
+    }
+}
+
+impl std::error::Error for InvalidSubmittabilityArgument {}
+
+/// The network and next height `transactionSubmittability` receives, converted to their domain
+/// types.
+fn submittability_arguments(
+    network_id: jint,
+    next_height: jlong,
+) -> Result<(Network, BlockHeight), InvalidSubmittabilityArgument> {
+    let network = parse_network(network_id)
+        .map_err(|_| InvalidSubmittabilityArgument::UnknownNetwork(network_id))?;
+    let height = BlockHeight::try_from(next_height)
+        .map_err(|_| InvalidSubmittabilityArgument::InvalidHeight(next_height))?;
+    Ok((network, height))
+}
+
+/// The JNI value of
+/// [`Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_transactionSubmittability`] for a
+/// network and next height already converted: the code of the verdict, or
+/// [`SUBMITTABILITY_UNKNOWN`] when `raw_tx` cannot be read.
+fn submittability_code<P: Parameters>(params: &P, raw_tx: &[u8], next_height: BlockHeight) -> jint {
+    match migration_gate::check_submittable(params, raw_tx, next_height) {
+        Ok(verdict) => verdict.code(),
+        Err(e) => {
+            warn!("Not judging the transaction before submitting it: {}", e);
+            SUBMITTABILITY_UNKNOWN
+        }
+    }
+}
+
+/// What `activationHeight` returns for an upgrade with no activation height on the network.
+/// `RustBackend.networkUpgradeActivationHeight` in backend-lib turns it into `null`.
+const NO_ACTIVATION_HEIGHT: jlong = -1;
+
+/// The code of `NetworkUpgrade.Nu8` in sdk-lib (`cash.z.ecc.android.sdk.internal.NetworkUpgrade`).
+const NU8_UPGRADE_CODE: jint = 8;
+
+/// The activation height of the network upgrade `upgrade` (see [`parse_network_upgrade`]) on
+/// the network `network_id`, as `zcash_protocol`'s consensus parameters give it, or
+/// [`NO_ACTIVATION_HEIGHT`] when the upgrade has no activation height on that network. Throws
+/// for an unknown network or upgrade.
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_activationHeight<'local>(
+    mut env: JNIEnv<'local>,
+    _: JClass<'local>,
+    network_id: jint,
+    upgrade: jint,
+) -> jlong {
+    let res = panic::catch_unwind(|| {
+        let _span = tracing::info_span!("RustBackend.activationHeight").entered();
+        activation_height(network_id, upgrade)
+    });
+    unwrap_exc_or(&mut env, res, -1)
+}
+
+/// The JNI value of [`Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_activationHeight`].
+fn activation_height(network_id: jint, upgrade: jint) -> anyhow::Result<jlong> {
+    let network = parse_network(network_id)?;
+    let upgrade = parse_network_upgrade(upgrade)?;
+    Ok(network
+        .activation_height(upgrade)
+        .map_or(NO_ACTIVATION_HEIGHT, |height| i64::from(u32::from(height))))
+}
+
+/// The network upgrade code that [`parse_network_upgrade`] does not recognize.
+#[derive(Debug)]
+struct UnknownNetworkUpgrade(jint);
+
+impl std::fmt::Display for UnknownNetworkUpgrade {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Network upgrade not recognized: {}", self.0)
+    }
+}
+
+impl std::error::Error for UnknownNetworkUpgrade {}
+
+/// Must match the `code` of `cash.z.ecc.android.sdk.internal.NetworkUpgrade` in sdk-lib.
+fn parse_network_upgrade(value: jint) -> Result<NetworkUpgrade, UnknownNetworkUpgrade> {
+    match value {
+        NU8_UPGRADE_CODE => Ok(NetworkUpgrade::Nu8),
+        _ => Err(UnknownNetworkUpgrade(value)),
+    }
+}
+
+#[cfg(test)]
+mod consensus_lookup_tests {
+    use super::*;
+    use zcash_protocol::consensus::{MAIN_NETWORK, TEST_NETWORK};
+
+    const TESTNET: jint = 0;
+    const MAINNET: jint = 1;
+    const NU8: jint = 8;
+
+    #[test]
+    fn activation_heights_match_the_sdk_test_table() {
+        assert_eq!(
+            MAIN_NETWORK.activation_height(NetworkUpgrade::Nu7),
+            Some(BlockHeight::from_u32(3_543_405))
+        );
+        assert_eq!(activation_height(MAINNET, NU8).unwrap(), 3_685_000);
+        assert_eq!(
+            TEST_NETWORK.activation_height(NetworkUpgrade::Nu7),
+            Some(BlockHeight::from_u32(4_465_026))
+        );
+        assert_eq!(activation_height(TESTNET, NU8).unwrap(), 4_726_000);
+    }
+
+    #[test]
+    fn unknown_network_or_upgrade_is_an_error() {
+        assert!(activation_height(2, NU8).is_err());
+        assert!(activation_height(TESTNET, 7).is_err());
+    }
+
+    #[test]
+    fn mainnet_branch_changes_to_nu8_at_its_activation() {
+        assert_eq!(
+            branch_id_for_height(MAINNET, 3_684_999).unwrap(),
+            i64::from(u32::from(BranchId::Nu7))
+        );
+        assert_eq!(
+            branch_id_for_height(MAINNET, 3_685_000).unwrap(),
+            i64::from(u32::from(BranchId::Nu8))
+        );
+    }
+
+    #[test]
+    fn testnet_branch_changes_to_nu8_at_its_activation() {
+        assert_eq!(
+            branch_id_for_height(TESTNET, 4_725_999).unwrap(),
+            i64::from(u32::from(BranchId::Nu7))
+        );
+        assert_eq!(
+            branch_id_for_height(TESTNET, 4_726_000).unwrap(),
+            i64::from(u32::from(BranchId::Nu8))
+        );
+    }
+
+    #[test]
+    fn the_submittability_of_a_v7_transaction_crosses_the_jni_as_its_code() {
+        use crate::migration_gate::test_transactions::v7;
+        let raw_tx = v7(BranchId::Nu8, 4_726_535);
+        let code =
+            |next: u32| submittability_code(&TEST_NETWORK, &raw_tx, BlockHeight::from_u32(next));
+        assert_eq!(code(4_726_495), migration_gate::SUBMITTABLE_CODE);
+        assert_eq!(code(4_725_999), migration_gate::WRONG_BRANCH_CODE);
+        assert_eq!(code(4_726_536), migration_gate::EXPIRED_CODE);
+    }
+
+    #[test]
+    fn an_unreadable_transaction_is_unknown() {
+        assert_eq!(
+            submittability_code(
+                &TEST_NETWORK,
+                &[0u8, 1, 2],
+                BlockHeight::from_u32(4_726_495)
+            ),
+            SUBMITTABILITY_UNKNOWN
+        );
+    }
+
+    #[test]
+    fn the_submittability_arguments_are_converted() {
+        assert!(matches!(
+            submittability_arguments(TESTNET, 4_726_495),
+            Ok((Network::TestNetwork, height)) if height == BlockHeight::from_u32(4_726_495)
+        ));
+        assert!(matches!(
+            submittability_arguments(MAINNET, 3_685_000),
+            Ok((Network::MainNetwork, _))
+        ));
+    }
+
+    #[test]
+    fn an_unknown_network_or_an_out_of_range_height_is_not_converted() {
+        assert!(matches!(
+            submittability_arguments(2, 4_726_495),
+            Err(InvalidSubmittabilityArgument::UnknownNetwork(2))
+        ));
+        assert!(matches!(
+            submittability_arguments(TESTNET, -1),
+            Err(InvalidSubmittabilityArgument::InvalidHeight(-1))
+        ));
+        let too_high = i64::from(u32::MAX) + 1;
+        assert!(matches!(
+            submittability_arguments(TESTNET, too_high),
+            Err(InvalidSubmittabilityArgument::InvalidHeight(height)) if height == too_high
+        ));
+    }
 }
 
 //
@@ -4268,11 +5471,7 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_model_TorClient_freeTorRu
 /// `RuntimeException` remains the fallback when it does not (or for non-retryable failures).
 fn throw_tor_http_error(env: &mut JNIEnv, e: crate::tor_http::TorHttpError) -> anyhow::Error {
     if let Some(class) = e.exception_class() {
-        let message = e.message().to_owned();
-        utils::exception::throw_object(env, class, |env| {
-            let message = env.new_string(&message)?;
-            env.new_object(class, "(Ljava/lang/String;)V", &[JValue::Object(&message)])
-        });
+        utils::exception::throw_with_message(env, class, e.message());
     }
     e.into_anyhow()
 }
@@ -5093,7 +6292,7 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_model_TorWalletClient_che
                 // Convert the offset in blocks to an offset in seconds; this will always fit in a
                 // u32.
                 let offset_seconds = (offset_blocks * block_spacing_secs as f64).round() as u32;
-                db_data.schedule_next_check(&addr, offset_seconds)?;
+                db_data.schedule_next_check(&TransparentReceiver::Legacy(addr), offset_seconds)?;
             }
         }
 
@@ -5243,7 +6442,9 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_model_TorWalletClient_fet
         }?;
 
         let mut found = None;
-        if let Some(meta) = db_data.get_transparent_address_metadata(account_uuid, &address)? {
+        if let Some(meta) = db_data
+            .get_transparent_address_metadata(account_uuid, &TransparentReceiver::Legacy(address))?
+        {
             lwd_conn.with_taddress_utxos(
                 &network,
                 address,
@@ -5337,9 +6538,29 @@ fn parse_treestate(env: &JNIEnv, treestate: JByteArray) -> anyhow::Result<TreeSt
 }
 
 fn parse_pczt(env: &JNIEnv, pczt: JByteArray) -> anyhow::Result<Pczt> {
-    Pczt::parse(&utils::java_bytes_to_rust(env, &pczt)?)
-        .map_err(|e| anyhow!("Invalid PCZT: {:?}", e))
+    parse_pczt_bytes(&utils::java_bytes_to_rust(env, &pczt)?)
 }
+
+/// Parses PCZT bytes for a JNI entry point. `Pczt::parse` validates what it decodes, so a PCZT
+/// that decodes but breaks one of librustzcash's invariants is refused here, with the generic
+/// exception, and never reaches a role that would refuse it later.
+fn parse_pczt_bytes(bytes: &[u8]) -> anyhow::Result<Pczt> {
+    Pczt::parse(bytes).map_err(|e| anyhow!("Invalid PCZT: {:?}", e))
+}
+
+/// A PCZT that a librustzcash role refuses as invalid. The validation error's own rendering is
+/// not used: the PCZT's contents are not for an error message (as for the Ledger signer's
+/// `INVALID_PCZT`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct InvalidPczt;
+
+impl std::fmt::Display for InvalidPczt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the PCZT is invalid")
+    }
+}
+
+impl std::error::Error for InvalidPczt {}
 
 fn parse_ufvk(
     env: &mut JNIEnv,
@@ -5427,6 +6648,10 @@ fn parse_http_headers(
         .collect()
 }
 
+/// Proposes the one-shot Orchard to Ironwood crossing (see
+/// [`migration_send_max::propose_orchard_to_ironwood`]). A sweep too large for a block is thrown as
+/// the `transaction_too_large` `ProposalRejectedException` (see [`throw_if_proposal_rejection`]);
+/// every other failure is the generic `RuntimeException`.
 #[unsafe(no_mangle)]
 pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_proposeOrchardToIronwoodMigration<
     'local,
@@ -5447,7 +6672,8 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_proposeOr
             &mut db_data,
             &network,
             account_uuid,
-        )?;
+        )
+        .inspect_err(|e| throw_if_proposal_rejection(env, e))?;
 
         Ok(utils::rust_bytes_to_java(
             env,
@@ -5964,7 +7190,7 @@ mod tests {
             .wallet()
             .conn()
             .query_row(
-                "SELECT witness_stabilized FROM orchard_received_notes",
+                "SELECT witness_settled_height IS NOT NULL FROM orchard_received_notes",
                 [],
                 |row| row.get(0),
             )
@@ -6055,6 +7281,7 @@ mod tests {
             .expect("the account has a default address");
         let taddr = *address
             .transparent()
+            .and_then(|receiver| receiver.legacy())
             .expect("the fixture account has a transparent receiver");
         let height = st
             .wallet()
@@ -6181,6 +7408,448 @@ mod tests {
         );
     }
 
+    /// How far [`wallet_without_anchor`]'s chain tip lies above its account's birthday.
+    const BLOCKS_ABOVE_BIRTHDAY: u32 = 50;
+
+    /// A wallet that knows its chain tip, [`BLOCKS_ABOVE_BIRTHDAY`] blocks above its account's
+    /// birthday, and has scanned nothing, so it has no anchor: the state of every wallet whose
+    /// scan trails the tip. Returns the wallet, its account and its chain tip.
+    fn wallet_without_anchor() -> (ProposalTestWallet, AccountUuid, BlockHeight) {
+        let mut st = send_max::tests::unscanned_wallet(TestBuilder::<(), ()>::DEFAULT_NETWORK);
+        let test_account = st.test_account().expect("the test account");
+        let account = test_account.id();
+        let tip = test_account.birthday().height() + BLOCKS_ABOVE_BIRTHDAY;
+        st.wallet_mut()
+            .update_chain_tip(tip)
+            .expect("the chain tip updates");
+        assert!(
+            st.wallet()
+                .get_target_and_anchor_heights(NonZeroU32::MIN)
+                .expect("the heights are readable")
+                .is_none(),
+            "precondition: with nothing scanned the wallet has no anchor"
+        );
+        (st, account, tip)
+    }
+
+    /// A transparent read targets the block after the chain tip, which needs no anchor.
+    #[test]
+    fn the_transparent_target_is_the_block_after_the_tip_without_an_anchor() {
+        let (st, _, tip) = wallet_without_anchor();
+        let target = transparent_target_height(st.wallet()).expect("the tip alone gives a target");
+        assert_eq!(BlockHeight::from(target), tip + 1);
+    }
+
+    /// Whenever the wallet has an anchor, the transparent target is the very target the wallet
+    /// itself reports with it, so nothing changes for a wallet that has caught up.
+    #[test]
+    fn the_transparent_target_matches_the_wallet_target_when_an_anchor_exists() {
+        let (st, _) = stably_funded_fixture(None, 100_000_000);
+        let (wallet_target, _) = st
+            .wallet()
+            .get_target_and_anchor_heights(NonZeroU32::MIN)
+            .expect("the heights are readable")
+            .expect("a wallet scanned to its tip has an anchor");
+        let target = transparent_target_height(st.wallet()).expect("the tip gives a target");
+        assert_eq!(target, wallet_target);
+    }
+
+    /// A wallet that has not learned its chain tip still has no target, as before.
+    #[test]
+    fn the_transparent_target_needs_a_chain_tip() {
+        let conn = rusqlite::Connection::open_in_memory().expect("opens an in-memory database");
+        rusqlite::vtab::array::load_module(&conn).expect("loads the SQLite array module");
+        let mut db = WalletDb::from_connection(conn, TestNetwork, SystemClock, system_rng());
+        init_wallet_db(&mut db, None).expect("initializes the wallet schema");
+        assert!(
+            db.chain_height()
+                .expect("the chain height is readable")
+                .is_none(),
+            "precondition: an empty wallet knows no chain tip"
+        );
+
+        assert!(transparent_target_height(&db).is_err());
+    }
+
+    /// `getTotalTransparentBalance` counts a received output while the scan trails the tip.
+    #[test]
+    fn the_total_transparent_balance_needs_no_anchor() {
+        let (mut st, account, _) = wallet_without_anchor();
+        let address = st
+            .wallet()
+            .get_last_generated_address_matching(account, UnifiedAddressRequest::AllAvailableKeys)
+            .expect("the account's addresses are readable")
+            .expect("the account has a default address");
+        let taddr = *address
+            .transparent()
+            .and_then(|receiver| receiver.legacy())
+            .expect("the test account has a transparent receiver");
+
+        assert_eq!(
+            total_transparent_balance(st.wallet(), &taddr).expect("no anchor is needed"),
+            Zatoshis::ZERO
+        );
+
+        receive_transparent_funds(&mut st, account, 150_000);
+        assert_eq!(
+            total_transparent_balance(st.wallet(), &taddr).expect("no anchor is needed"),
+            Zatoshis::const_from_u64(150_000)
+        );
+    }
+
+    /// Shielding with nothing to shield returns no proposal while the scan trails the tip, rather
+    /// than failing for want of an anchor.
+    #[test]
+    fn shielding_nothing_proposes_nothing_without_an_anchor() {
+        let (mut st, account, _) = wallet_without_anchor();
+        let network = *st.network();
+        let proposal = propose_shielding_inner(
+            st.wallet_mut(),
+            &network,
+            account,
+            Zatoshis::const_from_u64(100_000),
+            None,
+            None,
+        )
+        .unwrap_or_else(|e| panic!("nothing to shield is not an error: {e:#}"));
+        assert!(proposal.is_none());
+    }
+
+    /// A legacy transparent address standing in for one of an account's receivers.
+    fn receiver(byte: u8) -> TransparentAddress {
+        TransparentAddress::PublicKeyHash([byte; 20])
+    }
+
+    const EXTERNAL: TransparentKeyOrigin = TransparentKeyOrigin::Derived {
+        scope: TransparentKeyScope::EXTERNAL,
+    };
+
+    const EPHEMERAL: TransparentKeyOrigin = TransparentKeyOrigin::Derived {
+        scope: TransparentKeyScope::EPHEMERAL,
+    };
+
+    const SHIELDING_THRESHOLD: Zatoshis = Zatoshis::const_from_u64(100_000);
+
+    /// [`select_shielding_sources`] over `receivers`, as a set for comparison. The selection
+    /// never names an address twice.
+    fn sources(
+        receivers: &[(TransparentAddress, TransparentKeyOrigin, u64)],
+        requested: Option<TransparentAddress>,
+    ) -> std::collections::HashSet<TransparentAddress> {
+        let selected = select_shielding_sources(
+            receivers.iter().map(|(addr, origin, value)| {
+                (*addr, origin.clone(), Zatoshis::const_from_u64(*value))
+            }),
+            SHIELDING_THRESHOLD,
+            requested,
+        );
+        let set = selected
+            .iter()
+            .copied()
+            .collect::<std::collections::HashSet<_>>();
+        assert_eq!(set.len(), selected.len(), "no address is named twice");
+        set
+    }
+
+    /// An address qualifies once its shieldable value reaches the threshold, and every qualifying
+    /// non-ephemeral address is drawn from; an ephemeral one is not while a non-ephemeral one
+    /// qualifies.
+    #[test]
+    fn shielding_draws_from_every_non_ephemeral_address_that_reaches_the_threshold() {
+        let selected = sources(
+            &[
+                (receiver(1), EXTERNAL, 100_000),
+                (receiver(2), EXTERNAL, 99_999),
+                (receiver(3), EXTERNAL, 250_000),
+                (receiver(4), EPHEMERAL, 500_000),
+            ],
+            None,
+        );
+
+        assert_eq!(selected, [receiver(1), receiver(3)].into());
+    }
+
+    /// When only ephemeral addresses qualify, exactly one of them is drawn from.
+    #[test]
+    fn shielding_draws_from_one_ephemeral_address_when_no_other_qualifies() {
+        let receivers = [
+            (receiver(1), EXTERNAL, 99_999),
+            (receiver(2), EPHEMERAL, 100_000),
+            (receiver(3), EPHEMERAL, 200_000),
+        ];
+
+        let selected = sources(&receivers, None);
+
+        assert_eq!(selected.len(), 1);
+        assert!(selected.contains(&receiver(2)) || selected.contains(&receiver(3)));
+    }
+
+    /// Nothing qualifies: nothing is drawn from.
+    #[test]
+    fn shielding_draws_from_nothing_below_the_threshold() {
+        let selected = sources(
+            &[(receiver(1), EXTERNAL, 99_999), (receiver(2), EPHEMERAL, 0)],
+            None,
+        );
+
+        assert!(selected.is_empty());
+    }
+
+    /// A requested address is the only one drawn from, and only if it is one of the account's
+    /// receivers and its value reaches the threshold.
+    #[test]
+    fn a_requested_address_is_drawn_from_alone_and_only_once_it_qualifies() {
+        let receivers = [
+            (receiver(1), EXTERNAL, 100_000),
+            (receiver(2), EXTERNAL, 99_999),
+            (receiver(3), EPHEMERAL, 300_000),
+        ];
+
+        assert_eq!(sources(&receivers, Some(receiver(1))), [receiver(1)].into());
+        assert_eq!(sources(&receivers, Some(receiver(3))), [receiver(3)].into());
+        assert!(sources(&receivers, Some(receiver(2))).is_empty());
+        assert!(sources(&receivers, Some(receiver(9))).is_empty());
+    }
+
+    /// The txid of the transaction [`receive_unconfirmed_transparent_funds`] stores.
+    const UNCONFIRMED_TXID: [u8; 32] = [2; 32];
+
+    /// Gives `account` a `value_zat` transparent output at its default address's transparent
+    /// receiver, in a transaction that is not mined yet and does not expire: an output with no
+    /// confirmations. The transaction's txid is [`UNCONFIRMED_TXID`].
+    fn receive_unconfirmed_transparent_funds(
+        st: &mut ProposalTestWallet,
+        account: AccountUuid,
+        value_zat: u64,
+    ) -> TransparentAddress {
+        let address = st
+            .wallet()
+            .get_last_generated_address_matching(account, UnifiedAddressRequest::AllAvailableKeys)
+            .expect("the account's addresses are readable")
+            .expect("the account has a default address");
+        let taddr = *address
+            .transparent()
+            .and_then(|receiver| receiver.legacy())
+            .expect("the fixture account has a transparent receiver");
+        let utxo = WalletTransparentOutput::from_parts(
+            OutPoint::new(UNCONFIRMED_TXID, 0),
+            TxOut::new(Zatoshis::const_from_u64(value_zat), taddr.script().into()),
+            None,
+            Some(account),
+            Some(TransparentKeyScope::EXTERNAL),
+            None,
+        )
+        .expect("a transparent receiver's script has an address");
+        st.wallet_mut()
+            .put_received_transparent_utxo(&utxo)
+            .expect("the transparent output stores");
+        let updated = st
+            .wallet()
+            .conn()
+            .execute(
+                "UPDATE transactions SET expiry_height = 0 WHERE txid = ?",
+                [UNCONFIRMED_TXID.to_vec()],
+            )
+            .expect("the transaction's expiry updates");
+        assert_eq!(updated, 1, "the output's transaction is stored");
+        taddr
+    }
+
+    /// Funds with no confirmations are shielded, as the shielding rule allows: since
+    /// zcash_client_sqlite 0.24 the balances' spendable value follows the payment rule and leaves
+    /// them out, so the threshold is compared with what a shielding transaction can spend.
+    #[test]
+    fn unconfirmed_funds_alone_are_shielded() {
+        let (mut st, account) = stably_funded_fixture(None, 100_000_000);
+        let taddr = receive_unconfirmed_transparent_funds(&mut st, account, 150_000);
+        let network = *st.network();
+        let target = transparent_target_height(st.wallet()).expect("the tip gives a target");
+
+        let balances = st
+            .wallet()
+            .get_transparent_balances(account, target, wallet::ConfirmationsPolicy::MIN)
+            .expect("the balances are readable");
+        let (_, balance) = &balances[&TransparentReceiver::from(taddr)];
+        assert_eq!(
+            balance.spendable_value(),
+            Zatoshis::ZERO,
+            "precondition: the payment rule does not count unconfirmed funds as spendable"
+        );
+        assert_eq!(balance.total(), Zatoshis::const_from_u64(150_000));
+
+        let proposal = propose_shielding_inner(
+            st.wallet_mut(),
+            &network,
+            account,
+            Zatoshis::const_from_u64(100_000),
+            None,
+            None,
+        )
+        .unwrap_or_else(|e| panic!("the shielding must propose: {e:#}"))
+        .expect("the unconfirmed funds are to be shielded");
+
+        let inputs = &proposal.steps[0].inputs;
+        assert_eq!(inputs.len(), 1, "the one transparent output is spent");
+    }
+
+    /// Proposes shielding `account`'s transparent funds at the threshold the other shielding
+    /// tests use, from every address.
+    fn propose_shielding_at_threshold(
+        st: &mut ProposalTestWallet,
+        account: AccountUuid,
+    ) -> anyhow::Result<Option<Proposal>> {
+        let network = *st.network();
+        propose_shielding_inner(
+            st.wallet_mut(),
+            &network,
+            account,
+            Zatoshis::const_from_u64(100_000),
+            None,
+            None,
+        )
+    }
+
+    /// The outputs at one address that sum past the maximum money supply are refused as an
+    /// overflow instead of being shielded.
+    #[test]
+    fn shieldable_values_overflow_is_refused() {
+        let outputs = [
+            (
+                TransparentReceiver::Legacy(receiver(1)),
+                Zatoshis::const_from_u64(zcash_protocol::value::MAX_MONEY),
+            ),
+            (
+                TransparentReceiver::Legacy(receiver(1)),
+                Zatoshis::const_from_u64(1_000_000),
+            ),
+        ];
+
+        let result = sum_shieldable_values::<Infallible>(outputs, Zatoshis::const_from_u64(5_000));
+
+        assert!(matches!(result, Err(ShieldableValuesError::Overflow)));
+    }
+
+    /// Outputs worth more than the marginal fee are summed per address; those worth no more are
+    /// skipped.
+    #[test]
+    fn shieldable_values_sum_per_address_above_the_marginal_fee() {
+        let outputs = [
+            (
+                TransparentReceiver::Legacy(receiver(1)),
+                Zatoshis::const_from_u64(60_000),
+            ),
+            (
+                TransparentReceiver::Legacy(receiver(1)),
+                Zatoshis::const_from_u64(40_000),
+            ),
+            (
+                TransparentReceiver::Legacy(receiver(2)),
+                Zatoshis::const_from_u64(5_000),
+            ),
+        ];
+
+        let values =
+            sum_shieldable_values::<Infallible>(outputs, Zatoshis::const_from_u64(5_000)).unwrap();
+
+        assert_eq!(
+            values,
+            [(receiver(1), Zatoshis::const_from_u64(100_000))].into()
+        );
+    }
+
+    /// The transparent balance at `taddr` that the account's balances report at the shielding
+    /// target height.
+    fn transparent_balance_at(
+        st: &ProposalTestWallet,
+        account: AccountUuid,
+        taddr: TransparentAddress,
+    ) -> zcash_client_backend::data_api::Balance {
+        let target = transparent_target_height(st.wallet()).expect("the tip gives a target");
+        let balances = st
+            .wallet()
+            .get_transparent_balances(account, target, wallet::ConfirmationsPolicy::MIN)
+            .expect("the balances are readable");
+        balances[&TransparentReceiver::from(taddr)].1
+    }
+
+    /// An address whose only funds are an immature coinbase output holds funds the balances
+    /// report, but none that a shielding transaction can spend: the shielding proposal path
+    /// returns no proposal instead of an error.
+    #[test]
+    fn immature_coinbase_alone_gives_no_shielding_proposal() {
+        let (mut st, account) = stably_funded_fixture(None, 100_000_000);
+        let taddr = receive_unconfirmed_transparent_funds(&mut st, account, 150_000);
+        let tip = u32::from(
+            st.wallet()
+                .chain_height()
+                .expect("the chain height is readable")
+                .expect("the fixture has a chain tip"),
+        );
+        let updated = st
+            .wallet()
+            .conn()
+            .execute(
+                "UPDATE transactions
+                 SET mined_height = ?, min_observed_height = ?, tx_index = 0, expiry_height = NULL
+                 WHERE txid = ?",
+                rusqlite::params![tip, tip, UNCONFIRMED_TXID.to_vec()],
+            )
+            .expect("the transaction becomes a coinbase mined at the tip");
+        assert_eq!(updated, 1, "the output's transaction is stored");
+
+        let balance = transparent_balance_at(&st, account, taddr);
+        assert_eq!(
+            balance.total(),
+            Zatoshis::const_from_u64(150_000),
+            "precondition: the balances report the coinbase funds"
+        );
+        assert_eq!(
+            balance.spendable_value(),
+            Zatoshis::ZERO,
+            "precondition: the coinbase output is immature"
+        );
+
+        let proposal = propose_shielding_at_threshold(&mut st, account)
+            .unwrap_or_else(|e| panic!("immature coinbase must not fail the shielding: {e:#}"));
+
+        assert!(
+            proposal.is_none(),
+            "an immature coinbase output is not shielded"
+        );
+    }
+
+    /// An address whose only funds are an output an in-flight proposal locks holds funds the
+    /// balances report, but none that a shielding transaction can spend: the shielding proposal
+    /// path returns no proposal instead of an error.
+    #[test]
+    fn locked_funds_alone_give_no_shielding_proposal() {
+        let (mut st, account) = stably_funded_fixture(None, 100_000_000);
+        let taddr = receive_unconfirmed_transparent_funds(&mut st, account, 150_000);
+        let updated = st
+            .wallet()
+            .conn()
+            .execute(
+                "UPDATE transparent_received_outputs
+                 SET lock_expiry_height = ?, lock_owner = X'01'
+                 WHERE transaction_id = (SELECT id_tx FROM transactions WHERE txid = ?)",
+                rusqlite::params![u32::MAX >> 1, UNCONFIRMED_TXID.to_vec()],
+            )
+            .expect("the output locks");
+        assert_eq!(updated, 1, "the output is stored");
+
+        let balance = transparent_balance_at(&st, account, taddr);
+        assert_eq!(
+            balance.locked_value(),
+            Zatoshis::const_from_u64(150_000),
+            "precondition: the balances report the output as locked"
+        );
+
+        let proposal = propose_shielding_at_threshold(&mut st, account)
+            .unwrap_or_else(|e| panic!("locked funds must not fail the shielding: {e:#}"));
+
+        assert!(proposal.is_none(), "a locked output is not shielded");
+    }
+
     /// A transaction the wallet never stored, such as one `decrypt_and_store_transaction` skipped
     /// because it does not involve the wallet, must not report its trust as set: the update
     /// underneath would succeed on zero rows.
@@ -6225,7 +7894,7 @@ mod tests {
             .build();
         let receiver_address = {
             let fvk = orchard::keys::FullViewingKey::from(
-                receiver.test_account().unwrap().usk().orchard(),
+                receiver.test_account().unwrap().usk().orchard().unwrap(),
             );
             Address::from(
                 UnifiedAddress::from_receivers(
@@ -6937,5 +8606,186 @@ mod tests {
         assert_eq!(AccountKeyOverlap::AlreadyImported.jni_code(), 0);
         assert_eq!(AccountKeyOverlap::WouldUpgrade.jni_code(), 1);
         assert_eq!(AccountKeyOverlap::Conflicting.jni_code(), 2);
+    }
+}
+
+#[cfg(test)]
+mod init_data_db_tests {
+    use zcash_client_backend::data_api::{AccountBirthday, AccountPurpose, Zip32Derivation};
+    use zcash_primitives::block::BlockHash;
+    use zip32::fingerprint::SeedFingerprint;
+
+    use super::*;
+
+    const SEED: [u8; 32] = [7; 32];
+
+    type TestDb<P> = WalletDb<rusqlite::Connection, P, SystemClock, SystemRng>;
+
+    /// A fresh in-memory wallet on `network`.
+    fn wallet_on<P: Parameters + Clone + 'static>(network: P) -> TestDb<P> {
+        let conn = rusqlite::Connection::open_in_memory().expect("opens an in-memory database");
+        rusqlite::vtab::array::load_module(&conn).expect("loads the SQLite array module");
+        let mut db = WalletDb::from_connection(conn, network, SystemClock, system_rng());
+        assert_eq!(
+            init_data_db(&mut db, None).unwrap(),
+            InitDataDbStatus::Ready
+        );
+        db
+    }
+
+    /// Adds account 1 of [`SEED`] from the seed, which makes the seed relevant to the wallet, and
+    /// account 0 from its viewing key, with the seed derivation recorded, so that the seed does
+    /// not reach the wallet with it and its post-quantum receivers are not stored. Returns
+    /// account 0.
+    fn add_account_without_receivers<P: Parameters + Clone + 'static>(
+        db: &mut TestDb<P>,
+    ) -> AccountUuid {
+        let network = db.params().clone();
+        let birthday = AccountBirthday::from_sapling_activation(&network, BlockHash([0; 32]));
+        db.import_account_hd(
+            "derived",
+            &SecretVec::new(SEED.to_vec()),
+            zip32::AccountId::try_from(1).unwrap(),
+            &birthday,
+            None,
+        )
+        .unwrap();
+        let ufvk = UnifiedSpendingKey::from_seed(&network, &SEED, zip32::AccountId::ZERO)
+            .unwrap()
+            .to_unified_full_viewing_key();
+        let fingerprint = SeedFingerprint::from_seed(&SEED).unwrap();
+        let account = db
+            .import_account_ufvk(
+                "test",
+                &ufvk,
+                &birthday,
+                AccountPurpose::Spending {
+                    derivation: Some(Zip32Derivation::new(fingerprint, zip32::AccountId::ZERO)),
+                },
+                None,
+            )
+            .unwrap()
+            .id();
+        assert!(
+            db.pq_p2sh_receiver_request(account).unwrap().is_some(),
+            "precondition: the account lacks its post-quantum receivers"
+        );
+        account
+    }
+
+    fn seed() -> Option<SecretVec<u8>> {
+        Some(SecretVec::new(SEED.to_vec()))
+    }
+
+    /// Opening the wallet with the seed provisions the accounts of the seed, on mainnet as on
+    /// testnet.
+    #[test]
+    fn opening_a_wallet_with_the_seed_provisions_its_accounts_on_every_network() {
+        for network in [MainNetwork, TestNetwork] {
+            let mut db = wallet_on(network);
+            let account = add_account_without_receivers(&mut db);
+
+            assert_eq!(
+                init_data_db(&mut db, seed()).unwrap(),
+                InitDataDbStatus::Ready
+            );
+
+            assert_eq!(
+                db.pq_p2sh_receiver_request(account).unwrap(),
+                None,
+                "{network:?}"
+            );
+            assert_eq!(
+                db.transactionally_with_extension(|_, ext| {
+                    quantum_safe::receivers::index_zero_key_registered(ext, account)
+                })
+                .unwrap(),
+                Some(true),
+                "{network:?}"
+            );
+        }
+    }
+
+    /// A migration failure that carries `error` as its source, as `init_wallet_db` reports one.
+    #[derive(Debug)]
+    struct MigrationFailure(WalletMigrationError);
+
+    impl std::fmt::Display for MigrationFailure {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "migration failed: {}", self.0)
+        }
+    }
+
+    impl std::error::Error for MigrationFailure {
+        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+            Some(&self.0)
+        }
+    }
+
+    /// Runs [`init_data_db_with`] on a mainnet wallet with a migration that requires the seed and,
+    /// given it, fails with `with_seed` or succeeds. Returns the status and whether each call of
+    /// the migration was given a seed.
+    fn open_with_a_seed_requiring_migration(
+        seed: Option<SecretVec<u8>>,
+        with_seed: Option<WalletMigrationError>,
+    ) -> (InitDataDbStatus, Vec<bool>) {
+        let mut db = wallet_on(MainNetwork);
+        let mut calls = Vec::new();
+        let mut with_seed = with_seed;
+        let status = init_data_db_with(&mut db, seed, |_, seed: Option<SecretVec<u8>>| {
+            calls.push(seed.is_some());
+            if seed.is_none() {
+                return Err(MigrationFailure(WalletMigrationError::SeedRequired));
+            }
+            with_seed
+                .take()
+                .map_or(Ok(()), |e| Err(MigrationFailure(e)))
+        })
+        .unwrap();
+        (status, calls)
+    }
+
+    /// Without the seed, a migration that requires it is reported as code 1.
+    #[test]
+    fn a_migration_that_requires_the_seed_is_reported_without_one() {
+        let (status, calls) = open_with_a_seed_requiring_migration(None, None);
+
+        assert_eq!(status, InitDataDbStatus::SeedRequired);
+        assert_eq!(status as jint, 1);
+        assert_eq!(calls, vec![false]);
+    }
+
+    /// With the seed, the migrations run without it first and are retried with it only once one
+    /// requires it.
+    #[test]
+    fn a_migration_that_requires_the_seed_is_retried_with_it() {
+        let (status, calls) = open_with_a_seed_requiring_migration(seed(), None);
+
+        assert_eq!(status, InitDataDbStatus::Ready);
+        assert_eq!(calls, vec![false, true]);
+    }
+
+    /// A retry with a seed that derives none of the wallet's accounts reports code 2.
+    #[test]
+    fn a_retry_with_an_unrelated_seed_is_reported_as_not_relevant() {
+        let (status, calls) = open_with_a_seed_requiring_migration(
+            seed(),
+            Some(WalletMigrationError::SeedNotRelevant),
+        );
+
+        assert_eq!(status, InitDataDbStatus::SeedNotRelevant);
+        assert_eq!(calls, vec![false, true]);
+    }
+
+    /// A seed that derives none of the wallet's accounts is still reported as before.
+    #[test]
+    fn an_unrelated_seed_is_reported_as_not_relevant() {
+        let mut db = wallet_on(MainNetwork);
+        add_account_without_receivers(&mut db);
+
+        assert_eq!(
+            init_data_db(&mut db, Some(SecretVec::new(vec![9; 32]))).unwrap(),
+            InitDataDbStatus::SeedNotRelevant
+        );
     }
 }

@@ -1,6 +1,6 @@
 [package]
 name = "zcash-android-wallet-sdk"
-version = "8.3.0"
+version = "9.0.0"
 authors = [
     "Jack Grigg <jack@z.cash>",
     "Kevin Gorham <kevin.gorham@z.cash>",
@@ -33,9 +33,13 @@ ohttp-trace = ["slipstream-core?/client-trace"]
 [dependencies]
 # Zcash dependencies
 
-# The NU7 pre-release generation: orchard 0.16 with the `=`-pinned librustzcash pre-releases
-# below, the same generation `slipstream-core` 0.4.0-pre.2 and the pinned `zcash_voting` are
-# built against. Everything here resolves from crates.io; no orchard [patch] entry is needed.
+# The NU8 generation: the released orchard 0.17.0, sapling-crypto 0.10.0 and zcash_script 0.7.1
+# with the librustzcash releases of 2026-12-17 (zcash_client_backend 0.26.0, zcash_client_sqlite
+# 0.24.0, pczt 0.11.0, zcash_pool_migration 0.3.0, zcash_primitives 0.32.1, zcash_keys 0.18.1,
+# zcash_protocol 0.12.1, zcash_transparent 0.13.1, zcash_address 0.15.1, zcash_proofs 0.32.0), the
+# same generation `slipstream-core`, `pczt_ledger` and `zcash_voting` are built against. All of
+# them resolve from crates.io; the `[patch.crates-io]` block at the end patches only our forks and
+# the engine, never a librustzcash crate.
 #
 # `unstable-voting-circuits` is not requested here, but it IS enabled in the built graph:
 # re-enabling shielded voting brings it back transitively, because `zcash_voting` and its
@@ -43,17 +47,17 @@ ohttp-trace = ["slipstream-core?/client-trace"]
 # the single path). Cargo features are additive, so naming it here would change nothing; the
 # way to keep the share-reveal circuit out of the shipped library is to drop voting itself,
 # not to drop this feature.
-orchard = "0.16"
-zcash_pool_migration = { version = "=0.2.0", features = ["wallet"] }
+orchard = "0.17"
+zcash_pool_migration = { version = "0.3", features = ["wallet"] }
 # `signer` is this branch's addition, for the Keystone batch-signing recipe below
 # (`pczt::roles::signer::batch`).
-pczt = { version = "=0.10.0", features = ["prover", "orchard", "sapling", "signer"] }
-sapling = { package = "sapling-crypto", version = "0.9", default-features = false }
+pczt = { version = "0.11", features = ["prover", "orchard", "sapling", "signer"] }
+sapling = { package = "sapling-crypto", version = "0.10", default-features = false }
 bls12_381 = "0.9"
 jubjub = "0.11"
-transparent = { package = "zcash_transparent", version = "=0.11.0", default-features = false }
-zcash_address = "=0.14.0"
-zcash_client_backend = { version = "=0.25.0", features = [
+transparent = { package = "zcash_transparent", version = "0.13", default-features = false }
+zcash_address = "0.15"
+zcash_client_backend = { version = "0.26", features = [
     "orchard",
     "lightwalletd-tonic-tls-webpki-roots",
     "tor",
@@ -61,13 +65,22 @@ zcash_client_backend = { version = "=0.25.0", features = [
     "unstable",
     "pczt",
 ] }
-zcash_client_sqlite = { version = "=0.23.0", features = ["orchard", "transparent-inputs", "unstable", "serde"] }
-zcash_keys = "=0.17.0"
+# `pq-transparent`: `init_wallet_db` (whenever it is given the seed), `create_account` and
+# `import_account_hd` store the post-quantum receivers of each account the seed derives and
+# register their spending keys (zcash/librustzcash#3703, #3707).
+zcash_client_sqlite = { version = "0.24", features = ["orchard", "transparent-inputs", "pq-transparent", "unstable", "serde"] }
+# Names the migrator error `zcash_client_sqlite::wallet::init::init_wallet_db` returns
+# (`quantum_safe::receivers::TpqReceiversError::Provisioning`). The requirement matches the
+# `schemerz` that `zcash_client_sqlite` 0.24 already resolves, so this adds no second copy.
+schemerz = "0.3"
+# `pq-transparent`: ZIP 333 derivation of post-quantum keys from the seed and the `SeedPqSigner`
+# that spends the account's post-quantum coins (`quantum_safe::tpq_spend`).
+zcash_keys = { version = "0.18", features = ["pq-transparent"] }
 zcash_note_encryption = "0.5.1"
-zcash_primitives = "=0.31.0"
-zcash_proofs = "=0.31.0"
-zcash_protocol = "=0.11.0"
-zcash_script = "0.6"
+zcash_primitives = "0.32"
+zcash_proofs = "0.32"
+zcash_protocol = "0.12"
+zcash_script = "0.7"
 zip32 = "0.3"
 # TODO: temporary git-rev pin -- switch to a published crates.io release once payment_uri ships
 # one. Pinned to the zcash/librustzcash#2989 merge commit specifically (not main's moving tip),
@@ -120,7 +133,7 @@ serde_json = "1"
 onramp-secp256k1 = { package = "secp256k1", version = "0.33", features = ["recovery"] }
 sha2 = "0.10"
 # The compact size of a Zcash signed message; already in the graph (the librustzcash crates above).
-zcash_encoding = "0.5"
+zcash_encoding = "0.6"
 
 # lightwalletd
 
@@ -141,10 +154,24 @@ zcash_encoding = "0.5"
 # choice (2.4.0). 2.5.0 adds relay weights (2.6.0 names `relay_weights_pubkey` when the other
 # network's key is given as one): with a network's relay weights key
 # (`OhttpNetworkConfiguration.relayWeightsPublicKey`), the signed block of the key configuration
-# sets the relays' shares. From crates.io; the engine's `^2.1.0` resolves to the same 2.6.0, so the
+# sets the relays' shares. From crates.io; the engine's `^2.1.0` resolves to the same release, so the
 # graph keeps one copy of the crate.
-zodl-ohttp-client = { version = "2.6.0", default-features = false }
+# The post-quantum client (`src/main/rust/ohttp_pq.rs`): the hybrid suite MLKEM1024-P384, prepared
+# sender contexts, and behind `unstable-anti-rollback` the version 2 key-configuration envelope
+# with its anti-rollback state: 2.7.0, from crates.io; the engine's `^2.1.0` resolves to the same
+# copy. Behind `unstable-relay-weights-v2` the version 2 relay weights object a version 2 envelope
+# of policy version 2 carries (Ed25519 and ML-DSA-87, per-relay exclusion), with its state kept in
+# the state directory (`src/main/rust/ohttp_config.rs`). Both features are unstable (not covered by
+# semantic versioning).
+# Exactly 2.7.0: the two features below are outside semantic versioning ("unstable-*"), so a
+# 2.7.x or 2.x release may change their API or their on-disk and wire formats. A later release
+# is taken only by a bump here, together with the engine (one copy of the crate in the graph).
+zodl-ohttp-client = { version = "=2.7.0", default-features = false, features = ["unstable-anti-rollback", "unstable-relay-weights-v2"] }
 tonic = "0.14"
+
+# Typed errors of the OHTTP hand-over to the sync engine and of the state repair (the version the
+# graph already resolves).
+thiserror = "2"
 
 # Logging
 log-panics = "2.0.0"
@@ -213,9 +240,16 @@ xz2 = { version = "0.1", features = ["static"] }
 # and a network-triggerable vote-tree-sync panic fix. See this crate's own CHANGELOG for
 # the full 4.0.0-through-5.1.0 history if re-pinning again later.
 #
-# 5.3.0 is built on the NU7 librustzcash generation, from crates.io; there is no `[patch.crates-io]` entry for it.
-# It replaces 5.2.0-rc.2, which only accepted NU6.3 and so rejected the note selection for any round whose snapshot
+# The published 5.3.0 is built on the NU7 generation; the `[patch.crates-io]` block at the end takes
+# the same release moved to the NU8 librustzcash releases from a zodl-inc branch. 5.3.0 replaces
+# 5.2.0-rc.2, which only accepted NU6.3 and so rejected the note selection for any round whose snapshot
 # is after NU7 activation ("zcash voting only supports Ironwood / NU6.3 shielded voting notes").
+#
+# WARNING: the fork reuses a version crates.io already serves for the NU7 generation. Removing the
+# `zcash_voting` patch entry does not fail the build: cargo takes the crates.io 5.3.0 and silently
+# links a second librustzcash generation (`zcash_protocol` 0.11 beside 0.12). The voting patch
+# entries come out together, only once NU8-based releases exist under new version numbers, and
+# `cargo tree -d` must show no duplicated `zcash_*` crate afterwards.
 zcash_voting = { version = "=5.3.0", default-features = false, features = ["lrz"] }
 
 # The delegation-submission signing recipe (voting/delegation.rs) derives the account
@@ -241,9 +275,15 @@ halo2_poseidon = "0.2"
 # from under it (the dual-instance SIGBUS/disk-I/O hazard; see
 # docs/slipstream/android/worklog/ARCHIVE-phases-0-9.md for the full writeup). The engine is
 # the `zodl-slipstream` crate, built against the same librustzcash generation as the rest of this graph (verify
-# with `cargo tree -d` after any bump). 0.7.0 carries the gateway's third-party host lists and the
-# zodl-ohttp-client 2.x its configuration types come from.
-slipstream-core = { package = "zodl-slipstream", version = "=0.7.0", optional = true }
+# with `cargo tree -d` after any bump). 0.9.0 is the NU8 build of the engine, on the librustzcash
+# releases; it is not on crates.io yet and comes from the `[patch.crates-io]` block at the end. 0.8.0 and later take a network's
+# relay list in the sync engine as the SDK's own transport does (a relay drawn per post, the key
+# configuration through every relay in turn). The engine is taken at a revision that carries its
+# post-quantum work: the hybrid suite and its sender-context pool, the version 2 envelope through
+# the SDK's own verifier (`slipstream/envelope.rs`), version 2 relay weights, and TLS on the
+# aws-lc-rs provider of rustls with X25519MLKEM768 offered first
+# (`tls::install_default_crypto_provider`, installed at library load).
+slipstream-core = { package = "zodl-slipstream", version = "=0.9.0", optional = true }
 # The module's owned engine runtime (HOSTING.md §3.1) and the logcat logging layer it wires up.
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"], optional = true }
 
@@ -258,9 +298,10 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"
 # depending on `keystone-sdk-rust`'s `ur-registry` crate and `ur-rs` directly from git — this
 # mirrors that exact, verified-working pattern instead of waiting on an Android SDK release.
 # The actual batching primitive is `pczt::roles::signer::batch` (see the `signer` feature above),
-# not Keystone-specific; these crates only provide the outer UR/QR envelope.
+# not Keystone-specific; these crates only provide the outer UR/QR envelope. `ur-registry` is pinned at
+# the revision the lockfile already resolved and the iOS SDK uses, so it no longer follows the default branch.
 ur = { git = "https://github.com/KeystoneHQ/ur-rs", tag = "0.3.3" }
-ur-registry = { git = "https://github.com/KeystoneHQ/keystone-sdk-rust", package = "ur-registry", default-features = false, features = ["std"] }
+ur-registry = { git = "https://github.com/KeystoneHQ/keystone-sdk-rust", rev = "7c90bf1ae504720c3f4b44ff26f996836d8b1553", package = "ur-registry", default-features = false, features = ["std"] }
 
 # Ledger hardware-wallet signing over Bluetooth LE (src/main/rust/ledger/).
 #
@@ -268,14 +309,23 @@ ur-registry = { git = "https://github.com/KeystoneHQ/keystone-sdk-rust", package
 # device identity, UFVK export, address display), BLE framing, and the PCZT signing session. The
 # Kotlin layer moves its bytes over BLE; nothing here touches a device.
 #
-# Published on crates.io from the public zodl-inc/pczt-ledger repository; 0.1.0-pre.0 is built
-# against the NU7 pre-release crates, the same generation as the rest of this graph.
+# Published on crates.io from the public zodl-inc/pczt-ledger repository. The published 0.1.0-pre.0
+# is built against the NU7 pre-release crates and predates the Zcash app v3.12.0 firmware pin; the
+# `[patch.crates-io]` block at the end takes the same version from a pczt-ledger revision that has
+# both: the NU8 librustzcash releases the rest of this graph resolves (pczt 0.11), and the v3.12.0
+# pin with the user-address and destination-account output extensions.
 #
 # Default features only (`std`, which adds nothing this crate uses beyond the error `source`s):
 # neither `transport-hid` nor `transport-speculos`, since Android has no USB path to the device and
 # the SDK drives its own transport. It resolves against this crate's `pczt`/`orchard`/
 # `zcash_transparent`/`zcash_protocol`/`zip32`/`secp256k1` family without a second copy of any of
 # them — verify with `cargo tree -d -e normal` after a version change.
+#
+# WARNING: the fork reuses a version crates.io already serves for the NU7 generation. Removing the
+# `pczt_ledger` patch entry does not fail the build: cargo takes the crates.io 0.1.0-pre.0 and
+# silently links a second librustzcash generation (the `pczt` 0.10 and `zcash_protocol` 0.11
+# pre-releases beside 0.11 and 0.12). Remove the entry only once an NU8-based release exists under a new version
+# number, and check `cargo tree -d` afterwards.
 pczt_ledger = "=0.1.0-pre.0"
 
 # Android-only logcat backend for the `slipstream` module's tracing setup (used only under
@@ -299,7 +349,7 @@ secp256k1 = "0.29"
 # transaction through `zcash_client_sqlite`'s internal pool-migration truncation wiring. Cargo
 # unions this feature set with the `[dependencies]` entry above only for test/bench/example
 # builds, so the release library never links tempfile/rand_chacha/ambassador.
-zcash_client_sqlite = { version = "=0.23.0", features = ["orchard", "transparent-inputs", "unstable", "serde", "test-dependencies"] }
+zcash_client_sqlite = { version = "0.24", features = ["orchard", "transparent-inputs", "unstable", "serde", "test-dependencies"] }
 
 # Test-only: converts a BIP-39 mnemonic phrase to seed bytes for `migration::live_wallet_tests`,
 # which needs a real UnifiedSpendingKey to exercise the in-process-signing path
@@ -316,10 +366,18 @@ base64 = "0.22"
 ed25519-dalek = "2"
 sha2 = "0.10"
 # The gateway of zodl-ohttp-client 1.0.1: the wire protocol these tests exercise is the same under
-# 2.6.0, the client this crate uses, and the gateway reads none of the outer headers. The repository is public, so no token is
+# 2.7.0, the client this crate uses, and the gateway reads none of the outer headers. The repository is public, so no token is
 # needed.
 ohttp-gateway = { git = "https://github.com/zodl-inc/zodl-ohttp.git", rev = "98d3f87febdc005d0f5e2d5de399a1b0eabf9f85" }
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros"] }
+# The gateway at the commit of the client's 2.7.0 release (tag zodl-ohttp-client-v2.7.0): the
+# hybrid suite's decapsulation and the version 2 envelope's signer (policy versions 1 and 2), for
+# the tests of `ohttp_pq.rs`; and the SLH-DSA key derivation those tests configure the client with.
+zodl-ohttp-gateway = { git = "https://github.com/zodl-inc/zodl-ohttp.git", rev = "635efe2e18957fa130c54c2b519a54f4b7e96dc4" }
+slh-dsa = "=0.2.0"
+# Signs the version 2 relay weights objects of the tests (`ohttp_config.rs`): the ML-DSA-87 release
+# `zodl-ohttp-client` verifies with, one copy in the graph.
+ml-dsa = { version = "=0.1.2", default-features = false }
 # Driving the gateway's streaming response encoder (`chunked_stream::encode_response_stream`,
 # whose upstream items are `anyhow::Result<UpFrame>` over `Bytes`) in the `ohttp.rs` tests,
 # so the JNI `complete` path is checked against what the gateway really sends.
@@ -356,30 +414,65 @@ crate-type = ["staticlib", "cdylib"]
 #zcash_transparent = { git = "https://github.com/zcash/librustzcash", rev = "REPLACE_ME" }
 #zip321 = { git = "https://github.com/zcash/librustzcash", rev = "REPLACE_ME" }
 
-# Tor hotfix: librustzcash 0.25.0 (branch michal/zcb-0.25.0-arti-0.44) moved to Arti 0.44 (zodl-slipstream
-# comes from crates.io). Arti 0.43's guard sampler
-# returns no guards while the Tor consensus omits its bandwidth-weights line, so Tor never builds a
-# circuit. Every librustzcash crate in the graph is pinned to the same revision, because they
-# depend on each other by path. Remove these pins once a librustzcash release ships Arti 0.44 or later.
-equihash = { git = "https://github.com/zcash/librustzcash", rev = "9a3ffd33a8cd05be03d3fddceeeb571cb3208b61" }
-f4jumble = { git = "https://github.com/zcash/librustzcash", rev = "9a3ffd33a8cd05be03d3fddceeeb571cb3208b61" }
-pczt = { git = "https://github.com/zcash/librustzcash", rev = "9a3ffd33a8cd05be03d3fddceeeb571cb3208b61" }
-zcash_address = { git = "https://github.com/zcash/librustzcash", rev = "9a3ffd33a8cd05be03d3fddceeeb571cb3208b61" }
-zcash_client_backend = { git = "https://github.com/zcash/librustzcash", rev = "9a3ffd33a8cd05be03d3fddceeeb571cb3208b61" }
-zcash_client_sqlite = { git = "https://github.com/zcash/librustzcash", rev = "9a3ffd33a8cd05be03d3fddceeeb571cb3208b61" }
-zcash_encoding = { git = "https://github.com/zcash/librustzcash", rev = "9a3ffd33a8cd05be03d3fddceeeb571cb3208b61" }
-zcash_keys = { git = "https://github.com/zcash/librustzcash", rev = "9a3ffd33a8cd05be03d3fddceeeb571cb3208b61" }
-zcash_pool_migration = { git = "https://github.com/zcash/librustzcash", rev = "9a3ffd33a8cd05be03d3fddceeeb571cb3208b61" }
-zcash_primitives = { git = "https://github.com/zcash/librustzcash", rev = "9a3ffd33a8cd05be03d3fddceeeb571cb3208b61" }
-zcash_proofs = { git = "https://github.com/zcash/librustzcash", rev = "9a3ffd33a8cd05be03d3fddceeeb571cb3208b61" }
-zcash_protocol = { git = "https://github.com/zcash/librustzcash", rev = "9a3ffd33a8cd05be03d3fddceeeb571cb3208b61" }
-zcash_transparent = { git = "https://github.com/zcash/librustzcash", rev = "9a3ffd33a8cd05be03d3fddceeeb571cb3208b61" }
-zip321 = { git = "https://github.com/zcash/librustzcash", rev = "9a3ffd33a8cd05be03d3fddceeeb571cb3208b61" }
+# No librustzcash crate is patched: the whole family resolves from its crates.io releases of
+# 2026-12-17 (see the `[dependencies]` above), which carry the NU8 wallet support this branch used
+# to take from the `nu8-optimistic` integration branch.
+#
+# The crates below are built against those releases. Their published versions are built on the
+# NU7 generation; these revisions are the same versions moved to the NU8 releases. Cargo does not
+# apply a dependency's own patches, so the patches each of them needs are repeated here.
+#
+# zodl-slipstream 0.9.0 is not on crates.io yet, so it comes from its release tag in the public
+# zodl-inc/slipstream repository (tag `zodl_slipstream-0.9.0`, commit 4ccb35ca8059f1924ac790ce44f0eba831de7ce3),
+# the same form the iOS SDK uses. The release is moved to the librustzcash 0.26.0 releases (MOB-2963);
+# its persistence facades forward `WalletRead::get_pq_spending_key_origins` and the `SpendPurpose` of
+# `get_received_outputs`, and it reads a GetLightdInfo `Unimplemented` reply as no post-quantum support.
+# Cargo resolves every patch source and the lockfile pins it whatever features are on; the repository is
+# public, so no SSH key or token is needed. Remove this patch once zodl-slipstream 0.9.0 or a later 0.9
+# release is on crates.io.
+zodl-slipstream = { git = "https://github.com/zodl-inc/slipstream", tag = "zodl_slipstream-0.9.0" }
+# pczt-ledger with the firmware pin at Zcash app v3.12.0 (the user-address and destination-account
+# output extensions and the ZeroValuedOutputNotReviewed refusal), moved to pczt 0.11 by pczt-ledger
+# PR #42 (MOB-2959/MOB-2962), pinned at that PR's merge commit into the repository's `feature/nu8`
+# branch, not `main`; the revision is the one the iOS SDK uses and has the same tree as the merge commit
+# 10ed9663e94cf59a080131515437e48f5e7c71d3 this pin used before. Its signer passes the network the PCZT's coin type
+# names.
+pczt_ledger = { git = "https://github.com/zodl-inc/pczt-ledger", rev = "731bb9707674301e6d595edb209e472091f89870" }
+# The voting stack: its `lrz` backend needs the voting-circuits, voting-crypto-deps and
+# zakura-wallet-lib forks moved to this generation as well. `extract_pczt_sighash` passes the
+# network the PCZT's coin type names to the pczt `Signer`, which refuses an output whose
+# `user_address` is for another network. `zcash_voting` names the other three by crates.io version
+# and patches them in its own workspace, which Cargo does not apply here, so these entries alone
+# decide which single copy of each the graph holds. Dropping any one of them silently links the
+# crates.io copy of that crate and with it a second librustzcash generation (see the warning on
+# `zcash_voting` above), so they come out together. All four revisions are on the forks'
+# `feature/librustzcash-nu8-pre` branches, not on `main`: voting-circuits and voting-crypto-deps
+# at that branch's head, which is also the revision zcash_voting itself patches; zcash_voting and
+# zakura-wallet-lib one commit behind their branch heads, which add only documentation.
+zcash_voting = { git = "https://github.com/zodl-inc/zcash_voting", rev = "ada9a5d3e978742c83ecb5dd679e8e368b6c6f97" }
+voting-circuits = { git = "https://github.com/zodl-inc/voting-circuits", rev = "c423a032c57b474617fa678a6f1e60cea901b7df" }
+voting-crypto-deps = { git = "https://github.com/zodl-inc/voting-circuits", rev = "c423a032c57b474617fa678a6f1e60cea901b7df" }
+zakura-wallet-lib = { git = "https://github.com/zodl-inc/zakura-wallet-libraries", rev = "a794b836b3801e09f9eb99c327d555f39c38d2eb" }
 
 # The Ledger tests build the Orchard proving key once, to extract and verify a proof-bearing
 # transaction a device signed. Key generation synthesizes the Orchard circuit, which takes minutes
 # in unoptimized halo2 and curve arithmetic and seconds optimized, so the test profile optimizes
 # those crates; nothing else, and no other profile, changes.
+# The version 2 envelope tests sign and verify SLH-DSA-SHA2-256s, which takes minutes unoptimized.
+[profile.test.package.slh-dsa]
+opt-level = 3
+[profile.test.package.ml-dsa]
+opt-level = 3
+[profile.test.package.fips205]
+opt-level = 3
+[profile.test.package.sha2]
+opt-level = 3
+[profile.test.package.hmac]
+opt-level = 3
+[profile.test.package.digest]
+opt-level = 3
+[profile.test.package.block-buffer]
+opt-level = 3
 [profile.test.package.halo2_proofs]
 opt-level = 3
 [profile.test.package.halo2_gadgets]

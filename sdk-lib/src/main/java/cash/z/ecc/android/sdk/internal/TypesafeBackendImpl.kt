@@ -3,7 +3,9 @@ package cash.z.ecc.android.sdk.internal
 import cash.z.ecc.android.sdk.exception.InitializeException
 import cash.z.ecc.android.sdk.exception.RustLayerException
 import cash.z.ecc.android.sdk.internal.ext.clearContents
+import cash.z.ecc.android.sdk.internal.ext.toSingleUseAddressException
 import cash.z.ecc.android.sdk.internal.model.JniBlockMeta
+import cash.z.ecc.android.sdk.internal.model.JniMinedHeight
 import cash.z.ecc.android.sdk.internal.model.JniSubtreeRoot
 import cash.z.ecc.android.sdk.internal.model.RewindResult
 import cash.z.ecc.android.sdk.internal.model.ScanRange
@@ -26,8 +28,12 @@ import cash.z.ecc.android.sdk.model.MemoContent
 import cash.z.ecc.android.sdk.model.OvkPolicy
 import cash.z.ecc.android.sdk.model.Pczt
 import cash.z.ecc.android.sdk.model.Proposal
+import cash.z.ecc.android.sdk.model.QuantumSafeConditions
+import cash.z.ecc.android.sdk.model.RawTransaction
 import cash.z.ecc.android.sdk.model.RecipientAddress
 import cash.z.ecc.android.sdk.model.SingleUseTransparentAddress
+import cash.z.ecc.android.sdk.model.TPQDraw
+import cash.z.ecc.android.sdk.model.TransactionPool
 import cash.z.ecc.android.sdk.model.TransactionSizeBound
 import cash.z.ecc.android.sdk.model.UnifiedAddressRequest
 import cash.z.ecc.android.sdk.model.UnifiedFullViewingKey
@@ -185,21 +191,23 @@ internal class TypesafeBackendImpl(
 
     override suspend fun createProposedTransactions(
         proposal: Proposal,
-        usk: UnifiedSpendingKey,
+        account: Account,
+        seed: FirstClassByteArray,
         ovkPolicy: OvkPolicy,
         sizeBound: TransactionSizeBound
     ): List<FirstClassByteArray> {
-        val uskBytes = usk.copyBytes()
+        val seedBytes = seed.byteArray.copyOf()
         return try {
             backend
                 .createProposedTransactions(
                     proposal.toUnsafe(),
-                    uskBytes,
+                    account.accountUuid.value,
+                    seedBytes,
                     discardOvk = ovkPolicy == OvkPolicy.Discard,
                     sizeBound = sizeBound.toBackendEncoding()
                 ).map { FirstClassByteArray(it) }
         } finally {
-            uskBytes.clearContents()
+            seedBytes.clearContents()
         }
     }
 
@@ -250,7 +258,28 @@ internal class TypesafeBackendImpl(
             SingleUseTransparentAddress.new(backend.getSingleUseTransparentAddress(accountUuid.value))
         }.onFailure {
             Twig.warn(it) { "Currently unable to get single-use transparent address" }
-        }.getOrElse { throw RustLayerException.GetAddressException(it) }
+        }.getOrElse { throw it.toSingleUseAddressException() }
+
+    override suspend fun getQuantumSafeConditions(accountUuid: AccountUuid): QuantumSafeConditions =
+        QuantumSafeConditions.new(backend.getQuantumSafeConditions(accountUuid.value))
+
+    override suspend fun provisionTPQReceivers(
+        accountUuid: AccountUuid,
+        seed: FirstClassByteArray
+    ) = backend.provisionTPQReceivers(accountUuid.value, seed.byteArray)
+
+    override suspend fun getTPQAddress(accountUuid: AccountUuid): String? =
+        backend.getTPQAddress(accountUuid.value)
+
+    override suspend fun proposeTPQMove(
+        accountUuid: AccountUuid,
+        sources: Map<TransactionPool, TPQDraw>
+    ): Proposal = Proposal.fromUnsafe(backend.proposeTPQMove(accountUuid.value, sources.toJniTPQMoveDraws()))
+
+    override suspend fun getTPQMoveFee(
+        accountUuid: AccountUuid,
+        sources: Map<TransactionPool, TPQDraw>
+    ): Zatoshi = Zatoshi(backend.getTPQMoveFee(accountUuid.value, sources.toJniTPQMoveDraws()))
 
     override suspend fun getNextAvailableAddress(
         account: Account,
@@ -423,6 +452,24 @@ internal class TypesafeBackendImpl(
             TransactionDataRequest.new(jniRequest)
         }
 
+    override suspend fun orderForStorage(transactions: List<RawTransaction>): List<RawTransaction> =
+        backend
+            .orderTransactionsForStorage(
+                txs = transactions.map { it.data },
+                minedHeights = LongArray(transactions.size) { transactions[it].height?.value ?: JniMinedHeight.MEMPOOL }
+            ).map { transactions[it] }
+
+    override suspend fun notifyTPQHistoryChecked(
+        request: TransactionDataRequest.TransactionsInvolvingAddress
+    ): Boolean {
+        val endHeight = requireNotNull(request.endHeight) { "A post-quantum history request has an end height" }
+        return backend.notifyTPQHistoryChecked(
+            lookupAddress = request.address,
+            startHeight = request.startHeight.value,
+            endHeight = endHeight.value
+        )
+    }
+
     override suspend fun fixWitnesses() = backend.fixWitnesses()
 
     override suspend fun getWalletSummary(): WalletSummary? =
@@ -477,6 +524,10 @@ internal class TypesafeBackendImpl(
     override fun isValidUnifiedAddr(addr: String): Boolean = backend.isValidUnifiedAddr(addr)
 
     override fun isValidTexAddr(addr: String): Boolean = backend.isValidTexAddr(addr)
+
+    override fun isTPQAddr(addr: String): Boolean = backend.isTPQAddr(addr)
+
+    override fun canReceiveMemo(addr: String): Boolean = backend.canReceiveMemo(addr)
 
     override suspend fun deleteAccount(accountUuid: AccountUuid) = backend.deleteAccount(accountUuid.value)
 

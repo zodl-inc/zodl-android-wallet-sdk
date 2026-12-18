@@ -45,7 +45,12 @@ data class SlipstreamTransactionRow(
      * trusts this transaction (ZIP 315), `0` or `null` = not trusted. Kept `Long?` like
      * [isExpiredUnmined] so SQL NULL survives the boundary; map with `== 1L`.
      */
-    val trustStatus: Long?
+    val trustStatus: Long?,
+    /**
+     * `v_transactions.pq_received`: the zatoshis this transaction paid to the account's own PQ
+     * transparent receivers, `0` when it paid none.
+     */
+    val tpqReceived: Long = 0L
 )
 
 /**

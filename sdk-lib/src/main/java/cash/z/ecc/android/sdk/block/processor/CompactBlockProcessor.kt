@@ -92,7 +92,9 @@ import co.electriccoin.lightwallet.client.model.SubtreeRootUnsafe
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asFlow
@@ -114,10 +116,12 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.random.Random
+import kotlin.time.Clock
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.DurationUnit
@@ -217,6 +221,9 @@ class CompactBlockProcessor internal constructor(
     private val processingMutex = Mutex()
 
     private val decryptSemaphore = Mutex()
+
+    /** The consecutive failed post-quantum history lookups of each receiver, by its lookup address. */
+    private val tpqHistoryFailures = ConcurrentHashMap<String, Int>()
 
     /**
      * Flow of birthday heights. The birthday is essentially the first block that the wallet cares
@@ -428,8 +435,14 @@ class CompactBlockProcessor internal constructor(
                             "Failed while processing blocks at height: ${result.failedAtHeight} with continuity " +
                                 "error: ${result.error}"
                         }
+                        if (shouldNapBeforeContinuityRewind(consecutiveChainErrors.get())) {
+                            takeANap(
+                                "Continuity error at height ${result.failedAtHeight} persists after " +
+                                    "$MAX_IMMEDIATE_CONTINUITY_REWINDS immediate rewinds.",
+                                true
+                            )
+                        }
                         handleChainError(result.failedAtHeight)
-                        // No nap time set to immediately continue with the following block synchronization attempt
                     }
 
                     is BlockProcessingResult.SyncFailure -> {
@@ -900,10 +913,17 @@ class CompactBlockProcessor internal constructor(
     /**
      * Update the latest balances using the given wallet summary, and transmit this information
      * into the related internal flow.
+     *
+     * Both figures are published as the summary reports them. [AccountBalance.unshielded] is the
+     * account's legacy (P2PKH and P2SH) transparent balance, unconfirmed, locked and immature funds
+     * included. It excludes post-quantum coins, which the summary reports on their own, and the
+     * value the summary classifies as uneconomic: legacy outputs that share the same confirmation,
+     * lock, maturity and change status, when their summed value is no more than the ZIP 317
+     * marginal fee. [AccountBalance.unshieldedSpendable] is the part of it that has the
+     * confirmations a payment requires, is unlocked and, for coinbase outputs, has reached
+     * maturity; it is what a post-quantum move can spend.
      */
     internal suspend fun updateAllBalances(summary: WalletSummary) {
-        // We only allow stored transparent balance to be shielded, and we do so with
-        // a zero-conf transaction, so treat all unshielded balance as available.
         Twig.debug { "Updating balances" }
         walletBalances.value = summary.accountBalances
     }
@@ -1246,6 +1266,24 @@ class CompactBlockProcessor internal constructor(
          * from the reorg but smaller than the theoretical max reorg size of 100.
          */
         internal const val REWIND_DISTANCE = 10
+
+        /**
+         * The number of consecutive scan continuity errors that are answered by a rewind with no nap before the next
+         * synchronization attempt. Each rewind goes [REWIND_DISTANCE] blocks deeper, so the last of them reaches
+         * [MAX_REORG_SIZE] blocks below the failed height, the deepest any reorg can go. An error that persists past
+         * it is not a reorg but most likely bad data from the server, so from then on every rewind is preceded by a
+         * short nap ([POLL_INTERVAL_SHORT], the interval the processor already uses to retry after a
+         * synchronization error) instead of looping without a pause. Continuity errors never fail the
+         * synchronization: it keeps retrying until the server serves consistent data again.
+         */
+        internal const val MAX_IMMEDIATE_CONTINUITY_REWINDS = MAX_REORG_SIZE / REWIND_DISTANCE
+
+        /**
+         * Whether the rewind answering a scan continuity error is preceded by a nap, given the number of consecutive
+         * continuity errors already answered by a rewind. See [MAX_IMMEDIATE_CONTINUITY_REWINDS].
+         */
+        internal fun shouldNapBeforeContinuityRewind(consecutiveContinuityRewinds: Int): Boolean =
+            consecutiveContinuityRewinds >= MAX_IMMEDIATE_CONTINUITY_REWINDS
 
         /**
          * Timeout in milliseconds for restarting the currently running block synchronization.
@@ -2181,11 +2219,21 @@ class CompactBlockProcessor internal constructor(
 
                         is TransactionDataRequest.TransactionsInvolvingAddress -> {
                             val processTaddrTxidsResult =
-                                processTransparentAddressTxids(
-                                    transactionRequest = request,
-                                    downloader = downloader,
-                                    sdkFlags = sdkFlags
-                                )
+                                if (request.isPostQuantum) {
+                                    processTPQAddressHistory(
+                                        reqId = reqId,
+                                        transactionRequest = request,
+                                        backend = backend,
+                                        downloader = downloader,
+                                        sdkFlags = sdkFlags
+                                    )
+                                } else {
+                                    processTransparentAddressTxids(
+                                        transactionRequest = request,
+                                        downloader = downloader,
+                                        sdkFlags = sdkFlags
+                                    )
+                                }
                             if (processTaddrTxidsResult is SyncingResult.EnhanceFailed) {
                                 val errorType = processTaddrTxidsResult.exception::class.simpleName
                                 Twig.error {
@@ -2275,6 +2323,212 @@ class CompactBlockProcessor internal constructor(
             }
         traceScope.end()
         return result
+    }
+
+    /**
+     * Evaluates the history requests of a post-quantum P2SH receiver as librustzcash requires, starting with
+     * [transactionRequest]. librustzcash requests the history from NU8 activation, or from where it was last checked,
+     * to the chain tip, and issues no request below NU8 (zcash/librustzcash#3735). Each round evaluates the first part
+     * of the pending request with [checkTPQHistoryPiece] and records it; the next round reads the receiver's pending
+     * request from the backend again, so its start always comes from librustzcash. The rounds go on, as Slipstream's
+     * do, until no request is left (the history has reached the chain tip), a round records nothing (a failure, a
+     * deferred request or a request that is no longer pending), or [TPQ_HISTORY_MAX_ROUNDS_PER_PASS] rounds ran; the
+     * next enhancement cycle resumes from there. Each round stores and records its piece before the next one starts,
+     * so at most one reply is held at a time. Mainnet is treated like every other network: below NU8 librustzcash
+     * issues no request, so nothing is looked up there.
+     */
+    private suspend fun processTPQAddressHistory(
+        reqId: String,
+        transactionRequest: TransactionDataRequest.TransactionsInvolvingAddress,
+        backend: TypesafeBackend,
+        downloader: CompactBlockDownloader,
+        sdkFlags: SdkFlags
+    ): SyncingResult {
+        var request: TransactionDataRequest.TransactionsInvolvingAddress? = transactionRequest
+        var rounds = 0
+        var outcome: SyncingResult? = null
+        while (request != null && outcome == null) {
+            currentCoroutineContext().ensureActive()
+            outcome = checkTPQHistoryPiece(reqId, request, backend, downloader, sdkFlags)
+            rounds++
+            request =
+                when {
+                    outcome != null -> {
+                        null
+                    }
+
+                    rounds >= TPQ_HISTORY_MAX_ROUNDS_PER_PASS -> {
+                        Twig.debug { "BlockEnhancer [$reqId] post-quantum history: $rounds rounds, resuming later" }
+                        null
+                    }
+
+                    else -> {
+                        nextTPQHistoryRequest(reqId, request, backend)
+                    }
+                }
+        }
+        return outcome ?: SyncingResult.EnhanceSuccess
+    }
+
+    /**
+     * The receiver's pending post-quantum history request after [previous] was recorded, read from the backend again,
+     * or null when it has none that starts later or the requests cannot be read.
+     */
+    @Suppress("TooGenericExceptionCaught")
+    private suspend fun nextTPQHistoryRequest(
+        reqId: String,
+        previous: TransactionDataRequest.TransactionsInvolvingAddress,
+        backend: TypesafeBackend
+    ): TransactionDataRequest.TransactionsInvolvingAddress? {
+        val requests =
+            try {
+                backend.transactionDataRequests()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: RuntimeException) {
+                Twig.warn(e) { "BlockEnhancer [$reqId] could not read the next post-quantum history request" }
+                return null
+            }
+        return requests
+            .filterIsInstance<TransactionDataRequest.TransactionsInvolvingAddress>()
+            .firstOrNull { it.isPostQuantum && it.address == previous.address && it.startHeight > previous.startHeight }
+    }
+
+    /**
+     * Evaluates the first part of one history request of a post-quantum P2SH receiver: the receiver's whole mined
+     * history in that part, at most [TPQ_HISTORY_WINDOW_BLOCKS] blocks and less when the reply does not fit (see
+     * [fetchTPQHistoryPiece]), is fetched first, then stored in [TypesafeBackend.orderForStorage] order, and only then
+     * reported with [TypesafeBackend.notifyTPQHistoryChecked], which is what advances the receiver's history.
+     *
+     * A failure records nothing, so the next cycle asks again; none of them fails the sync. A server failure, as from a
+     * server without post-quantum support, is only logged, at warning level once every
+     * [TPQ_HISTORY_FAILURE_WARNING_INTERVAL] consecutive failures of the receiver. The SDK's lightwalletd bindings have
+     * no `LightdInfo.pqTransparentSupport` to ask first. A failure to store is reported like the other enhancement
+     * failures. A request whose [TransactionDataRequest.TransactionsInvolvingAddress.requestAt] lies ahead waits for a
+     * later cycle.
+     *
+     * @return null when the part was recorded, so the receiver's next round may follow, and otherwise the result the
+     * cycle reports for the request
+     */
+    @Suppress("ReturnCount", "TooGenericExceptionCaught")
+    private suspend fun checkTPQHistoryPiece(
+        reqId: String,
+        transactionRequest: TransactionDataRequest.TransactionsInvolvingAddress,
+        backend: TypesafeBackend,
+        downloader: CompactBlockDownloader,
+        sdkFlags: SdkFlags
+    ): SyncingResult? {
+        if (transactionRequest.endHeight == null) {
+            Twig.debug { "BlockEnhancer [$reqId] post-quantum history request without an end height, ignoring it" }
+            return SyncingResult.EnhanceSuccess
+        }
+        val requestAt = transactionRequest.requestAt
+        if (requestAt != null && requestAt > Clock.System.now()) {
+            Twig.debug { "BlockEnhancer [$reqId] post-quantum history request deferred until $requestAt" }
+            return SyncingResult.EnhanceSuccess
+        }
+
+        val traceScope = TraceScope("CompactBlockProcessor.checkTPQHistoryPiece")
+        val result =
+            try {
+                val (piece, reply) = fetchTPQHistoryPiece(reqId, transactionRequest, downloader, sdkFlags)
+                val response =
+                    reply
+                        .map { RawTransaction.new(rawTransactionUnsafe = it) }
+                        .filter { it.height != null }
+                backend.orderForStorage(response).forEach { rawTransaction ->
+                    decryptSemaphore.withLock { decryptTransaction(rawTransaction) }
+                }
+                tpqHistoryFailures.remove(transactionRequest.address)
+                if (backend.notifyTPQHistoryChecked(piece)) {
+                    null
+                } else {
+                    Twig.debug { "BlockEnhancer [$reqId] post-quantum history request is no longer pending" }
+                    SyncingResult.EnhanceSuccess
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: LightWalletException) {
+                recordTPQHistoryFailure(reqId, transactionRequest, e)
+                SyncingResult.EnhanceSuccess
+            } catch (e: EnhanceTxDownloadError) {
+                recordTPQHistoryFailure(reqId, transactionRequest, e)
+                SyncingResult.EnhanceSuccess
+            } catch (e: CompactBlockProcessorException.EnhanceTransactionError) {
+                SyncingResult.EnhanceFailed(transactionRequest.startHeight, e)
+            } catch (e: RuntimeException) {
+                recordTPQHistoryFailure(reqId, transactionRequest, e)
+                SyncingResult.EnhanceSuccess
+            }
+        traceScope.end()
+        return result
+    }
+
+    /**
+     * Fetches the reply to the first part of the post-quantum history [request] whose reply fits
+     * [TPQHistoryReplyLimits.DEFAULT], as Slipstream's `apply_address_request` does. The first lookup covers at most
+     * [TPQ_HISTORY_WINDOW_BLOCKS] blocks from the start of [request]. A reply to a range of more than one block that goes
+     * past the count limit is dropped as it arrives, and the first half of the range, `[start, start + blocks / 2)`, is
+     * asked for instead, until a reply fits.
+     *
+     * @return the part of [request] that was fetched, which starts where [request] does, with its whole reply
+     * @throws TPQHistoryReplyTooLargeException when a reply goes past a byte limit; nothing of it is kept
+     */
+    private suspend fun fetchTPQHistoryPiece(
+        reqId: String,
+        request: TransactionDataRequest.TransactionsInvolvingAddress,
+        downloader: CompactBlockDownloader,
+        sdkFlags: SdkFlags
+    ): Pair<TransactionDataRequest.TransactionsInvolvingAddress, List<RawTransactionUnsafe>> {
+        val end = requireNotNull(request.endHeight).value
+        var piece =
+            request.copy(endHeight = BlockHeight(minOf(end, request.startHeight.value + TPQ_HISTORY_WINDOW_BLOCKS)))
+        while (true) {
+            val start = piece.startHeight.value
+            val blocks = requireNotNull(piece.endHeight).value - start
+            val reply =
+                getTransparentAddressTransactions(piece, downloader, sdkFlags)
+                    .collectWithin(TPQHistoryReplyLimits.DEFAULT, blocks)
+            when (reply) {
+                is TPQHistoryReply.Complete -> {
+                    return piece to reply.transactions
+                }
+
+                TPQHistoryReply.TooManyBytes -> {
+                    throw TPQHistoryReplyTooLargeException(piece)
+                }
+
+                TPQHistoryReply.TooManyTransactions -> {
+                    piece = piece.copy(endHeight = BlockHeight(start + maxOf(1L, blocks / 2)))
+                    Twig.debug {
+                        "BlockEnhancer [$reqId] post-quantum history reply for $blocks blocks over the transaction " +
+                            "limit, asking for [${piece.startHeight}, ${piece.endHeight})"
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Counts a failed history lookup of the receiver of [transactionRequest]. It is logged as a warning at the first
+     * failure and then once every [TPQ_HISTORY_FAILURE_WARNING_INTERVAL] consecutive failures, so a receiver whose
+     * history never advances is visible in the log without a warning every cycle; the others are logged at debug
+     * level. A recorded request resets the count.
+     */
+    private fun recordTPQHistoryFailure(
+        reqId: String,
+        transactionRequest: TransactionDataRequest.TransactionsInvolvingAddress,
+        failure: Throwable
+    ) {
+        val failures = tpqHistoryFailures.merge(transactionRequest.address, 1, Int::plus) ?: 1
+        if ((failures - 1) % TPQ_HISTORY_FAILURE_WARNING_INTERVAL == 0) {
+            Twig.warn(failure) {
+                "BlockEnhancer [$reqId] post-quantum history lookup failed, $failures consecutive failure(s) of " +
+                    "this receiver; its history does not advance until a lookup succeeds"
+            }
+        } else {
+            Twig.debug { "BlockEnhancer [$reqId] post-quantum history lookup failed ($failures consecutive)" }
+        }
     }
 
     @Throws(EnhanceTxDownloadError::class)
@@ -3034,6 +3288,16 @@ private const val NOT_FOUND_MESSAGE_WORKAROUND_3 = "No such mempool or main chai
 /** Length of the opaque correlation id prefix used in BlockEnhancer diagnostic logs. */
 private const val LOG_CORRELATION_ID_LENGTH = 6
 
+/**
+ * The most rounds one receiver's post-quantum history is evaluated for in one enhancement cycle, Slipstream's
+ * `TPQ_HISTORY_MAX_ROUNDS_PER_PASS`. A round covers at most [TPQ_HISTORY_WINDOW_BLOCKS] blocks, so this bounds a cycle's
+ * work and server requests at about 60,500 blocks; the next cycle resumes from there.
+ */
+private const val TPQ_HISTORY_MAX_ROUNDS_PER_PASS = 500
+
+/** A receiver's failed post-quantum history lookups are logged as a warning once every this many in a row. */
+private const val TPQ_HISTORY_FAILURE_WARNING_INTERVAL = 10
+
 /** Short, non-PII label for diagnostic logging. */
 private val TransactionDataRequest.typeName: String
     get() =
@@ -3042,3 +3306,11 @@ private val TransactionDataRequest.typeName: String
             is TransactionDataRequest.Enhancement -> "enhancement"
             is TransactionDataRequest.TransactionsInvolvingAddress -> "transactionsInvolvingAddress"
         }
+
+/** The post-quantum history reply for [request] went past a byte limit of [TPQHistoryReplyLimits.DEFAULT]. */
+private class TPQHistoryReplyTooLargeException(
+    request: TransactionDataRequest.TransactionsInvolvingAddress
+) : RuntimeException(
+        "The post-quantum history reply for blocks [${request.startHeight}, ${request.endHeight}) is past the byte " +
+            "limits"
+    )

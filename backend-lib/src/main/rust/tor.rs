@@ -124,6 +124,9 @@ impl TorRuntime {
             port: endpoint.port_u16().unwrap_or(if tls { 443 } else { 80 }),
             tls,
         };
+        // The engine's clients read the version 2 envelope through the SDK's verifiers; never
+        // without them (`slipstream/envelope.rs`).
+        crate::slipstream::envelope::hand_off()?;
         let tor = self.ohttp_tor_conn()?;
         tracing::info!(gateway = %ep.host, "FFI Tor client: connecting via OHTTP over Tor");
         let conn = self
