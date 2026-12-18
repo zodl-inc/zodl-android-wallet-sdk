@@ -12,6 +12,7 @@ import com.zodl.slipstream.model.SlipstreamSnapshot
 import com.zodl.slipstream.model.SlipstreamWalletSummary
 import org.junit.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -358,6 +359,30 @@ class EngineMappingTest {
         val balance = summary.toAccountBalances(isRecovering = true, tipFresh = true).getValue(AccountUuid.new(uuid))
 
         assertNull(balance.unshieldedSpendable)
+    }
+
+    @Test
+    fun more_spendable_than_total_unshielded_value_is_refused() {
+        val uuid = ByteArray(16) { it.toByte() }
+        val summary =
+            summaryWith(uuid, sapling = SlipstreamPoolBalance(0, 0, 0, 0), unshielded = 30, unshieldedSpendable = 42)
+
+        listOf(true, false).forEach { tipFresh ->
+            assertFailsWith<IllegalArgumentException> {
+                summary.toAccountBalances(isRecovering = false, tipFresh = tipFresh)
+            }
+        }
+    }
+
+    @Test
+    fun all_of_the_unshielded_value_can_be_spendable() {
+        val uuid = ByteArray(16) { it.toByte() }
+        val summary =
+            summaryWith(uuid, sapling = SlipstreamPoolBalance(0, 0, 0, 0), unshielded = 42, unshieldedSpendable = 42)
+
+        val balance = summary.toAccountBalances(isRecovering = false, tipFresh = true).getValue(AccountUuid.new(uuid))
+
+        assertEquals(Zatoshi(42), balance.unshieldedSpendable)
     }
 
     @Test

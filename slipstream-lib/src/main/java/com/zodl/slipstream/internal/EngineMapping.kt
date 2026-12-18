@@ -132,11 +132,19 @@ private fun SlipstreamAccountBalance.tpq(mask: Boolean): TPQBalance =
  * [AccountBalance.unshieldedSpendable] from the engine's figure, `null` where it is not known: while recovering, when
  * the engine collapses every component, and while the mask is on, when the confirmations it counts are judged against
  * an unverified tip.
+ *
+ * @throws IllegalArgumentException if the engine reports more spendable than total transparent value, which a
+ * consistent summary never does
  */
 private fun SlipstreamAccountBalance.unshieldedSpendable(
     isRecovering: Boolean,
     mask: Boolean
-): Zatoshi? = if (isRecovering || mask) null else Zatoshi(unshieldedSpendable)
+): Zatoshi? {
+    require(unshieldedSpendable <= unshielded) {
+        "Unshielded spendable $unshieldedSpendable must not exceed the unshielded balance $unshielded"
+    }
+    return if (isRecovering || mask) null else Zatoshi(unshieldedSpendable)
+}
 
 /**
  * How many consecutive stale-tip ticks the mask tolerates before it fails open - 450 ticks at the
