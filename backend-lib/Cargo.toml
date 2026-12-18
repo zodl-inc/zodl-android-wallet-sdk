@@ -433,9 +433,10 @@ zodl-slipstream = { git = "https://github.com/zodl-inc/slipstream", tag = "zodl_
 # pczt-ledger with the firmware pin at Zcash app v3.12.0 (the user-address and destination-account
 # output extensions and the ZeroValuedOutputNotReviewed refusal), moved to pczt 0.11 by pczt-ledger
 # PR #42 (MOB-2959/MOB-2962), pinned at that PR's merge commit into the repository's `feature/nu8`
-# branch, not `main`. Its signer passes the network the PCZT's coin type
+# branch, not `main`; the revision is the one the iOS SDK uses and has the same tree as the merge commit
+# 10ed9663e94cf59a080131515437e48f5e7c71d3 this pin used before. Its signer passes the network the PCZT's coin type
 # names.
-pczt_ledger = { git = "https://github.com/zodl-inc/pczt-ledger", rev = "10ed9663e94cf59a080131515437e48f5e7c71d3" }
+pczt_ledger = { git = "https://github.com/zodl-inc/pczt-ledger", rev = "731bb9707674301e6d595edb209e472091f89870" }
 # The voting stack: its `lrz` backend needs the voting-circuits, voting-crypto-deps and
 # zakura-wallet-lib forks moved to this generation as well. `extract_pczt_sighash` passes the
 # network the PCZT's coin type names to the pczt `Signer`, which refuses an output whose
