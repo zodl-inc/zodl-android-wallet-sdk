@@ -111,7 +111,6 @@ impl fmt::Display for PqReceiversError {
 impl std::error::Error for PqReceiversError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Provisioning(e) => Some(e.as_ref()),
             Self::Wallet(e) => Some(e),
             _ => None,
         }

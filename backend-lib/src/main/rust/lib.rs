@@ -1501,15 +1501,9 @@ impl std::fmt::Display for PqMoveDrawsError {
     }
 }
 
-impl std::error::Error for PqMoveDrawsError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            PqMoveDrawsError::Jni(e) => Some(e),
-            PqMoveDrawsError::Invalid(e) => Some(e),
-            PqMoveDrawsError::Null | PqMoveDrawsError::Length(_) => None,
-        }
-    }
-}
+/// `Display` already carries the text of the inner error (it is the message the Kotlin exception
+/// shows), so `source()` returns `None` rather than print it a second time in an error chain.
+impl std::error::Error for PqMoveDrawsError {}
 
 impl From<jni::errors::Error> for PqMoveDrawsError {
     fn from(e: jni::errors::Error) -> Self {

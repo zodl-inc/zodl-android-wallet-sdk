@@ -60,15 +60,9 @@ impl fmt::Display for ReserveError {
     }
 }
 
-impl std::error::Error for ReserveError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::GapLimitReached(e) => Some(e),
-            Self::Wallet(e) => Some(e),
-            Self::NothingReserved | Self::NotInGap => None,
-        }
-    }
-}
+/// `Display` already carries the text of the inner error (it is the message the Kotlin exception
+/// shows), so `source()` returns `None` rather than print it a second time in an error chain.
+impl std::error::Error for ReserveError {}
 
 /// Reserves the next single-use address of `account`, returning it with its position in the gap
 /// and the gap limit.

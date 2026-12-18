@@ -202,15 +202,9 @@ impl fmt::Display for PqMoveError {
     }
 }
 
-impl std::error::Error for PqMoveError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::MixedInputs(e) | Self::TooLarge(e) | Self::Proposal(e) => Some(e),
-            Self::Receivers(e) => Some(e),
-            _ => None,
-        }
-    }
-}
+/// `Display` already carries the text of the inner error (it is the message the Kotlin exception
+/// shows), so `source()` returns `None` rather than print it a second time in an error chain.
+impl std::error::Error for PqMoveError {}
 
 impl From<PqReceiversError> for PqMoveError {
     fn from(e: PqReceiversError) -> Self {

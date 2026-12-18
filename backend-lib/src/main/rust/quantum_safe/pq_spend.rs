@@ -143,8 +143,6 @@ impl fmt::Display for PqSpendError {
 impl std::error::Error for PqSpendError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Derivation(e) => Some(e),
-            Self::PqDerivation(e) => Some(e),
             Self::Wallet(e) => Some(e),
             _ => None,
         }
