@@ -393,3 +393,51 @@ fn a_transfer_that_needs_an_unregistered_tpq_coin_fails() {
         "unexpected error: {error:#}"
     );
 }
+
+/// The transparent figures `JniAccountBalance` carries for the test account, under the policy
+/// `getWalletSummary` reads the balance with.
+fn unshielded_figures(st: &TestWallet) -> crate::UnshieldedFigures {
+    crate::UnshieldedFigures::of(&summary(st).account_balances()[&seed_account(st)])
+}
+
+/// `JniAccountBalance.unshieldedSpendable` leaves out a legacy transparent coin until it has the
+/// confirmations a payment requires of a coin received from someone else (10), while
+/// `unshieldedBalance` counts it from the first. Immature coinbase outputs are left out of
+/// `spendable_value()` too; upstream tests that split
+/// (`zcash_client_backend::data_api::testing::transparent::transparent_coinbase_balance_split`),
+/// and a fetched UTXO, as stored here, carries no coinbase flag to test it with.
+#[test]
+fn the_spendable_unshielded_value_leaves_unconfirmed_coins_out() {
+    let mut st = wallet_with(nu8_network(), &[Received::Orchard(NOTE_VALUE)]);
+    receive_legacy(&mut st, LEGACY_VALUE);
+
+    assert_eq!(
+        unshielded_figures(&st),
+        crate::UnshieldedFigures {
+            total: Zatoshis::const_from_u64(LEGACY_VALUE),
+            spendable: Zatoshis::ZERO,
+        },
+        "one confirmation"
+    );
+
+    let next = st.latest_cached_block().unwrap().height() + 1;
+    mine_empty_blocks(&mut st, CONFIRMATIONS - 2);
+    scan_from(&mut st, next);
+    assert_eq!(
+        unshielded_figures(&st).spendable,
+        Zatoshis::ZERO,
+        "nine confirmations"
+    );
+
+    let next = st.latest_cached_block().unwrap().height() + 1;
+    mine_empty_blocks(&mut st, 1);
+    scan_from(&mut st, next);
+    assert_eq!(
+        unshielded_figures(&st),
+        crate::UnshieldedFigures {
+            total: Zatoshis::const_from_u64(LEGACY_VALUE),
+            spendable: Zatoshis::const_from_u64(LEGACY_VALUE),
+        },
+        "ten confirmations"
+    );
+}
