@@ -298,9 +298,10 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"
 # depending on `keystone-sdk-rust`'s `ur-registry` crate and `ur-rs` directly from git — this
 # mirrors that exact, verified-working pattern instead of waiting on an Android SDK release.
 # The actual batching primitive is `pczt::roles::signer::batch` (see the `signer` feature above),
-# not Keystone-specific; these crates only provide the outer UR/QR envelope.
+# not Keystone-specific; these crates only provide the outer UR/QR envelope. `ur-registry` is pinned at
+# the revision the lockfile already resolved and the iOS SDK uses, so it no longer follows the default branch.
 ur = { git = "https://github.com/KeystoneHQ/ur-rs", tag = "0.3.3" }
-ur-registry = { git = "https://github.com/KeystoneHQ/keystone-sdk-rust", package = "ur-registry", default-features = false, features = ["std"] }
+ur-registry = { git = "https://github.com/KeystoneHQ/keystone-sdk-rust", rev = "7c90bf1ae504720c3f4b44ff26f996836d8b1553", package = "ur-registry", default-features = false, features = ["std"] }
 
 # Ledger hardware-wallet signing over Bluetooth LE (src/main/rust/ledger/).
 #
@@ -421,21 +422,22 @@ crate-type = ["staticlib", "cdylib"]
 # NU7 generation; these revisions are the same versions moved to the NU8 releases. Cargo does not
 # apply a dependency's own patches, so the patches each of them needs are repeated here.
 #
-# zodl-slipstream 0.9.0 lives in the private zodl-inc/slipstream-internal repository, fetched over
-# SSH (moved to the librustzcash 0.26.0 releases by slipstream-internal PR #126, MOB-2963; pinned
-# at the merge commit of the 0.9.0 release on `release/0.9.0` (PR #127, tag `zodl_slipstream-0.9.0`),
-# which is also merged back into `main`; its persistence facades forward
-# `WalletRead::get_pq_spending_key_origins` and the `SpendPurpose` of `get_received_outputs`, and it
-# reads a GetLightdInfo `Unimplemented` reply as no post-quantum support). Cargo resolves every patch source and the lockfile pins it whatever
-# features are on, so every build of backend-lib needs a GitHub SSH key with access to that
-# repository. CI gets access through the App token rewrite in .github/actions/setup/action.yml.
-zodl-slipstream = { git = "ssh://git@github.com/zodl-inc/slipstream-internal.git", rev = "4ccb35ca8059f1924ac790ce44f0eba831de7ce3" }
+# zodl-slipstream 0.9.0 is not on crates.io yet, so it comes from its release tag in the public
+# zodl-inc/slipstream repository (tag `zodl_slipstream-0.9.0`, commit 4ccb35ca8059f1924ac790ce44f0eba831de7ce3),
+# the same form the iOS SDK uses. The release is moved to the librustzcash 0.26.0 releases (MOB-2963);
+# its persistence facades forward `WalletRead::get_pq_spending_key_origins` and the `SpendPurpose` of
+# `get_received_outputs`, and it reads a GetLightdInfo `Unimplemented` reply as no post-quantum support.
+# Cargo resolves every patch source and the lockfile pins it whatever features are on; the repository is
+# public, so no SSH key or token is needed. Remove this patch once zodl-slipstream 0.9.0 or a later 0.9
+# release is on crates.io.
+zodl-slipstream = { git = "https://github.com/zodl-inc/slipstream", tag = "zodl_slipstream-0.9.0" }
 # pczt-ledger with the firmware pin at Zcash app v3.12.0 (the user-address and destination-account
 # output extensions and the ZeroValuedOutputNotReviewed refusal), moved to pczt 0.11 by pczt-ledger
 # PR #42 (MOB-2959/MOB-2962), pinned at that PR's merge commit into the repository's `feature/nu8`
-# branch, not `main`. Its signer passes the network the PCZT's coin type
+# branch, not `main`; the revision is the one the iOS SDK uses and has the same tree as the merge commit
+# 10ed9663e94cf59a080131515437e48f5e7c71d3 this pin used before. Its signer passes the network the PCZT's coin type
 # names.
-pczt_ledger = { git = "https://github.com/zodl-inc/pczt-ledger", rev = "10ed9663e94cf59a080131515437e48f5e7c71d3" }
+pczt_ledger = { git = "https://github.com/zodl-inc/pczt-ledger", rev = "731bb9707674301e6d595edb209e472091f89870" }
 # The voting stack: its `lrz` backend needs the voting-circuits, voting-crypto-deps and
 # zakura-wallet-lib forks moved to this generation as well. `extract_pczt_sighash` passes the
 # network the PCZT's coin type names to the pczt `Signer`, which refuses an output whose
