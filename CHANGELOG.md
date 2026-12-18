@@ -40,7 +40,7 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `Synchronizer.getQuantumSafeConditions(account)` returns `QuantumSafeConditions` (`isSeedAccount`,
   `isUpgradeActive` and `allHold`): whether the account is derived from the wallet's seed and whether NU8 is active at
   the block after the wallet's chain tip (`false` before the wallet has scanned), as the wallet reports them. Mainnet
-  is gated by NU8 alone, like every other network. The move to the PQ address is available only while both hold. It throws
+  is gated by NU8 alone, like every other network. The move to the PQ address is available only while both hold and the receivers are provisioned. It throws
   `RustLayerException.QuantumSafeConditionsException` for an account the wallet does not know or a wallet that cannot
   be read, and `SlipstreamSynchronizer` throws `SlipstreamNotReadyException` when its wallet database never became
   ready. `QuantumSafeConditions` has a public constructor, so tests and app-side simulators can build one.
