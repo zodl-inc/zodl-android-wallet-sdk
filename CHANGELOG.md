@@ -258,6 +258,8 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   pull request #126 and pczt-ledger pull request #42, https://github.com/zodl-inc/pczt-ledger/pull/42). The Slipstream
   pin now reads a lightwalletd `GetLightdInfo` reply of `Unimplemented` as "no PQ support", as zcash_client_backend
   0.26.0 does, instead of failing the transparent refresh with a retried transport error.
+- `zodl-slipstream` moves from 0.8.0 to 0.9.0, pinned at the merge commit of its release (slipstream-internal pull
+  request #127, tag `zodl_slipstream-0.9.0`). Cargo.lock changes only that git source and version.
 - **Breaking: `Synchronizer.createProposedTransactions` and `Broadcaster.createProposedTransactions` take the account
   and the wallet's seed instead of a `UnifiedSpendingKey`:** `createProposedTransactions(proposal, account, seed:
   FirstClassByteArray, ovkPolicy, sizeBound)`. The overload taking a `UnifiedSpendingKey` is removed, so this breaks
