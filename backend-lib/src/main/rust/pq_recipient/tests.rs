@@ -11,7 +11,10 @@ use std::convert::Infallible;
 
 use prost::Message as _;
 use transparent::address::TransparentAddress;
-use zcash_address::ZcashAddress;
+use zcash_address::{
+    ZcashAddress,
+    unified::{self, Encoding as _},
+};
 use zcash_client_backend::{
     data_api::{
         Account as _, WalletRead as _,
@@ -148,6 +151,55 @@ fn addresses_without_a_post_quantum_receiver_are_paid_otherwise() {
             "{kind}"
         );
     }
+}
+
+/// ZIP 273 lets no unified address carry a P2PKH or P2SH receiver beside a post-quantum one, so
+/// the wallet never has to choose between them: `zcash_address` refuses to build such an address
+/// (a revision 0 address may not carry a post-quantum receiver at all), its decoder refuses the
+/// same items, and `zcash_keys`' `UnifiedAddress` holds a single transparent receiver, legacy or
+/// post-quantum. A post-quantum
+/// receiver therefore always stands alone or beside an Orchard receiver, both of which
+/// [`recipient_route`] routes as its other tests show.
+#[test]
+fn a_post_quantum_receiver_beside_a_legacy_transparent_receiver_is_not_an_address() {
+    for (legacy, legacy_typecode) in [
+        (
+            unified::Receiver::P2pkh(OUTSIDE_TRANSPARENT),
+            unified::DataTypecode::P2pkh,
+        ),
+        (
+            unified::Receiver::P2sh(OUTSIDE_TRANSPARENT),
+            unified::DataTypecode::P2sh,
+        ),
+    ] {
+        let items = vec![
+            unified::Uitem::Data(legacy),
+            unified::Uitem::Data(unified::Receiver::PqP2sh(outside_pq_receiver())),
+        ];
+        let refused = unified::Address::try_from_items(unified::Revision::R2, items.clone());
+        assert!(
+            matches!(
+                refused,
+                Err(unified::ParseError::NotPermittedBesidePqP2sh(typecode))
+                    if typecode == legacy_typecode
+            ),
+            "{legacy_typecode:?} beside a post-quantum receiver: {refused:?}"
+        );
+        assert!(
+            unified::Address::try_from_items(unified::Revision::R0, items).is_err(),
+            "{legacy_typecode:?} beside a post-quantum receiver at revision 0"
+        );
+    }
+
+    let pq_only = Address::decode(&TEST_NETWORK, &post_quantum_only(NetworkType::Test));
+    assert!(
+        matches!(
+            pq_only,
+            Some(Address::Unified(ref ua))
+                if ua.has_pq_p2sh() && ua.transparent().is_some_and(|t| t.legacy().is_none())
+        ),
+        "the post-quantum receiver fills the address's only transparent slot: {pq_only:?}"
+    );
 }
 
 /// A revision 2 unified address with only a transparent receiver shares the `tutest1` prefix of
