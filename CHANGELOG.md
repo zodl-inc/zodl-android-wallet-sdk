@@ -92,7 +92,8 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ZcashNetwork.NU8_CONSENSUS_BRANCH_ID`.
 - `Synchronizer.supportsPqSpending`: the hook for the warning before a payment spends PQ transparent funds. It is
   `true` for `SdkSynchronizer` and `SlipstreamSynchronizer` (see the PQ spending entry under Changed) and `false` by
-  default. `Proposal.usesPqTransparentInputs()` came with it and is deprecated (see Deprecated).
+  default. For a payment proposal of an account derived from the seed,
+  `Proposal.amountDrawnFrom(TransactionPool.TRANSPARENT)` is its post-quantum draw.
 - `TransactionEncoderException.SeedMismatchException`, `AccountNotSeedDerivedException`,
   `PqSpendingKeyUnavailableException` and `PqSigningFailedException`: the typed failures of
   `createProposedTransactions(proposal, account, seed)` when the seed is not the account's (also for a Ledger or
@@ -234,10 +235,6 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   anywhere else they return null and false.
 
 ### Deprecated
-- `Proposal.usesPqTransparentInputs()`. It always returned `false`: librustzcash's proposal does not tell a
-  post-quantum coin apart from a legacy transparent one, so it cannot be answered from the proposal. For a payment
-  proposal of an account derived from the seed, `amountDrawnFrom(TransactionPool.TRANSPARENT)` is its post-quantum
-  draw; `amountDrawnFrom(TransactionPool.PQ_TRANSPARENT)` stays zero.
 - `Zip317.marginalFee()` without arguments. It keeps returning 5,000 zatoshi, the marginal fee before ZIP 2009,
   which is more than transactions pay now. Use `Zip317.marginalFee(network, targetHeight)`.
 

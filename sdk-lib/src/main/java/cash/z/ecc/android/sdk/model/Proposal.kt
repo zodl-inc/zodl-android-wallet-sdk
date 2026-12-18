@@ -98,18 +98,6 @@ class Proposal(
             }
         )
 
-    /**
-     * Always `false`, whatever the proposal spends: librustzcash's proposal does not tell a post-quantum coin apart
-     * from a legacy transparent one, so this cannot answer whether the proposal spends post-quantum funds (see
-     * [amountDrawnFrom]).
-     */
-    @Deprecated(
-        "Always false: a proposal does not tell post-quantum coins apart from legacy transparent ones. For a payment " +
-            "proposal of an account derived from the seed, amountDrawnFrom(TransactionPool.TRANSPARENT) is its " +
-            "post-quantum draw."
-    )
-    fun usesPqTransparentInputs(): Boolean = amountDrawnFrom(TransactionPool.PQ_TRANSPARENT).value > 0L
-
     /** Returns the value that comes back to the wallet as change, such as the rest of a partial shielded move. */
     fun changeAmount(): Zatoshi = Zatoshi(inner.changeValue())
 
