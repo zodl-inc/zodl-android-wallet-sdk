@@ -28,19 +28,17 @@ PQ history lookup are available on mainnet once NU8 is active there.
 
 `Synchronizer.getQuantumSafeConditions(account)` returns them as the public `QuantumSafeConditions` (the read fails
 with `RustLayerException.QuantumSafeConditionsException` for an unknown account or an unreadable wallet).
-`SdkSynchronizer.isQuantumSafeAvailable` allows the move only when both hold and the single switch,
-`QuantumSafeGate.IS_MOVE_BUILDABLE` (`sdk-lib/.../internal/model/QuantumSafeGate.kt`), is on. `provisionPqReceivers`
-asks the same gate. The switch is on since the pin moved to 766afb2b: the wallet keeps what the move delivers as its
-own PQ coins and the SDK builds the move with librustzcash. The places that still wait on librustzcash carry an
-`UPSTREAM(lrz): ...` marker:
+`SdkSynchronizer.isQuantumSafeAvailable` and `SlipstreamSynchronizer` allow the move only when both hold;
+`provisionPqReceivers` asks the same gate. The wallet keeps what the move delivers as its own PQ coins and the SDK
+builds the move with librustzcash. The places that still wait on librustzcash carry an `UPSTREAM(lrz): ...` marker:
 
 ```
 git grep -n "UPSTREAM(lrz)"
 ```
 
-## Status in librustzcash (nu8-optimistic 6727ff87)
+## Status in librustzcash (crates.io `zcash_client_backend` 0.26.0)
 
-Merged since this API was written, and all in the SDK's pin (see below):
+Merged since this API was written, and all in the releases the SDK builds on (see below):
 
 - https://github.com/zcash/librustzcash/pull/3567 "zcash_keys: Derive post-quantum transparent keys under ZIP 333". It is behind the `pq-transparent`
   feature: `SeedPqSigner::new(seed).public_key(origin)` and `pq_receiver(...)`. The ZIP 333 test vectors are still

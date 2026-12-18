@@ -26,7 +26,17 @@ data class AccountBalance(
      * seed does) can show [PqTransparentBalance.spendable] value too, but its proposals never select post-quantum
      * coins: only an account derived from the seed spends them.
      */
-    val pqTransparent: PqTransparentBalance = PqTransparentBalance.ZERO
+    val pqTransparent: PqTransparentBalance = PqTransparentBalance.ZERO,
+    /**
+     * The confirmed, unlocked and mature part of [unshielded]: coins with the confirmations the default confirmations
+     * policy requires of them, not locked by an in-flight proposal and, for coinbase outputs, mature (librustzcash
+     * `AccountBalance::unshielded_balance().spendable_value()`). It is the most a Quantum Safe move can draw from the
+     * transparent pool, so a move that draws all of it draws this value, not [unshielded].
+     *
+     * `null` while the value is not known: the balance was built without it, the wallet is still recovering, or the
+     * chain tip it would be judged against is not verified yet. It is never reported as zero in its place.
+     */
+    val unshieldedSpendable: Zatoshi? = null
 ) {
     companion object {
         fun new(jni: JniAccountBalance): AccountBalance =
@@ -57,7 +67,8 @@ data class AccountBalance(
                     PqTransparentBalance(
                         spendable = Zatoshi(jni.pqTransparentSpendable),
                         pending = Zatoshi(jni.pqTransparentPending)
-                    )
+                    ),
+                unshieldedSpendable = Zatoshi(jni.unshieldedSpendable)
             )
     }
 }

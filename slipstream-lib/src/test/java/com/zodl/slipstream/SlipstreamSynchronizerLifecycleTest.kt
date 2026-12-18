@@ -10,11 +10,9 @@ import cash.z.ecc.android.sdk.exception.TransactionEncoderException
 import cash.z.ecc.android.sdk.internal.Backend
 import cash.z.ecc.android.sdk.internal.FastestServerFetcher
 import cash.z.ecc.android.sdk.internal.model.JniAccount
-import cash.z.ecc.android.sdk.internal.model.JniAccountBalance
 import cash.z.ecc.android.sdk.internal.model.JniAccountUsk
 import cash.z.ecc.android.sdk.internal.model.JniQuantumSafeConditions
 import cash.z.ecc.android.sdk.internal.model.JniRewindResult
-import cash.z.ecc.android.sdk.internal.model.JniWalletSummary
 import cash.z.ecc.android.sdk.internal.model.LazyTorClient
 import cash.z.ecc.android.sdk.internal.model.RecoveryProgress
 import cash.z.ecc.android.sdk.internal.model.ScanProgress
@@ -340,12 +338,12 @@ class SlipstreamSynchronizerLifecycleTest {
             buildSynchronizer(
                 backend = backend,
                 spendService = spendService,
-                walletBalancesOverride = MutableStateFlow(mapOf(account.accountUuid to UNSHIELDED_ONLY_BALANCE))
+                walletBalancesOverride =
+                    MutableStateFlow(mapOf(account.accountUuid to unshieldedOnlyBalance(Zatoshi(0L))))
             )
         try {
             runBlocking {
                 `when`(backend.getQuantumSafeConditions(account.accountUuid.value)).thenReturn(ALL_HOLD)
-                `when`(backend.getWalletSummary()).thenReturn(walletSummary(account, unshieldedSpendable = 0L))
 
                 assertFailsWith<TransactionEncoderException.PqMigrationNothingSelectedException> {
                     synchronizer.proposePqMigration(account, TRANSPARENT_ALL)
@@ -371,13 +369,14 @@ class SlipstreamSynchronizerLifecycleTest {
             buildSynchronizer(
                 backend = backend,
                 spendService = spendService,
-                walletBalancesOverride = MutableStateFlow(mapOf(account.accountUuid to UNSHIELDED_ONLY_BALANCE))
+                walletBalancesOverride =
+                    MutableStateFlow(
+                        mapOf(account.accountUuid to unshieldedOnlyBalance(Zatoshi(UNSHIELDED_SPENDABLE)))
+                    )
             )
         try {
             runBlocking {
                 `when`(backend.getQuantumSafeConditions(account.accountUuid.value)).thenReturn(ALL_HOLD)
-                `when`(backend.getWalletSummary())
-                    .thenReturn(walletSummary(account, unshieldedSpendable = UNSHIELDED_SPENDABLE))
                 `when`(spendService.proposePqMove(account, draws)).thenReturn(proposal)
 
                 assertSame(proposal, synchronizer.proposePqMigration(account, TRANSPARENT_ALL))
@@ -388,27 +387,26 @@ class SlipstreamSynchronizerLifecycleTest {
     }
 
     @Test
-    fun a_failed_read_of_the_spendable_unshielded_funds_is_sync_required() {
+    fun an_unknown_spendable_unshielded_value_is_sync_required() {
         val backend = mock(Backend::class.java)
         val spendService = mock(SlipstreamSpendService::class.java)
         val account = Account.new(AccountUuid.new(ByteArray(ACCOUNT_UUID_BYTES)))
-        val failure = RuntimeException(SEED_FAILURE_MESSAGE)
         val synchronizer =
             buildSynchronizer(
                 backend = backend,
                 spendService = spendService,
-                walletBalancesOverride = MutableStateFlow(mapOf(account.accountUuid to UNSHIELDED_ONLY_BALANCE))
+                walletBalancesOverride = MutableStateFlow(mapOf(account.accountUuid to unshieldedOnlyBalance(null)))
             )
         try {
             runBlocking {
                 `when`(backend.getQuantumSafeConditions(account.accountUuid.value)).thenReturn(ALL_HOLD)
-                `when`(backend.getWalletSummary()).thenThrow(failure)
 
-                val thrown =
-                    assertFailsWith<TransactionEncoderException.ProposalSyncRequiredException> {
-                        synchronizer.proposePqMigration(account, TRANSPARENT_ALL)
-                    }
-                assertSame(failure, thrown.rootCause)
+                assertFailsWith<TransactionEncoderException.ProposalSyncRequiredException> {
+                    synchronizer.proposePqMigration(account, TRANSPARENT_ALL)
+                }
+                assertFailsWith<TransactionEncoderException.ProposalSyncRequiredException> {
+                    synchronizer.getPqMoveFee(account, TRANSPARENT_ALL)
+                }
                 verifyNoInteractions(spendService)
             }
         } finally {
@@ -2742,47 +2740,6 @@ class SlipstreamSynchronizerLifecycleTest {
 
     private fun newKey() = SlipstreamKey(ZcashNetwork.Testnet, "alias_${System.nanoTime()}")
 
-    /**
-     * The backend's wallet summary for [account] alone: [UNSHIELDED_ONLY_BALANCE]'s unshielded funds, of which
-     * [unshieldedSpendable] are confirmed, unlocked and mature.
-     */
-    private fun walletSummary(
-        account: Account,
-        unshieldedSpendable: Long
-    ) = JniWalletSummary(
-        accountBalances =
-            arrayOf(
-                JniAccountBalance(
-                    accountUuid = account.accountUuid.value,
-                    saplingVerifiedBalance = 0L,
-                    saplingChangePending = 0L,
-                    saplingValuePending = 0L,
-                    saplingLockedBalance = 0L,
-                    orchardVerifiedBalance = 0L,
-                    orchardChangePending = 0L,
-                    orchardValuePending = 0L,
-                    orchardLockedBalance = 0L,
-                    ironwoodVerifiedBalance = 0L,
-                    ironwoodChangePending = 0L,
-                    ironwoodValuePending = 0L,
-                    ironwoodLockedBalance = 0L,
-                    unshieldedBalance = UNSHIELDED_BALANCE,
-                    unshieldedSpendable = unshieldedSpendable,
-                    pqTransparentSpendable = 0L,
-                    pqTransparentPending = 0L
-                )
-            ),
-        chainTipHeight = STARTING_BIRTHDAY_VALUE,
-        fullyScannedHeight = STARTING_BIRTHDAY_VALUE,
-        scanProgressNumerator = 1L,
-        scanProgressDenominator = 1L,
-        recoveryProgressNumerator = null,
-        recoveryProgressDenominator = null,
-        nextSaplingSubtreeIndex = 0L,
-        nextOrchardSubtreeIndex = 0L,
-        nextIronwoodSubtreeIndex = 0L
-    )
-
     private fun jniAccount(accountUuid: AccountUuid): JniAccount =
         JniAccount(
             accountName = ACCOUNT_NAME,
@@ -2989,13 +2946,20 @@ class SlipstreamSynchronizerLifecycleTest {
 
         /** The confirmed, unlocked and mature part of [UNSHIELDED_BALANCE]. */
         private const val UNSHIELDED_SPENDABLE = 30_000L
-        private val UNSHIELDED_ONLY_BALANCE =
+
+        /**
+         * An account that holds only [UNSHIELDED_BALANCE], of which [unshieldedSpendable] is confirmed, unlocked and
+         * mature, `null` while not known.
+         */
+        private fun unshieldedOnlyBalance(unshieldedSpendable: Zatoshi?) =
             AccountBalance(
                 sapling = WalletBalance(Zatoshi(0L), Zatoshi(0L), Zatoshi(0L)),
                 orchard = WalletBalance(Zatoshi(0L), Zatoshi(0L), Zatoshi(0L)),
                 ironwood = WalletBalance(Zatoshi(0L), Zatoshi(0L), Zatoshi(0L)),
-                unshielded = Zatoshi(UNSHIELDED_BALANCE)
+                unshielded = Zatoshi(UNSHIELDED_BALANCE),
+                unshieldedSpendable = unshieldedSpendable
             )
+
         private val TRANSPARENT_ALL = mapOf(TransactionPool.TRANSPARENT to PqDraw.All)
 
         /** Deferred-preparation fixtures: the anchor resolves ABOVE the requested birthday. */

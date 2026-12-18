@@ -11,8 +11,6 @@ import cash.z.ecc.android.sdk.model.Zatoshi
  * Checks what the app asked [cash.z.ecc.android.sdk.Synchronizer.proposePqMigration] to move, before anything reaches
  * the backend, and resolves it to the amount to draw per pool.
  *
- * This part needs no core support, so the mock and the Rust-backed implementation share it.
- *
  * @param spendable the spendable balance of a source pool
  * @return the amount to draw from every selected pool, in map order
  * @throws TransactionEncoderException.PqMigrationNothingSelectedException if nothing moves
@@ -53,21 +51,36 @@ private fun invalidSource(pool: TransactionPool): Nothing =
 
 /**
  * The spendable balance of [pool] in this balance, the most [cash.z.ecc.android.sdk.Synchronizer.proposePqMigration]
- * may draw from it. [TransactionPool.PQ_TRANSPARENT] is never a source, so it has nothing to draw.
+ * may draw from it. The transparent pool counts [AccountBalance.unshieldedSpendable], the only transparent coins the
+ * move selects. [TransactionPool.PQ_TRANSPARENT] is never a source, so it has nothing to draw.
  *
- * @param unshieldedSpendable the confirmed, unlocked and mature part of [AccountBalance.unshielded], the only
- * transparent coins the move selects
+ * @throws TransactionEncoderException.ProposalSyncRequiredException for [TransactionPool.TRANSPARENT] while
+ * [AccountBalance.unshieldedSpendable] is not known
  */
-internal fun AccountBalance.pqMoveSpendable(
-    pool: TransactionPool,
-    unshieldedSpendable: Zatoshi
-): Zatoshi =
+internal fun AccountBalance.pqMoveSpendable(pool: TransactionPool): Zatoshi =
     when (pool) {
-        TransactionPool.TRANSPARENT -> unshieldedSpendable
-        TransactionPool.SAPLING -> sapling.available
-        TransactionPool.ORCHARD -> orchard.available
-        TransactionPool.IRONWOOD -> ironwood.available
-        TransactionPool.PQ_TRANSPARENT -> Zatoshi(0)
+        TransactionPool.TRANSPARENT -> {
+            unshieldedSpendable
+                ?: throw TransactionEncoderException.ProposalSyncRequiredException(
+                    IllegalStateException("Transparent spendable balance is not known yet")
+                )
+        }
+
+        TransactionPool.SAPLING -> {
+            sapling.available
+        }
+
+        TransactionPool.ORCHARD -> {
+            orchard.available
+        }
+
+        TransactionPool.IRONWOOD -> {
+            ironwood.available
+        }
+
+        TransactionPool.PQ_TRANSPARENT -> {
+            Zatoshi(0)
+        }
     }
 
 /**

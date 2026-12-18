@@ -80,6 +80,13 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `AccountBalance.pqTransparent` (`PqTransparentBalance`), `TransactionOverview.pqTransparentReceived`,
   `Proposal.amountDrawnFrom(pool)` and `Proposal.changeAmount()`. The new constructor parameters default, so existing
   calls keep compiling.
+- `AccountBalance.unshieldedSpendable` (nullable): the confirmed, unlocked and mature part of `unshielded`, the most a
+  Quantum Safe move can draw from the transparent pool. Size the transparent source of a move from it, not from
+  `unshielded`, which counts unconfirmed and immature coins too. It is `null` while not known (a balance built without
+  it, a Slipstream wallet that is recovering or whose chain tip is not verified yet), and a move that draws from the
+  transparent pool then fails with `TransactionEncoderException.ProposalSyncRequiredException` instead of
+  `PqMigrationNothingSelectedException`. `SdkSynchronizer` and `SlipstreamSynchronizer` fill it. The constructor
+  parameter defaults to `null`, so existing calls keep compiling.
 - `ZcashNetwork.nu8ActivationHeight`, read from the consensus rules of the linked librustzcash: 3,685,000 on
   mainnet and 4,726,000 on testnet, and null on a custom network or while the native library is not loaded. It is a property, not a constructor parameter, so the constructor keeps its four parameters. Also
   `ZcashNetwork.NU8_CONSENSUS_BRANCH_ID`.
@@ -292,6 +299,9 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `pqTransparentSpendable` and `pqTransparentPending`,** the post-quantum transparent value the engine reports apart
   from `unshielded`. They have no defaults, so code that constructs one must pass both; this breaks source and binary
   compatibility for it.
+- **Breaking: `SlipstreamAccountBalance` (`com.zodl.slipstream.model`) has a new required last `Long` parameter,
+  `unshieldedSpendable`,** the confirmed, unlocked and mature part of `unshielded`. It has no default, so code that
+  constructs one must pass it.
 - The Rust backend builds on the unreleased librustzcash NU8 generation (librustzcash `6727ff87`, the head of the
   `nu8-optimistic` integration branch:
   `zcash_protocol` 0.12.0, `zcash_keys` 0.18.0, `zcash_primitives` 0.32.0, `zcash_transparent` 0.13.0,
@@ -478,7 +488,7 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `getPqMoveFee`, the way `SdkSynchronizer` does, on the backend's `getPqTransparentAddress`, `provisionPqReceivers`,
   `proposePqMove` and `getPqMoveFee`. It did not override them before, so an app that syncs through Slipstream got the
   interface defaults: no PQ address, and `PqMigrationNotActiveException` for the move. The Quantum Safe conditions
-  and `QuantumSafeGate` gate all four, and the move checks its sources against the account's balances before the
+  gate all four, and the move checks its sources against the account's balances before the
   backend call. The mapping of the backend's `PqMoveRejectedException` to the typed exceptions is shared by both
   synchronizers.
 

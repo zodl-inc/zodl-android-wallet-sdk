@@ -66,10 +66,9 @@ private const val TRANSPARENT_SPENDABLE = 20_000L
 
 /**
  * [SdkSynchronizer.getPqTransparentAddress], [SdkSynchronizer.provisionPqReceivers],
- * [SdkSynchronizer.proposePqMigration] and [SdkSynchronizer.getPqMoveFee] do not read the Quantum Safe conditions
- * from the backend while [cash.z.ecc.android.sdk.internal.model.QuantumSafeGate] keeps the move unbuildable, and a
- * failed read once it is buildable counts as "not available". Once it is buildable, provisioning, the address and the
- * move reach the backend only while every condition holds, and the move's refusals arrive as its typed exceptions.
+ * [SdkSynchronizer.proposePqMigration] and [SdkSynchronizer.getPqMoveFee] read the Quantum Safe conditions from the
+ * backend, and a failed read counts as "not available". Provisioning, the address and the move reach the backend only
+ * while every condition holds, and the move's refusals arrive as its typed exceptions.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class SdkSynchronizerQuantumSafeTest {
@@ -86,12 +85,13 @@ class SdkSynchronizerQuantumSafeTest {
 
     private val transparentAll = mapOf(TransactionPool.TRANSPARENT to PqDraw.All)
 
-    private val transparentBalance =
+    private fun transparentBalance(unshieldedSpendable: Zatoshi?) =
         AccountBalance(
             sapling = WalletBalance(Zatoshi(0), Zatoshi(0), Zatoshi(0)),
             orchard = WalletBalance(Zatoshi(0), Zatoshi(0), Zatoshi(0)),
             ironwood = WalletBalance(Zatoshi(0), Zatoshi(0), Zatoshi(0)),
-            unshielded = Zatoshi(TRANSPARENT_VALUE)
+            unshielded = Zatoshi(TRANSPARENT_VALUE),
+            unshieldedSpendable = unshieldedSpendable
         )
 
     private val orchardBalance =
@@ -113,27 +113,7 @@ class SdkSynchronizerQuantumSafeTest {
     }
 
     @Test
-    fun an_unbuildable_move_does_not_reach_the_backend() =
-        withSynchronizer("pq_gate_off") { synchronizer, backend ->
-            val reads = AtomicInteger()
-            `when`(backend.getQuantumSafeConditions(account.accountUuid)).thenAnswer {
-                reads.incrementAndGet()
-                allHold
-            }
-
-            assertNull(synchronizer.getPqTransparentAddress(account, isMoveBuildable = false))
-            assertFailsWith<TransactionEncoderException.PqMigrationNotActiveException> {
-                synchronizer.proposePqMigration(account, orchardAll, isMoveBuildable = false)
-            }
-            assertFailsWith<TransactionEncoderException.PqMigrationNotActiveException> {
-                synchronizer.getPqMoveFee(account, orchardAll, isMoveBuildable = false)
-            }
-            assertFalse(synchronizer.isQuantumSafeAvailable(account, isMoveBuildable = false))
-            assertEquals(0, reads.get())
-        }
-
-    @Test
-    fun a_buildable_move_reads_the_conditions_from_the_backend() =
+    fun availability_reads_the_conditions_from_the_backend() =
         withSynchronizer("pq_gate_on") { synchronizer, backend ->
             val reads = AtomicInteger()
             `when`(backend.getQuantumSafeConditions(account.accountUuid)).thenAnswer {
@@ -151,11 +131,11 @@ class SdkSynchronizerQuantumSafeTest {
             `when`(backend.getQuantumSafeConditions(account.accountUuid))
                 .thenThrow(RuntimeException("Account not found"))
 
-            assertFalse(synchronizer.isQuantumSafeAvailable(account, isMoveBuildable = true))
+            assertFalse(synchronizer.isQuantumSafeAvailable(account))
         }
 
     @Test
-    fun the_conditions_are_read_from_the_backend_whatever_the_gate_says() =
+    fun the_conditions_are_read_from_the_backend() =
         withSynchronizer("pq_conditions") { synchronizer, backend ->
             val conditions =
                 QuantumSafeConditions(isSeedAccount = true, isUpgradeActive = false)
@@ -179,22 +159,11 @@ class SdkSynchronizerQuantumSafeTest {
         }
 
     @Test
-    fun an_unbuildable_move_provisions_nothing_and_does_not_reach_the_backend() =
-        withSynchronizer("pq_provision") { synchronizer, backend ->
-            val before = Mockito.mockingDetails(backend).invocations.size
-
-            assertFailsWith<TransactionEncoderException.PqMigrationNotActiveException> {
-                synchronizer.provisionPqReceivers(account, seed, isMoveBuildable = false)
-            }
-            assertEquals(before, Mockito.mockingDetails(backend).invocations.size)
-        }
-
-    @Test
-    fun a_buildable_move_provisions_the_receivers_through_the_backend() =
+    fun an_available_move_provisions_the_receivers_through_the_backend() =
         withSynchronizer("pq_provision_on") { synchronizer, backend ->
             `when`(backend.getQuantumSafeConditions(account.accountUuid)).thenReturn(allHold)
 
-            synchronizer.provisionPqReceivers(account, seed, isMoveBuildable = true)
+            synchronizer.provisionPqReceivers(account, seed)
 
             val call = backendCalls(backend, "provisionPqReceivers").single()
             assertEquals(account.accountUuid, call.arguments[0])
@@ -207,7 +176,7 @@ class SdkSynchronizerQuantumSafeTest {
             `when`(backend.getQuantumSafeConditions(account.accountUuid)).thenReturn(upgradeInactive)
 
             assertFailsWith<TransactionEncoderException.PqMigrationNotActiveException> {
-                synchronizer.provisionPqReceivers(account, seed, isMoveBuildable = true)
+                synchronizer.provisionPqReceivers(account, seed)
             }
             assertTrue(backendCalls(backend, "provisionPqReceivers").isEmpty())
         }
@@ -220,7 +189,7 @@ class SdkSynchronizerQuantumSafeTest {
                 .thenThrow(QuantumSafeUnavailableException("NU8 is not active"))
 
             assertFailsWith<TransactionEncoderException.PqMigrationNotActiveException> {
-                synchronizer.provisionPqReceivers(account, seed, isMoveBuildable = true)
+                synchronizer.provisionPqReceivers(account, seed)
             }
         }
 
@@ -233,18 +202,18 @@ class SdkSynchronizerQuantumSafeTest {
 
             val thrown =
                 assertFailsWith<RustLayerException.ProvisionPqReceiversException> {
-                    synchronizer.provisionPqReceivers(account, seed, isMoveBuildable = true)
+                    synchronizer.provisionPqReceivers(account, seed)
                 }
             assertSame(failure, thrown.cause)
         }
 
     @Test
-    fun a_buildable_move_reads_the_address_from_the_backend() =
+    fun an_available_move_reads_the_address_from_the_backend() =
         withSynchronizer("pq_address_on") { synchronizer, backend ->
             `when`(backend.getQuantumSafeConditions(account.accountUuid)).thenReturn(allHold)
             `when`(backend.getPqTransparentAddress(account.accountUuid)).thenReturn(PQ_ADDRESS)
 
-            assertEquals(PQ_ADDRESS, synchronizer.getPqTransparentAddress(account, isMoveBuildable = true))
+            assertEquals(PQ_ADDRESS, synchronizer.getPqTransparentAddress(account))
         }
 
     @Test
@@ -253,7 +222,7 @@ class SdkSynchronizerQuantumSafeTest {
             `when`(backend.getQuantumSafeConditions(account.accountUuid)).thenReturn(allHold)
             `when`(backend.getPqTransparentAddress(account.accountUuid)).thenReturn(null)
 
-            assertNull(synchronizer.getPqTransparentAddress(account, isMoveBuildable = true))
+            assertNull(synchronizer.getPqTransparentAddress(account))
         }
 
     @Test
@@ -261,7 +230,7 @@ class SdkSynchronizerQuantumSafeTest {
         withSynchronizer("pq_address_inactive") { synchronizer, backend ->
             `when`(backend.getQuantumSafeConditions(account.accountUuid)).thenReturn(upgradeInactive)
 
-            assertNull(synchronizer.getPqTransparentAddress(account, isMoveBuildable = true))
+            assertNull(synchronizer.getPqTransparentAddress(account))
             assertTrue(backendCalls(backend, "getPqTransparentAddress").isEmpty())
         }
 
@@ -272,7 +241,7 @@ class SdkSynchronizerQuantumSafeTest {
             `when`(backend.getPqTransparentAddress(account.accountUuid))
                 .thenThrow(QuantumSafeUnavailableException("NU8 is not active"))
 
-            assertNull(synchronizer.getPqTransparentAddress(account, isMoveBuildable = true))
+            assertNull(synchronizer.getPqTransparentAddress(account))
         }
 
     @Test
@@ -284,7 +253,7 @@ class SdkSynchronizerQuantumSafeTest {
 
             val thrown =
                 assertFailsWith<RustLayerException.GetAddressException> {
-                    synchronizer.getPqTransparentAddress(account, isMoveBuildable = true)
+                    synchronizer.getPqTransparentAddress(account)
                 }
             assertSame(failure, thrown.cause)
         }
@@ -299,11 +268,11 @@ class SdkSynchronizerQuantumSafeTest {
 
             val fromProvisioning =
                 assertFailsWith<CancellationException> {
-                    synchronizer.provisionPqReceivers(account, seed, isMoveBuildable = true)
+                    synchronizer.provisionPqReceivers(account, seed)
                 }
             val fromAddress =
                 assertFailsWith<CancellationException> {
-                    synchronizer.getPqTransparentAddress(account, isMoveBuildable = true)
+                    synchronizer.getPqTransparentAddress(account)
                 }
             assertSame(cancellation, fromProvisioning)
             assertSame(cancellation, fromAddress)
@@ -448,8 +417,7 @@ class SdkSynchronizerQuantumSafeTest {
     fun only_the_spendable_unshielded_funds_can_move() =
         withSynchronizer(
             "pq_move_unshielded_spendable",
-            balances = mapOf(account.accountUuid to transparentBalance),
-            unshieldedSpendable = mapOf(account.accountUuid to Zatoshi(TRANSPARENT_SPENDABLE))
+            balances = mapOf(account.accountUuid to transparentBalance(Zatoshi(TRANSPARENT_SPENDABLE)))
         ) { synchronizer, backend ->
             val proposal = mock(Proposal::class.java)
             `when`(backend.getQuantumSafeConditions(account.accountUuid)).thenReturn(allHold)
@@ -462,7 +430,7 @@ class SdkSynchronizerQuantumSafeTest {
     fun unshielded_funds_that_are_not_spendable_yet_move_nothing() =
         withSynchronizer(
             "pq_move_unshielded_unconfirmed",
-            balances = mapOf(account.accountUuid to transparentBalance)
+            balances = mapOf(account.accountUuid to transparentBalance(Zatoshi(0)))
         ) { synchronizer, backend ->
             `when`(backend.getQuantumSafeConditions(account.accountUuid)).thenReturn(allHold)
 
@@ -470,6 +438,24 @@ class SdkSynchronizerQuantumSafeTest {
                 synchronizer.proposePqMigration(account, transparentAll)
             }
             assertTrue(backendCalls(backend, "proposePqMove").isEmpty())
+        }
+
+    @Test
+    fun an_unknown_spendable_unshielded_value_requires_a_sync() =
+        withSynchronizer(
+            "pq_move_unshielded_unknown",
+            balances = mapOf(account.accountUuid to transparentBalance(null))
+        ) { synchronizer, backend ->
+            `when`(backend.getQuantumSafeConditions(account.accountUuid)).thenReturn(allHold)
+
+            assertFailsWith<TransactionEncoderException.ProposalSyncRequiredException> {
+                synchronizer.proposePqMigration(account, transparentAll)
+            }
+            assertFailsWith<TransactionEncoderException.ProposalSyncRequiredException> {
+                synchronizer.getPqMoveFee(account, transparentAll)
+            }
+            assertTrue(backendCalls(backend, "proposePqMove").isEmpty())
+            assertTrue(backendCalls(backend, "getPqMoveFee").isEmpty())
         }
 
     @Test
@@ -521,7 +507,6 @@ class SdkSynchronizerQuantumSafeTest {
     private fun withSynchronizer(
         alias: String,
         balances: Map<AccountUuid, AccountBalance>? = mapOf(account.accountUuid to orchardBalance),
-        unshieldedSpendable: Map<AccountUuid, Zatoshi> = emptyMap(),
         block: suspend (SdkSynchronizer, TypesafeBackend) -> Unit
     ) = runBlocking {
         val backend = mock(TypesafeBackend::class.java)
@@ -532,7 +517,7 @@ class SdkSynchronizerQuantumSafeTest {
                 alias = alias,
                 repository = mock(DerivedDataRepository::class.java),
                 txManager = mock(OutboundTransactionManager::class.java),
-                processor = processorFailingSetup(balances, unshieldedSpendable),
+                processor = processorFailingSetup(balances),
                 backend = backend,
                 fastestServerFetcher = mock(FastestServerFetcher::class.java),
                 fetchExchangeChangeUsd = null,
@@ -557,13 +542,11 @@ class SdkSynchronizerQuantumSafeTest {
      * under test do not depend on it.
      */
     private suspend fun processorFailingSetup(
-        balances: Map<AccountUuid, AccountBalance>?,
-        unshieldedSpendable: Map<AccountUuid, Zatoshi>
+        balances: Map<AccountUuid, AccountBalance>?
     ): CompactBlockProcessor {
         val processor = mock(CompactBlockProcessor::class.java)
         `when`(processor.network).thenReturn(ZcashNetwork.Testnet)
         `when`(processor.walletBalances).thenReturn(MutableStateFlow(balances))
-        `when`(processor.unshieldedSpendable).thenReturn(MutableStateFlow(unshieldedSpendable))
         `when`(processor.progress).thenReturn(MutableStateFlow(PercentDecimal.ZERO_PERCENT))
         `when`(processor.scanProgress).thenReturn(MutableStateFlow(PercentDecimal.ZERO_PERCENT))
         `when`(processor.processorInfo).thenReturn(

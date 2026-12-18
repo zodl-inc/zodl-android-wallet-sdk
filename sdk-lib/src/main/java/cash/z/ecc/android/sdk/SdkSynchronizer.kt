@@ -41,7 +41,6 @@ import cash.z.ecc.android.sdk.internal.jni.RustBackend
 import cash.z.ecc.android.sdk.internal.ledger.LedgerPcztSigner
 import cash.z.ecc.android.sdk.internal.ledger.TypesafeLedgerBackendImpl
 import cash.z.ecc.android.sdk.internal.model.LazyTorClient
-import cash.z.ecc.android.sdk.internal.model.QuantumSafeGate
 import cash.z.ecc.android.sdk.internal.model.TorDormantMode
 import cash.z.ecc.android.sdk.internal.model.TorHttp
 import cash.z.ecc.android.sdk.internal.model.TreeState
@@ -1272,27 +1271,19 @@ class SdkSynchronizer private constructor(
         )
 
     /**
-     * Whether the move to a post-quantum (Quantum Safe) address is available for [account]: [QuantumSafeGate] allows
-     * the move at all ([isMoveBuildable]), the account is derived from the seed, and NU8 is active at the block after
-     * the wallet's chain tip (the backend's `quantumSafeConditions`). While the move is
-     * not buildable the conditions are not read, so nothing reaches the backend. A failed read of the conditions, such
-     * as an account that is not in the wallet, is "not available".
-     *
-     * @param isMoveBuildable [QuantumSafeGate.IS_MOVE_BUILDABLE]; a parameter only so tests can turn the switch off.
+     * Whether the move to a post-quantum (Quantum Safe) address is available for [account]: the account is derived
+     * from the seed, and NU8 is active at the block after the wallet's chain tip (the backend's
+     * `quantumSafeConditions`). A failed read of the conditions, such as an account that is not in the wallet, is
+     * "not available".
      */
     @VisibleForTesting
-    internal suspend fun isQuantumSafeAvailable(
-        account: Account,
-        isMoveBuildable: Boolean = QuantumSafeGate.IS_MOVE_BUILDABLE
-    ): Boolean {
-        if (!isMoveBuildable) return false
-        return try {
+    internal suspend fun isQuantumSafeAvailable(account: Account): Boolean =
+        try {
             getQuantumSafeConditions(account).allHold
         } catch (e: RustLayerException.QuantumSafeConditionsException) {
             Twig.warn { "Unable to read the Quantum Safe conditions: ${e.cause?.let { it::class.simpleName }}" }
             false
         }
-    }
 
     /**
      * Reads the conditions from the backend's `quantumSafeConditions`. The backend's JNI failures are plain
@@ -1313,29 +1304,17 @@ class SdkSynchronizer private constructor(
      * (see [isQuantumSafeAvailable]). Otherwise the backend derives the receivers the wallet lacks from [seed] under
      * ZIP 333 and stores them atomically: a failed call stores nothing (librustzcash `pq_p2sh_receiver_request` and
      * `store_pq_p2sh_receivers`).
-     */
-    override suspend fun provisionPqReceivers(
-        account: Account,
-        seed: FirstClassByteArray
-    ) = provisionPqReceivers(account, seed, QuantumSafeGate.IS_MOVE_BUILDABLE)
-
-    /**
-     * [provisionPqReceivers] with the switch as a parameter.
      *
      * A condition that stops holding between the gate and the backend call is reported as not available, like the
      * gate itself. The backend's other JNI failures are plain `RuntimeException`s; cancellation is one too, so it is
      * rethrown first.
-     *
-     * @param isMoveBuildable [QuantumSafeGate.IS_MOVE_BUILDABLE]; a parameter only so tests can turn the switch off.
      */
-    @VisibleForTesting
     @Suppress("TooGenericExceptionCaught")
-    internal suspend fun provisionPqReceivers(
+    override suspend fun provisionPqReceivers(
         account: Account,
-        seed: FirstClassByteArray,
-        isMoveBuildable: Boolean
+        seed: FirstClassByteArray
     ) {
-        if (!isQuantumSafeAvailable(account, isMoveBuildable)) {
+        if (!isQuantumSafeAvailable(account)) {
             throw TransactionEncoderException.PqMigrationNotActiveException
         }
         try {
@@ -1363,25 +1342,13 @@ class SdkSynchronizer private constructor(
      * `UnifiedAddressRequest::PQ_P2SH_ONLY`, ZIP 273: only the typecode 0x04 receiver, a Revision 2 address encoded
      * `tu...` on mainnet and `tutest...` on testnet), issuing the first one from the provisioned receivers when none
      * is issued yet, or `null` before [provisionPqReceivers].
-     */
-    override suspend fun getPqTransparentAddress(account: Account): String? =
-        getPqTransparentAddress(account, QuantumSafeGate.IS_MOVE_BUILDABLE)
-
-    /**
-     * [getPqTransparentAddress] with the switch as a parameter.
      *
      * A condition that stops holding between the gate and the backend call answers `null`, like the gate itself. The
      * backend's other JNI failures are plain `RuntimeException`s; cancellation is one too, so it is rethrown first.
-     *
-     * @param isMoveBuildable [QuantumSafeGate.IS_MOVE_BUILDABLE]; a parameter only so tests can turn the switch off.
      */
-    @VisibleForTesting
     @Suppress("TooGenericExceptionCaught", "SwallowedException")
-    internal suspend fun getPqTransparentAddress(
-        account: Account,
-        isMoveBuildable: Boolean
-    ): String? {
-        if (!isQuantumSafeAvailable(account, isMoveBuildable)) return null
+    override suspend fun getPqTransparentAddress(account: Account): String? {
+        if (!isQuantumSafeAvailable(account)) return null
         return try {
             backend.getPqTransparentAddress(account.accountUuid)
         } catch (e: CancellationException) {
@@ -1404,19 +1371,7 @@ class SdkSynchronizer private constructor(
     override suspend fun proposePqMigration(
         account: Account,
         sources: Map<TransactionPool, PqDraw>
-    ): Proposal = proposePqMigration(account, sources, QuantumSafeGate.IS_MOVE_BUILDABLE)
-
-    /**
-     * [proposePqMigration] with the switch as a parameter.
-     *
-     * @param isMoveBuildable [QuantumSafeGate.IS_MOVE_BUILDABLE]; a parameter only so tests can turn the switch off.
-     */
-    @VisibleForTesting
-    internal suspend fun proposePqMigration(
-        account: Account,
-        sources: Map<TransactionPool, PqDraw>,
-        isMoveBuildable: Boolean
-    ): Proposal = pqMove(account, sources, isMoveBuildable) { backend.proposePqMove(account.accountUuid, sources) }
+    ): Proposal = pqMove(account, sources) { backend.proposePqMove(account.accountUuid, sources) }
 
     /**
      * Throws [TransactionEncoderException.PqMigrationNotActiveException] while the move is not available for [account]
@@ -1427,19 +1382,7 @@ class SdkSynchronizer private constructor(
     override suspend fun getPqMoveFee(
         account: Account,
         sources: Map<TransactionPool, PqDraw>
-    ): Zatoshi = getPqMoveFee(account, sources, QuantumSafeGate.IS_MOVE_BUILDABLE)
-
-    /**
-     * [getPqMoveFee] with the switch as a parameter.
-     *
-     * @param isMoveBuildable [QuantumSafeGate.IS_MOVE_BUILDABLE]; a parameter only so tests can turn the switch off.
-     */
-    @VisibleForTesting
-    internal suspend fun getPqMoveFee(
-        account: Account,
-        sources: Map<TransactionPool, PqDraw>,
-        isMoveBuildable: Boolean
-    ): Zatoshi = pqMove(account, sources, isMoveBuildable) { backend.getPqMoveFee(account.accountUuid, sources) }
+    ): Zatoshi = pqMove(account, sources) { backend.getPqMoveFee(account.accountUuid, sources) }
 
     /**
      * Runs [call], the backend half of [proposePqMigration] or [getPqMoveFee], once the move is available for [account]
@@ -1453,15 +1396,13 @@ class SdkSynchronizer private constructor(
     private suspend fun <T> pqMove(
         account: Account,
         sources: Map<TransactionPool, PqDraw>,
-        isMoveBuildable: Boolean,
         call: suspend () -> T
     ): T {
-        if (!isQuantumSafeAvailable(account, isMoveBuildable)) {
+        if (!isQuantumSafeAvailable(account)) {
             throw TransactionEncoderException.PqMigrationNotActiveException
         }
         val balance = knownBalance(account)
-        val unshieldedSpendable = processor.unshieldedSpendable.value[account.accountUuid] ?: Zatoshi(0)
-        validatePqSources(sources) { balance.pqMoveSpendable(it, unshieldedSpendable) }
+        validatePqSources(sources) { balance.pqMoveSpendable(it) }
         return try {
             call()
         } catch (e: RuntimeException) {

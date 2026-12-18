@@ -24,6 +24,17 @@ class AccountBalanceTest {
     }
 
     @Test
+    fun maps_the_spendable_part_of_the_unshielded_balance() {
+        val balance =
+            AccountBalance.new(
+                jniBalance(unshielded = 50_000, pqSpendable = 0, pqPending = 0, unshieldedSpendable = 20_000)
+            )
+
+        assertEquals(Zatoshi(50_000), balance.unshielded)
+        assertEquals(Zatoshi(20_000), balance.unshieldedSpendable)
+    }
+
+    @Test
     fun maps_the_shielded_pools() {
         val balance = AccountBalance.new(jniBalance(unshielded = 0, pqSpendable = 0, pqPending = 0))
 
@@ -35,7 +46,8 @@ class AccountBalanceTest {
     private fun jniBalance(
         unshielded: Long,
         pqSpendable: Long,
-        pqPending: Long
+        pqPending: Long,
+        unshieldedSpendable: Long = unshielded
     ) = JniAccountBalance(
         accountUuid = ByteArray(JNI_ACCOUNT_UUID_BYTES_SIZE),
         saplingVerifiedBalance = 1,
@@ -51,7 +63,7 @@ class AccountBalanceTest {
         ironwoodValuePending = 11,
         ironwoodLockedBalance = 12,
         unshieldedBalance = unshielded,
-        unshieldedSpendable = unshielded,
+        unshieldedSpendable = unshieldedSpendable,
         pqTransparentSpendable = pqSpendable,
         pqTransparentPending = pqPending
     )

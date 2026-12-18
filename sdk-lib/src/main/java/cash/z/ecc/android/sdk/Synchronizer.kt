@@ -570,8 +570,10 @@ interface Synchronizer {
      *
      * [sources] maps each pool to move to how much of it moves; pools missing from the map are untouched, so test for
      * membership with `containsKey`. [TransactionPool.TRANSPARENT] only accepts [PqDraw.All] (it always moves in
-     * full), [TransactionPool.PQ_TRANSPARENT] is never a source. The fee comes out of what arrives, so any amount up to
-     * a pool's spendable balance in [AccountBalance] is valid and the app does no fee math: read the fee from
+     * full, that is [AccountBalance.unshieldedSpendable]), [TransactionPool.PQ_TRANSPARENT] is never a source. The fee
+     * comes out of what arrives, so any amount up to a pool's spendable balance in [AccountBalance] (the shielded
+     * pools' `available`, [AccountBalance.unshieldedSpendable] for the transparent pool) is valid and the app does no
+     * fee math: read the fee from
      * [Proposal.totalFeeRequired] and the per-pool draw from [Proposal.amountDrawnFrom] (whole notes; see its KDoc for
      * a partial move).
      *
@@ -588,7 +590,8 @@ interface Synchronizer {
      * selection as one transaction
      * @throws TransactionEncoderException.ProposalTooLargeException if the move would spend too many notes to fit in a
      * block, or from NU7 exceeds a ZIP 218 shielded action limit
-     * @throws TransactionEncoderException.ProposalSyncRequiredException if the wallet must sync further first
+     * @throws TransactionEncoderException.ProposalSyncRequiredException if the wallet must sync further first,
+     * including while [TransactionPool.TRANSPARENT] is a source and [AccountBalance.unshieldedSpendable] is not known
      */
     suspend fun proposePqMigration(
         account: Account,

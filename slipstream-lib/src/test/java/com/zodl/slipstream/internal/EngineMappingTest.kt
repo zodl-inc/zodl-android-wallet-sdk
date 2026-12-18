@@ -13,6 +13,7 @@ import com.zodl.slipstream.model.SlipstreamWalletSummary
 import org.junit.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class EngineMappingTest {
@@ -326,6 +327,40 @@ class EngineMappingTest {
     }
 
     @Test
+    fun unshielded_spendable_maps_when_tip_fresh() {
+        val uuid = ByteArray(16) { it.toByte() }
+        val summary =
+            summaryWith(uuid, sapling = SlipstreamPoolBalance(0, 0, 0, 0), unshielded = 42, unshieldedSpendable = 30)
+
+        val balance = summary.toAccountBalances(isRecovering = false, tipFresh = true).getValue(AccountUuid.new(uuid))
+
+        assertEquals(Zatoshi(42), balance.unshielded)
+        assertEquals(Zatoshi(30), balance.unshieldedSpendable)
+    }
+
+    @Test
+    fun unshielded_spendable_is_unknown_on_a_stale_tip() {
+        val uuid = ByteArray(16) { it.toByte() }
+        val summary =
+            summaryWith(uuid, sapling = SlipstreamPoolBalance(0, 0, 0, 0), unshielded = 42, unshieldedSpendable = 30)
+
+        val balance = summary.toAccountBalances(isRecovering = false, tipFresh = false).getValue(AccountUuid.new(uuid))
+
+        assertEquals(Zatoshi(42), balance.unshielded)
+        assertNull(balance.unshieldedSpendable)
+    }
+
+    @Test
+    fun unshielded_spendable_is_unknown_while_recovering() {
+        val uuid = ByteArray(16) { it.toByte() }
+        val summary = summaryWith(uuid, sapling = SlipstreamPoolBalance(0, 0, 0, 0))
+
+        val balance = summary.toAccountBalances(isRecovering = true, tipFresh = true).getValue(AccountUuid.new(uuid))
+
+        assertNull(balance.unshieldedSpendable)
+    }
+
+    @Test
     fun multiple_accounts_all_map() {
         val uuidA = ByteArray(16) { 1 }
         val uuidB = ByteArray(16) { 2 }
@@ -396,7 +431,8 @@ class EngineMappingTest {
         unshielded: Long,
         ironwood: SlipstreamPoolBalance = SlipstreamPoolBalance(0, 0, 0, 0),
         pqTransparentSpendable: Long = 0,
-        pqTransparentPending: Long = 0
+        pqTransparentPending: Long = 0,
+        unshieldedSpendable: Long = 0
     ) = SlipstreamAccountBalance(
         uuid,
         sapling,
@@ -404,7 +440,8 @@ class EngineMappingTest {
         ironwood = ironwood,
         unshielded = unshielded,
         pqTransparentSpendable = pqTransparentSpendable,
-        pqTransparentPending = pqTransparentPending
+        pqTransparentPending = pqTransparentPending,
+        unshieldedSpendable = unshieldedSpendable
     )
 
     @Suppress("LongParameterList")
@@ -415,7 +452,8 @@ class EngineMappingTest {
         unshielded: Long = 0,
         ironwood: SlipstreamPoolBalance = SlipstreamPoolBalance(0, 0, 0, 0),
         pqTransparentSpendable: Long = 0,
-        pqTransparentPending: Long = 0
+        pqTransparentPending: Long = 0,
+        unshieldedSpendable: Long = 0
     ) = SlipstreamWalletSummary(
         accountBalances =
             arrayOf(
@@ -426,7 +464,8 @@ class EngineMappingTest {
                     unshielded,
                     ironwood,
                     pqTransparentSpendable,
-                    pqTransparentPending
+                    pqTransparentPending,
+                    unshieldedSpendable
                 )
             ),
         chainTipHeight = 0,

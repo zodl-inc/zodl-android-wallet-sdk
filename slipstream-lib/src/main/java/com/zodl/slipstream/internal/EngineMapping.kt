@@ -129,6 +129,16 @@ private fun SlipstreamAccountBalance.pqTransparent(mask: Boolean): PqTransparent
     }
 
 /**
+ * [AccountBalance.unshieldedSpendable] from the engine's figure, `null` where it is not known: while recovering, when
+ * the engine collapses every component, and while the mask is on, when the confirmations it counts are judged against
+ * an unverified tip.
+ */
+private fun SlipstreamAccountBalance.unshieldedSpendable(
+    isRecovering: Boolean,
+    mask: Boolean
+): Zatoshi? = if (isRecovering || mask) null else Zatoshi(unshieldedSpendable)
+
+/**
  * How many consecutive stale-tip ticks the mask tolerates before it fails open - 450 ticks at the
  * 2 s poll interval, i.e. 15 minutes.
  */
@@ -169,7 +179,8 @@ internal fun SlipstreamWalletSummary.toAccountBalances(
                 orchard = ab.orchard.maskIfStale(mask).toWalletBalance(),
                 ironwood = ab.ironwood.maskIfStale(mask).toWalletBalance(),
                 unshielded = Zatoshi(ab.unshielded),
-                pqTransparent = ab.pqTransparent(mask)
+                pqTransparent = ab.pqTransparent(mask),
+                unshieldedSpendable = ab.unshieldedSpendable(isRecovering, mask)
             )
     }
 }

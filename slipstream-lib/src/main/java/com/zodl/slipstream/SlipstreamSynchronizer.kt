@@ -42,7 +42,6 @@ import cash.z.ecc.android.sdk.internal.ledger.LedgerPcztSigner
 import cash.z.ecc.android.sdk.internal.ledger.TypesafeLedgerBackendImpl
 import cash.z.ecc.android.sdk.internal.model.JniRewindResult
 import cash.z.ecc.android.sdk.internal.model.LazyTorClient
-import cash.z.ecc.android.sdk.internal.model.QuantumSafeGate
 import cash.z.ecc.android.sdk.internal.model.TorClient
 import cash.z.ecc.android.sdk.internal.model.TorDormantMode
 import cash.z.ecc.android.sdk.internal.model.TorHttp
@@ -1201,14 +1200,12 @@ class SlipstreamSynchronizer internal constructor(
     }
 
     /**
-     * Whether the move is available for [account]: [QuantumSafeGate] allows it and the wallet reports every Quantum
-     * Safe condition as holding (see `SdkSynchronizer.isQuantumSafeAvailable`, which this mirrors). A failed read of
-     * the conditions, such as an account that is not in the wallet, is "not available".
+     * Whether the move is available for [account]: the wallet reports every Quantum Safe condition as holding (see
+     * `SdkSynchronizer.isQuantumSafeAvailable`, which this mirrors). A failed read of the conditions, such as an
+     * account that is not in the wallet, is "not available".
      */
-    private suspend fun isQuantumSafeAvailable(account: Account): Boolean {
-        if (!QuantumSafeGate.IS_MOVE_BUILDABLE) return false
-        return runCatchingCancellable { getQuantumSafeConditions(account).allHold }.getOrDefault(false)
-    }
+    private suspend fun isQuantumSafeAvailable(account: Account): Boolean =
+        runCatchingCancellable { getQuantumSafeConditions(account).allHold }.getOrDefault(false)
 
     /**
      * Stores the account's post-quantum receivers, derived from [seed] under ZIP 333 (see
@@ -1280,10 +1277,12 @@ class SlipstreamSynchronizer internal constructor(
     /**
      * Waits for readiness, checks that the move is available for [account] and what the app asked to move against the
      * balances, and encodes it as the backend's draws. The shielded pools count their available balance in
-     * [walletBalances]; the transparent pool counts only its confirmed, unlocked and mature coins, the only ones the
-     * backend selects (see [unshieldedSpendable]), as `SdkSynchronizer` does.
+     * [walletBalances]; the transparent pool counts only its confirmed, unlocked and mature coins
+     * ([cash.z.ecc.android.sdk.model.AccountBalance.unshieldedSpendable]), the only ones the backend selects, as
+     * `SdkSynchronizer` does.
      *
-     * @throws TransactionEncoderException.ProposalSyncRequiredException while the balances are not known
+     * @throws TransactionEncoderException.ProposalSyncRequiredException while the balances are not known, or the
+     * transparent pool is a source while its spendable value is not
      */
     private suspend fun pqMoveDraws(
         account: Account,
@@ -1296,29 +1295,8 @@ class SlipstreamSynchronizer internal constructor(
                 ?: throw TransactionEncoderException.ProposalSyncRequiredException(
                     IllegalStateException("Balances are not known yet")
                 )
-        val unshieldedSpendable =
-            if (TransactionPool.TRANSPARENT in sources) unshieldedSpendable(account) else Zatoshi(0)
-        validatePqSources(sources) { balance.pqMoveSpendable(it, unshieldedSpendable) }
+        validatePqSources(sources) { balance.pqMoveSpendable(it) }
         return sources.toJniPqMoveDraws()
-    }
-
-    /**
-     * The confirmed, unlocked and mature part of [account]'s unshielded balance: the `unshieldedSpendable` of the
-     * backend's wallet summary, the figure `SdkSynchronizer` checks the transparent source against. The engine's
-     * summary behind [walletBalances] reports only the whole unshielded balance, immature and unconfirmed coins
-     * included. An account the summary does not list, or a wallet with no summary yet, has nothing spendable here.
-     *
-     * @throws TransactionEncoderException.ProposalSyncRequiredException when the summary cannot be read
-     */
-    private suspend fun unshieldedSpendable(account: Account): Zatoshi {
-        val summary =
-            runCatchingCancellable { backend.getWalletSummary() }
-                .getOrElse { throw TransactionEncoderException.ProposalSyncRequiredException(it) }
-        return summary
-            ?.accountBalances
-            ?.firstOrNull { it.accountUuid.contentEquals(account.accountUuid.value) }
-            ?.let { Zatoshi(it.unshieldedSpendable) }
-            ?: Zatoshi(0)
     }
 
     /**

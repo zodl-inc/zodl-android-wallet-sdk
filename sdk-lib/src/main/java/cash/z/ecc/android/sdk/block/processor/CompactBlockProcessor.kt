@@ -218,9 +218,6 @@ class CompactBlockProcessor internal constructor(
     private val _fullyScannedHeight = MutableStateFlow<BlockHeight?>(null)
     internal val walletBalances = MutableStateFlow<Map<AccountUuid, AccountBalance>?>(null)
 
-    /** [WalletSummary.unshieldedSpendable] of the summary [walletBalances] comes from. */
-    internal val unshieldedSpendable = MutableStateFlow<Map<AccountUuid, Zatoshi>>(emptyMap())
-
     private val processingMutex = Mutex()
 
     private val decryptSemaphore = Mutex()
@@ -922,13 +919,12 @@ class CompactBlockProcessor internal constructor(
      * included. It excludes post-quantum coins, which the summary reports on their own, and the
      * value the summary classifies as uneconomic: legacy outputs that share the same confirmation,
      * lock, maturity and change status, when their summed value is no more than the ZIP 317
-     * marginal fee. [unshieldedSpendable] is the part of it that has the confirmations a payment
-     * requires, is unlocked and, for coinbase outputs, has reached maturity; it is what a
-     * post-quantum move can spend.
+     * marginal fee. [AccountBalance.unshieldedSpendable] is the part of it that has the
+     * confirmations a payment requires, is unlocked and, for coinbase outputs, has reached
+     * maturity; it is what a post-quantum move can spend.
      */
     internal suspend fun updateAllBalances(summary: WalletSummary) {
         Twig.debug { "Updating balances" }
-        unshieldedSpendable.value = summary.unshieldedSpendable
         walletBalances.value = summary.accountBalances
     }
 
