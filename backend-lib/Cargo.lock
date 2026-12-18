@@ -8221,7 +8221,7 @@ dependencies = [
 [[package]]
 name = "ur-registry"
 version = "1.0.8"
-source = "git+https://github.com/KeystoneHQ/keystone-sdk-rust#7c90bf1ae504720c3f4b44ff26f996836d8b1553"
+source = "git+https://github.com/KeystoneHQ/keystone-sdk-rust?rev=7c90bf1ae504720c3f4b44ff26f996836d8b1553#7c90bf1ae504720c3f4b44ff26f996836d8b1553"
 dependencies = [
  "bs58",
  "hex",

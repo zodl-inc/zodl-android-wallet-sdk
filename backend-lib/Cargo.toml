@@ -298,9 +298,10 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"
 # depending on `keystone-sdk-rust`'s `ur-registry` crate and `ur-rs` directly from git — this
 # mirrors that exact, verified-working pattern instead of waiting on an Android SDK release.
 # The actual batching primitive is `pczt::roles::signer::batch` (see the `signer` feature above),
-# not Keystone-specific; these crates only provide the outer UR/QR envelope.
+# not Keystone-specific; these crates only provide the outer UR/QR envelope. `ur-registry` is pinned at
+# the revision the lockfile already resolved and the iOS SDK uses, so it no longer follows the default branch.
 ur = { git = "https://github.com/KeystoneHQ/ur-rs", tag = "0.3.3" }
-ur-registry = { git = "https://github.com/KeystoneHQ/keystone-sdk-rust", package = "ur-registry", default-features = false, features = ["std"] }
+ur-registry = { git = "https://github.com/KeystoneHQ/keystone-sdk-rust", rev = "7c90bf1ae504720c3f4b44ff26f996836d8b1553", package = "ur-registry", default-features = false, features = ["std"] }
 
 # Ledger hardware-wallet signing over Bluetooth LE (src/main/rust/ledger/).
 #
