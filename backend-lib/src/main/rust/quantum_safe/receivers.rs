@@ -21,12 +21,17 @@ use std::fmt;
 
 #[cfg(test)]
 use rusqlite::{OptionalExtension, named_params};
+use schemerz::MigratorError;
 use secrecy::{ExposeSecret, SecretVec};
+use uuid::Uuid;
 use zcash_client_backend::data_api::{Account, AccountSource, WalletRead, WalletWrite};
 #[cfg(test)]
 use zcash_client_sqlite::ExtensionTransaction;
 use zcash_client_sqlite::{
-    AccountUuid, WalletDb, error::SqliteClientError, util::Clock, wallet::init::init_wallet_db,
+    AccountUuid, WalletDb,
+    error::SqliteClientError,
+    util::Clock,
+    wallet::init::{WalletMigrationError, init_wallet_db},
 };
 #[cfg(test)]
 use zcash_keys::keys::transparent::pq::PqKeyIndex;
@@ -54,10 +59,9 @@ pub(crate) enum PqReceiversError {
     UpgradeInactive,
     /// The seed is not the one the account was derived from.
     SeedMismatch,
-    /// `init_wallet_db` failed while it provisioned the receivers. The source is upstream's
-    /// migrator error (`schemerz::MigratorError`, which this crate does not name), whose
-    /// description carries no seed or key.
-    Provisioning(Box<dyn std::error::Error + Send + Sync + 'static>),
+    /// `init_wallet_db` failed while it provisioned the receivers. It holds upstream's migrator
+    /// error, whose description carries no seed or key.
+    Provisioning(MigratorError<Uuid, WalletMigrationError>),
     /// The wallet could not be read or written.
     Wallet(SqliteClientError),
 }
@@ -228,7 +232,7 @@ where
     CL: Clock + Clone + 'static,
     R: rand::Rng + Clone + 'static,
 {
-    init_wallet_db(db, Some(seed)).map_err(|e| PqReceiversError::Provisioning(Box::new(e)))
+    init_wallet_db(db, Some(seed)).map_err(PqReceiversError::Provisioning)
 }
 
 /// Fails unless `seed` is the seed `account` was derived from.

@@ -69,6 +69,10 @@ zcash_client_backend = { version = "0.26", features = [
 # `import_account_hd` store the post-quantum receivers of each account the seed derives and
 # register their spending keys (zcash/librustzcash#3703, #3707).
 zcash_client_sqlite = { version = "0.24", features = ["orchard", "transparent-inputs", "pq-transparent", "unstable", "serde"] }
+# Names the migrator error `zcash_client_sqlite::wallet::init::init_wallet_db` returns
+# (`quantum_safe::receivers::PqReceiversError::Provisioning`). The requirement matches the
+# `schemerz` that `zcash_client_sqlite` 0.24 already resolves, so this adds no second copy.
+schemerz = "0.3"
 # `pq-transparent`: ZIP 333 derivation of post-quantum keys from the seed and the `SeedPqSigner`
 # that spends the account's post-quantum coins (`quantum_safe::pq_spend`).
 zcash_keys = { version = "0.18", features = ["pq-transparent"] }
