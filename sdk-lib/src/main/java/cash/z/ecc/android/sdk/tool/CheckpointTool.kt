@@ -218,8 +218,8 @@ internal object CheckpointTool {
     /**
      * Binary search over [treeFiles], which are sorted from the newest, so only a few of them are loaded.
      *
-     * @param loadFirstValid loads the first readable checkpoint of the given files. A malformed file so stands for
-     * the next older one, which keeps the times in order.
+     * @param loadFirstValid loads the first readable checkpoint of the given files, so the next older one replaces a
+     * malformed file.
      * @return the latest checkpoint that is not after [date], or null when all of them are after it.
      */
     @VisibleForTesting
