@@ -11,9 +11,9 @@ import kotlin.test.assertEquals
  */
 class SlipstreamHostReadModelsTest {
     /**
-     * The last three parameters, `spentNoteCount`, `poolCrossingValue` and `trustStatus`, were appended in that
-     * order when `listTransactions` started projecting them; `TX_ROW_CTOR` gained `ILjava/lang/Long;Ljava/lang/Long;`
-     * then.
+     * `spentNoteCount`, `poolCrossingValue` and `trustStatus` were appended in that order when `listTransactions`
+     * started projecting them, and `TX_ROW_CTOR` gained `ILjava/lang/Long;Ljava/lang/Long;` then; `tpqReceived`
+     * followed as the trailing `J`.
      */
     @Test
     fun transaction_row_constructor_matches_rust_jni_signature() {
@@ -40,12 +40,13 @@ class SlipstreamHostReadModelsTest {
                 Int::class.javaPrimitiveType,
                 Int::class.javaPrimitiveType,
                 Long::class.javaObjectType,
-                Long::class.javaObjectType
+                Long::class.javaObjectType,
+                Long::class.javaPrimitiveType
             )
 
         assertEquals(
             "([BLjava/lang/Long;Ljava/lang/Long;Ljava/lang/Long;[BJJJLjava/lang/Long;" +
-                "ZIIILjava/lang/Long;ZLjava/lang/Long;IILjava/lang/Long;Ljava/lang/Long;)V",
+                "ZIIILjava/lang/Long;ZLjava/lang/Long;IILjava/lang/Long;Ljava/lang/Long;J)V",
             constructor.jniDescriptor()
         )
     }

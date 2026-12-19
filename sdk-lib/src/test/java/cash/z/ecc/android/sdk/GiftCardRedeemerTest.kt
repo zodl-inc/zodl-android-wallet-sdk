@@ -272,17 +272,17 @@ class GiftCardRedeemerTest {
     @Test
     fun mapsBalancesToStatus() {
         val empty = AccountBalance(pool(), pool(), pool(), Zatoshi(0))
-        assertEquals(GiftCardRedeemer.Status.Empty, empty.toGiftCardBalance().toStatus())
+        assertEquals(GiftCardRedeemer.Status.Empty, empty.toGiftCardBalance().toStatus(CARD_MINIMUM_FEE))
 
         val transparentOnly = AccountBalance(pool(), pool(), pool(), Zatoshi(5_000))
-        assertEquals(GiftCardRedeemer.Status.Empty, transparentOnly.toGiftCardBalance().toStatus())
+        assertEquals(GiftCardRedeemer.Status.Empty, transparentOnly.toGiftCardBalance().toStatus(CARD_MINIMUM_FEE))
 
         val pending = AccountBalance(pool(), pool(), pool(pending = 1_010_000), Zatoshi(0))
         assertEquals(
             GiftCardRedeemer.Status.Pending(
                 GiftCardRedeemer.Balance(Zatoshi(1_010_000), Zatoshi(0), Zatoshi(1_010_000))
             ),
-            pending.toGiftCardBalance().toStatus()
+            pending.toGiftCardBalance().toStatus(CARD_MINIMUM_FEE)
         )
 
         val ready =
@@ -290,22 +290,47 @@ class GiftCardRedeemerTest {
         assertEquals(
             GiftCardRedeemer.Status.Ready(
                 GiftCardRedeemer.Balance(Zatoshi(1_010_005), Zatoshi(1_010_000), Zatoshi(5)),
-                GiftCardRedeemer.MINIMUM_FEE
+                CARD_MINIMUM_FEE
             ),
-            ready.toGiftCardBalance().toStatus()
+            ready.toGiftCardBalance().toStatus(CARD_MINIMUM_FEE)
         )
     }
 
-    /** Dust that is spendable now plus funds still confirming is pending: wait for them. */
+    /**
+     * Dust that is spendable now plus funds still confirming is pending: wait for them. The limits follow the
+     * minimum fee: 10,000 zatoshi before ZIP 2009 and 2,000 zatoshi from it.
+     */
     @Test
     fun aCardHoldingNoMoreThanTheFeeIsEmptyAndOneAboveItIsReady() {
-        assertEquals(10_000, GiftCardRedeemer.MINIMUM_FEE.value)
-        assertEquals(GiftCardRedeemer.Status.Empty, balance(available = 10_000).toGiftCardBalance().toStatus())
-        assertEquals(GiftCardRedeemer.Status.Empty, balance(pending = 10_000).toGiftCardBalance().toStatus())
-        assertIs<GiftCardRedeemer.Status.Ready>(balance(available = 10_001).toGiftCardBalance().toStatus())
-        assertIs<GiftCardRedeemer.Status.Pending>(
-            balance(available = 5_000, pending = 1_000_000).toGiftCardBalance().toStatus()
-        )
+        for (fee in listOf(10_000L, 2_000L)) {
+            val minimumFee = Zatoshi(fee)
+            assertEquals(
+                GiftCardRedeemer.Status.Empty,
+                balance(available = fee).toGiftCardBalance().toStatus(minimumFee)
+            )
+            assertEquals(
+                GiftCardRedeemer.Status.Empty,
+                balance(pending = fee).toGiftCardBalance().toStatus(minimumFee)
+            )
+            assertEquals(
+                GiftCardRedeemer.Status.Ready(
+                    GiftCardRedeemer.Balance(Zatoshi(fee + 1), Zatoshi(fee + 1), Zatoshi(0)),
+                    minimumFee
+                ),
+                balance(available = fee + 1).toGiftCardBalance().toStatus(minimumFee)
+            )
+            assertIs<GiftCardRedeemer.Status.Pending>(
+                balance(available = fee / 2, pending = 1_000_000).toGiftCardBalance().toStatus(minimumFee)
+            )
+        }
+    }
+
+    /** A balance between the two minimum fees is redeemable only from the fee reduction of ZIP 2009. */
+    @Test
+    fun aCardBetweenTheTwoMinimumFeesIsReadyOnlyAtTheReducedFee() {
+        val card = balance(available = 6_000).toGiftCardBalance()
+        assertEquals(GiftCardRedeemer.Status.Empty, card.toStatus(Zatoshi(10_000)))
+        assertIs<GiftCardRedeemer.Status.Ready>(card.toStatus(Zatoshi(2_000)))
     }
 
     @Test

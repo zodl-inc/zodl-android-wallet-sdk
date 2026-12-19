@@ -348,6 +348,11 @@ class MigrationRustBackend private constructor() {
      * is read or written). Returns the proposal proto-encoded exactly like an ordinary send's
      * `RustBackend.proposeTransfer`, for decoding via the same
      * `Proposal.fromByteArray`/`ProposalUnsafe.parse` path.
+     *
+     * @throws ProposalRejectedException with reason [ProposalRejectedException.TRANSACTION_TOO_LARGE]
+     * if the sweep would spend too many notes to fit in a block, or, from NU7, exceed a ZIP 218
+     * shielded action limit of a block
+     * @throws RuntimeException for any other failure
      */
     @Throws(RuntimeException::class)
     suspend fun proposeImmediateSendMax(
@@ -509,17 +514,19 @@ class MigrationRustBackend private constructor() {
 
     /**
      * The zatoshi value below which a leftover post-migration Orchard balance is treated as dust
-     * rather than a residual worth migrating in its own transfer — `2 * MARGINAL_FEE`, see
-     * `migration_dust_threshold_zatoshi()` in `migration.rs`. Not derived from any wallet/account
-     * state — [SdkDispatchers.CPU_BOUND] (2026-08-07 blocking-without-reason audit), not
-     * [SdkDispatchers.DATABASE_IO]: this never touches a database, so routing it through the SDK's
-     * single shared DB-IO thread bought nothing but contention with genuine migration DB reads/
-     * writes.
+     * rather than a residual worth migrating in its own transfer: two times the ZIP 317 marginal
+     * fee in effect at the wallet's target height (the block after its chain tip), see
+     * `migration_dust_threshold_zatoshi()` in `migration.rs`. The marginal fee depends on the
+     * height since ZIP 2009, so this reads the chain tip from the wallet database and runs on
+     * [SdkDispatchers.DATABASE_IO], as [migratableOrchardTotal] does.
      */
     @Throws(RuntimeException::class)
-    suspend fun migrationDustThresholdZatoshi(): Long =
-        withContext(SdkDispatchers.CPU_BOUND) {
-            migrationDustThresholdZatoshiNative()
+    suspend fun migrationDustThresholdZatoshi(
+        dbDataPath: String,
+        networkId: Int
+    ): Long =
+        withContext(SdkDispatchers.DATABASE_IO) {
+            migrationDustThresholdZatoshiNative(dbDataPath, networkId)
         }
 
     /**
@@ -703,16 +710,19 @@ class MigrationRustBackend private constructor() {
      * Applies a completed batch-signing response back to the retained unsigned PCZTs — in the
      * exact split-then-transfers order they were passed to [buildKeystoneSignBatchQrParts] —
      * producing signed-but-unproven PCZT bytes for each, ready for
-     * [storeSignedNoteSplitPczt]/[storeSignedSchedulePczts].
+     * [storeSignedNoteSplitPczt]/[storeSignedSchedulePczts]. [networkId] is the wallet's network:
+     * a PCZT for another network, or with an output address for another network, is refused.
      */
     @Throws(RuntimeException::class)
     suspend fun applyKeystoneBatchSignatures(
+        networkId: Int,
         splitUnsignedPczt: ByteArray?,
         transferUnsignedPczts: Array<ByteArray>,
         batchSignResponse: ByteArray
     ): JniKeystoneBatchSignedPczts =
         withContext(SdkDispatchers.CPU_BOUND) {
             applyKeystoneBatchSignaturesNative(
+                networkId,
                 splitUnsignedPczt,
                 transferUnsignedPczts,
                 batchSignResponse
@@ -990,7 +1000,10 @@ class MigrationRustBackend private constructor() {
 
         @JvmStatic
         @Throws(RuntimeException::class)
-        private external fun migrationDustThresholdZatoshiNative(): Long
+        private external fun migrationDustThresholdZatoshiNative(
+            dbDataPath: String,
+            networkId: Int
+        ): Long
 
         @JvmStatic
         @Throws(RuntimeException::class)
@@ -1084,6 +1097,7 @@ class MigrationRustBackend private constructor() {
         @JvmStatic
         @Throws(RuntimeException::class)
         private external fun applyKeystoneBatchSignaturesNative(
+            networkId: Int,
             splitUnsignedPczt: ByteArray?,
             transferUnsignedPczts: Array<ByteArray>,
             batchSignResponse: ByteArray

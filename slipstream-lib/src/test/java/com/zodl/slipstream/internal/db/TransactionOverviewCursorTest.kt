@@ -318,6 +318,30 @@ class TransactionOverviewCursorTest {
         assertEquals(1_800_000_000L - (39L * 75 + 61L * 25), overview.blockTimeEpochSeconds)
     }
 
+    @Test
+    fun move_to_the_accounts_own_tpq_receiver_reports_the_tpq_value_received() {
+        val overview =
+            TransactionOverviewCursor.fromRow(
+                row = unminedSendRow(expiryHeight = 2_000).copy(tpqReceived = 50_000),
+                latestHeight = BlockHeight.new(1_009),
+                scannedHeight = BlockHeight.new(1_009)
+            )
+
+        assertEquals(50_000L, overview.tpqReceived?.value)
+    }
+
+    @Test
+    fun ordinary_transaction_reports_no_tpq_value_received() {
+        val overview =
+            TransactionOverviewCursor.fromRow(
+                row = unminedSendRow(expiryHeight = 2_000),
+                latestHeight = BlockHeight.new(1_009),
+                scannedHeight = BlockHeight.new(1_009)
+            )
+
+        assertNull(overview.tpqReceived)
+    }
+
     /** A real block_time on the row is always used verbatim — the estimate is a fallback only. */
     @Test
     fun expired_transaction_with_a_real_block_time_keeps_it_unestimated() {

@@ -33,6 +33,7 @@ import cash.z.ecc.android.sdk.internal.transaction.SubmitPlanExecutor
 import cash.z.ecc.android.sdk.internal.transaction.walletTipForSubmission
 import cash.z.ecc.android.sdk.ledger.LedgerAccountBinding
 import cash.z.ecc.android.sdk.ledger.LedgerApduTransport
+import cash.z.ecc.android.sdk.ledger.LedgerSiblingAccount
 import cash.z.ecc.android.sdk.ledger.LedgerSigningProgress
 import cash.z.ecc.android.sdk.model.Account
 import cash.z.ecc.android.sdk.model.AccountBalance
@@ -43,20 +44,24 @@ import cash.z.ecc.android.sdk.model.AccountUuid
 import cash.z.ecc.android.sdk.model.BlockHeight
 import cash.z.ecc.android.sdk.model.CreatedTransaction
 import cash.z.ecc.android.sdk.model.FastestServersResult
+import cash.z.ecc.android.sdk.model.FirstClassByteArray
 import cash.z.ecc.android.sdk.model.MemoContent
 import cash.z.ecc.android.sdk.model.ObserveFiatCurrencyResult
 import cash.z.ecc.android.sdk.model.OvkPolicy
 import cash.z.ecc.android.sdk.model.Pczt
 import cash.z.ecc.android.sdk.model.PercentDecimal
 import cash.z.ecc.android.sdk.model.Proposal
+import cash.z.ecc.android.sdk.model.QuantumSafeConditions
 import cash.z.ecc.android.sdk.model.RawTransaction
 import cash.z.ecc.android.sdk.model.RecipientAddress
 import cash.z.ecc.android.sdk.model.SdkFlags
 import cash.z.ecc.android.sdk.model.SingleUseTransparentAddress
 import cash.z.ecc.android.sdk.model.SubmitRejection
+import cash.z.ecc.android.sdk.model.TPQDraw
 import cash.z.ecc.android.sdk.model.TransactionId
 import cash.z.ecc.android.sdk.model.TransactionOutput
 import cash.z.ecc.android.sdk.model.TransactionOverview
+import cash.z.ecc.android.sdk.model.TransactionPool
 import cash.z.ecc.android.sdk.model.TransactionRecipient
 import cash.z.ecc.android.sdk.model.TransactionSizeBound
 import cash.z.ecc.android.sdk.model.TransactionSubmitResult
@@ -221,6 +226,20 @@ interface Synchronizer {
      * transaction has not yet occurred.
      */
     val latestBirthdayHeight: BlockHeight?
+
+    /**
+     * Whether proposals for payments of a software (seed-derived) account may spend its PQ transparent funds, when
+     * the shielded funds do not cover them. While it is `false`, spendable values and proposals leave PQ transparent
+     * funds out. It describes the synchronizer, for the account kind that can spend PQ funds: a software account.
+     * Hardware (Keystone, Ledger) and view-only accounts never spend them, whatever this says, so check the account
+     * kind as well before offering a PQ spend.
+     *
+     * `SdkSynchronizer` returns `true`: its payment proposals select PQ coins after the shielded funds, and
+     * [createProposedTransactions] signs them with the seed. [proposeSendMax] and [proposeShielding] never include PQ
+     * funds, whatever this says.
+     */
+    val supportsTPQSpending: Boolean
+        get() = false
 
     /**
      * Creates transactions without submitting them and submits created transactions
@@ -458,6 +477,156 @@ interface Synchronizer {
     suspend fun getTransparentAddress(account: Account): String
 
     /**
+     * Returns the two conditions behind the availability of the move to a post-quantum (Quantum Safe) address for
+     * [account]: the account is derived from the wallet's seed, and NU8 is active at the block after the wallet's
+     * chain tip. Mainnet is gated by NU8 alone, like every other network.
+     *
+     * The conditions are read from the wallet and do not depend on librustzcash being able to build the move, so the
+     * move can stay unavailable ([getTPQAddress] answers `null`, [proposeTPQMigration] throws
+     * [TransactionEncoderException.TPQMigrationNotActiveException]) while every condition holds. Before the wallet
+     * has scanned, [QuantumSafeConditions.isUpgradeActive] is `false`.
+     *
+     * The default implementation throws [TransactionEncoderException.TPQMigrationNotActiveException], so other
+     * `Synchronizer` implementations keep compiling. An implementation whose wallet is opened asynchronously can also
+     * throw its own not-ready exception while the wallet cannot be read yet; see its documentation.
+     *
+     * @throws RustLayerException.QuantumSafeConditionsException when [account] is not in the wallet, or the wallet
+     * cannot be read
+     * @throws TransactionEncoderException.TPQMigrationNotActiveException from the default implementation, for a
+     * synchronizer that cannot report the conditions
+     */
+    @Throws(
+        RustLayerException.QuantumSafeConditionsException::class,
+        TransactionEncoderException.TPQMigrationNotActiveException::class
+    )
+    suspend fun getQuantumSafeConditions(account: Account): QuantumSafeConditions =
+        throw TransactionEncoderException.TPQMigrationNotActiveException
+
+    /**
+     * Gets the account's PQ transparent address, the one-time target of the post-quantum migration and the Receive
+     * screen's PQ card: the account's most recently issued post-quantum address, issuing the first one when none is
+     * issued yet. It is always the same address; there is no rotation at launch.
+     *
+     * The wallet must hold the account's post-quantum receivers: this call reads them from the wallet and cannot derive
+     * them. librustzcash stores them when an account is created from the seed, the SDK has it store them whenever it
+     * opens the wallet with the seed, on every network including mainnet, and [provisionTPQReceivers] stores them too.
+     * The address stays unavailable while the move is not available, even when the receivers are stored.
+     *
+     * The SDK's own synchronizer answers `null` while the move is not available for [account]; once it is, funds sent
+     * to this address show in [AccountBalance.tpq].
+     *
+     * @return the address, or `null` while it is not available: before NU8, before the account's receivers are
+     * provisioned, or while this wallet cannot derive it. The SDK's own synchronizer also answers `null` for an account
+     * the wallet does not know and for a wallet whose [getQuantumSafeConditions] cannot be read.
+     *
+     * @throws RustLayerException.GetAddressException when the wallet fails while the address is read or issued
+     */
+    @Throws(RustLayerException.GetAddressException::class)
+    suspend fun getTPQAddress(account: Account): String? = null
+
+    /**
+     * Stores the post-quantum receivers of [account] in the wallet, so that [getTPQAddress] can read them.
+     *
+     * Only the holder of the seed can derive these receivers: none can be derived from public data, so the wallet
+     * cannot make them on its own. [seed] must be the seed [account] was derived from; it is used for the derivation
+     * only, is not kept and is never logged. Calling this again is harmless: it stores only the receivers the wallet
+     * does not have yet.
+     *
+     * librustzcash itself stores the receivers, and registers the spending key of each, whenever an account is created
+     * from the seed, and the SDK has it do so whenever it opens the wallet with the seed, on every start whose setup
+     * carries one, on every network including mainnet. On those starts librustzcash also registers the spending key
+     * of a stored receiver that has none, such as the receiver at index 0 that a wallet provisioned by an earlier SDK
+     * build holds without it; until it is registered, proposals never select the PQ coins paid to that receiver. This
+     * call runs the same provisioning and registration on demand, so call it once after updating the SDK, for example
+     * when the wallet is unlocked, if the wallet is not opened with the seed. When nothing is missing, the call
+     * derives nothing, so calling it on every unlock is cheap.
+     *
+     * The SDK's own synchronizer provisions only while the move is available for [account]
+     * ([getQuantumSafeConditions] all hold, and the SDK can build the move); otherwise it throws
+     * [TransactionEncoderException.TPQMigrationNotActiveException], and so does the default implementation.
+     *
+     * @param account the account to provision.
+     * @param seed the seed [account] was derived from. It is secret material: never log it, put it in an exception
+     * message or keep it longer than this call, and do not call its `toString`, which prints every byte as hex.
+     *
+     * @throws TransactionEncoderException.TPQMigrationNotActiveException while the move is not available for [account]:
+     * not a seed account, NU8 not active, or a synchronizer that cannot store post-quantum receivers. The SDK's own
+     * synchronizer throws it as well for an account the wallet does not know and for a wallet whose
+     * [getQuantumSafeConditions] cannot be read.
+     * @throws RustLayerException.ProvisionTPQReceiversException when [seed] is not the seed [account] was derived from,
+     * or the wallet fails while the receivers are stored
+     */
+    @Throws(
+        TransactionEncoderException.TPQMigrationNotActiveException::class,
+        RustLayerException.ProvisionTPQReceiversException::class
+    )
+    suspend fun provisionTPQReceivers(
+        account: Account,
+        seed: FirstClassByteArray
+    ): Unit = throw TransactionEncoderException.TPQMigrationNotActiveException
+
+    /**
+     * Proposes moving funds of [account] to its own PQ transparent address, in one transaction.
+     *
+     * [sources] maps each pool to move to how much of it moves; pools missing from the map are untouched, so test for
+     * membership with `containsKey`. [TransactionPool.TRANSPARENT] only accepts [TPQDraw.All] (it always moves in
+     * full, that is [AccountBalance.unshieldedSpendable]), [TransactionPool.TPQ] is never a source. The fee
+     * comes out of what arrives, so any amount up to a pool's spendable balance in [AccountBalance] (the shielded
+     * pools' `available`, [AccountBalance.unshieldedSpendable] for the transparent pool) is valid and the app does no
+     * fee math: read the fee from
+     * [Proposal.totalFeeRequired] and the per-pool draw from [Proposal.amountDrawnFrom] (whole notes; see its KDoc for
+     * a partial move).
+     *
+     * Submit with [createProposedTransactions]. Hardware wallets (Keystone, Ledger) and view-only accounts have no PQ
+     * migration.
+     *
+     * @throws TransactionEncoderException.TPQMigrationNothingSelectedException if [sources] moves nothing
+     * @throws TransactionEncoderException.TPQMigrationInvalidSourceException if a source is not allowed
+     * @throws TransactionEncoderException.TPQMigrationAmountExceedsSpendableException if an amount is above its pool's
+     * spendable balance
+     * @throws TransactionEncoderException.TPQMigrationAmountBelowFeeException if the fee would swallow the whole move
+     * @throws TransactionEncoderException.TPQMigrationNotActiveException if the migration is not available yet
+     * @throws TransactionEncoderException.TPQMigrationMixedInputsUnsupportedException if core cannot build the
+     * selection as one transaction
+     * @throws TransactionEncoderException.ProposalTooLargeException if the move would spend too many notes to fit in a
+     * block, or from NU7 exceeds a ZIP 218 shielded action limit
+     * @throws TransactionEncoderException.ProposalSyncRequiredException if the wallet must sync further first,
+     * including while [TransactionPool.TRANSPARENT] is a source and [AccountBalance.unshieldedSpendable] is not known
+     */
+    suspend fun proposeTPQMigration(
+        account: Account,
+        sources: Map<TransactionPool, TPQDraw>
+    ): Proposal = throw TransactionEncoderException.TPQMigrationNotActiveException
+
+    /**
+     * Returns the fee [proposeTPQMigration] would charge for the same [account] and [sources], without building a
+     * proposal.
+     *
+     * The fee follows coin selection, so it can differ between amounts from the same pool: price exactly what the app
+     * shows or proposes, and again when it changes. Unlike [proposeTPQMigration], this also answers when the fee would
+     * swallow the move. [sources] follows the rules of [proposeTPQMigration] otherwise; [TPQDraw.All] from an empty
+     * pool alone throws [TransactionEncoderException.TPQMigrationNothingSelectedException].
+     *
+     * The default implementation throws [TransactionEncoderException.TPQMigrationNotActiveException], so other
+     * `Synchronizer` implementations keep compiling.
+     *
+     * @throws TransactionEncoderException.TPQMigrationNothingSelectedException if [sources] moves nothing
+     * @throws TransactionEncoderException.TPQMigrationInvalidSourceException if a source is not allowed
+     * @throws TransactionEncoderException.TPQMigrationAmountExceedsSpendableException if an amount is above its pool's
+     * spendable balance
+     * @throws TransactionEncoderException.TPQMigrationNotActiveException if the migration is not available yet
+     * @throws TransactionEncoderException.TPQMigrationMixedInputsUnsupportedException if core cannot build the
+     * selection as one transaction
+     * @throws TransactionEncoderException.ProposalTooLargeException if the move would spend too many notes to fit in a
+     * block, or from NU7 exceeds a ZIP 218 shielded action limit
+     * @throws TransactionEncoderException.ProposalSyncRequiredException if the wallet must sync further first
+     */
+    suspend fun getTPQMoveFee(
+        account: Account,
+        sources: Map<TransactionPool, TPQDraw>
+    ): Zatoshi = throw TransactionEncoderException.TPQMigrationNotActiveException
+
+    /**
      * Creates a signed Coinbase Onramp buy session request for an external transparent address of
      * [account], to send with [cash.z.ecc.android.sdk.onramp.CoinbaseOnramp.requestBuySession].
      *
@@ -514,7 +683,11 @@ interface Synchronizer {
      * given for a recipient that cannot receive one (a transparent or TEX address, or a unified
      * address whose only receiver is transparent)
      * @throws TransactionEncoderException.ProposalUnsupportedRecipientException if [recipient] has
-     * no receiver this wallet is able to pay
+     * no receiver this wallet is able to pay; before NU8 that includes a unified address whose only
+     * receiver is post-quantum
+     * @throws TransactionEncoderException.ProposalInvalidAmountException if a payment to a
+     * post-quantum receiver is below the smallest amount such an output may carry, or a zero
+     * payment goes to a recipient paid only through a transparent output
      * @throws TransactionEncoderException.ProposalFromParametersException if the proposal cannot be
      * created for any other reason
      */
@@ -549,6 +722,8 @@ interface Synchronizer {
      *
      * @throws TransactionEncoderException.InsufficientFundsException if the account cannot cover the
      * migration together with the required fee
+     * @throws TransactionEncoderException.ProposalTooLargeException if the migration would spend too
+     * many notes to fit in a block, or, from NU7, exceed a ZIP 218 shielded action limit of a block
      * @throws TransactionEncoderException.ProposalFromParametersException if NU6.3 is not
      * active, if any Orchard note is not yet spendable, or if the proposal cannot be created
      */
@@ -562,7 +737,9 @@ interface Synchronizer {
      * Only funds that are spendable now are swept: notes that do not yet have enough
      * confirmations under the default confirmations policy are left where they are and stay
      * in the account. Transparent funds are not swept; shield them first with
-     * [proposeShielding].
+     * [proposeShielding]. Post-quantum transparent funds ([AccountBalance.tpq]) are
+     * never swept either, even when [supportsTPQSpending] is `true`, and shielding does not
+     * include them.
      *
      * The default implementation throws [UnsupportedOperationException]; SDK-backed
      * synchronizers override it.
@@ -581,14 +758,18 @@ interface Synchronizer {
      * @throws TransactionEncoderException.InsufficientFundsException if nothing is spendable, or
      * the spendable balance does not cover the fee
      * @throws TransactionEncoderException.ProposalTooLargeException if the transaction would spend
-     * too many notes to fit in a block
+     * too many notes to fit in a block, or from NU7 exceeds a ZIP 218 shielded action limit
      * @throws TransactionEncoderException.ProposalSyncRequiredException
      * if the wallet has not scanned enough of the chain to create the proposal; sync, then retry
      * @throws TransactionEncoderException.ProposalRecipientCannotReceiveMemoException if [memo] is
      * given for a recipient that cannot receive one (a transparent or TEX address, or a unified
      * address whose only receiver is transparent)
      * @throws TransactionEncoderException.ProposalUnsupportedRecipientException if [recipient] has
-     * no receiver this wallet is able to pay
+     * no receiver this wallet is able to pay; before NU8 that includes a unified address whose only
+     * receiver is post-quantum
+     * @throws TransactionEncoderException.ProposalInvalidAmountException if a payment to a
+     * post-quantum receiver is below the smallest amount such an output may carry, or a zero
+     * payment goes to a recipient paid only through a transparent output
      * @throws TransactionEncoderException.ProposalFromParametersException if the proposal cannot
      * be created for any other reason
      */
@@ -623,7 +804,11 @@ interface Synchronizer {
      * @throws TransactionEncoderException.ProposalRecipientCannotReceiveMemoException if the URI
      * requests a memo for a recipient that cannot receive one
      * @throws TransactionEncoderException.ProposalUnsupportedRecipientException if a recipient has
-     * no receiver this wallet is able to pay
+     * no receiver this wallet is able to pay; before NU8 that includes a unified address whose only
+     * receiver is post-quantum
+     * @throws TransactionEncoderException.ProposalInvalidAmountException if a payment to a
+     * post-quantum receiver is below the smallest amount such an output may carry, or a zero
+     * payment goes to a recipient paid only through a transparent output
      * @throws TransactionEncoderException.ProposalFromUriException if the proposal cannot be created
      * for any other reason
      */
@@ -666,15 +851,25 @@ interface Synchronizer {
     ): Proposal?
 
     /**
-     * Creates the transactions in the given proposal.
+     * Creates the transactions in the given proposal of a software account, one derived from the wallet's seed, and
+     * submits them.
+     *
+     * The SDK derives the account's spending key from [seed] at the account's ZIP 32 index, which it reads from the
+     * wallet, and signs the post-quantum transparent coins the proposal spends with the post-quantum keys (ZIP 333)
+     * that only the seed derives. Any proposal of a software account may spend such coins once its shielded funds do
+     * not cover it, so the seed is the one secret this call takes. Hardware (Keystone, Ledger) and view-only accounts
+     * build their transactions through [createPcztFromProposal] instead.
+     *
+     * [seed] is never logged, never part of an exception message, and the SDK wipes its own copy once the
+     * transactions are built; the caller keeps and wipes its array.
      *
      * @param proposal the proposal for which to create transactions.
-     * @param usk the unified spending key associated with the account for which the
-     *            proposal was created.
+     * @param account the account for which the proposal was created.
+     * @param seed the seed [account] was derived from.
      * @param ovkPolicy the outgoing viewing key to encrypt the transactions' outputs to. The
      *            default, [OvkPolicy.Sender], lets the wallet recover what it sent. Use
-     *            [OvkPolicy.Discard] when nobody holding [usk] may learn the recipients, values
-     *            or memos, e.g. when sweeping a gift card whose issuer can rederive its key.
+     *            [OvkPolicy.Discard] when nobody holding the account's keys may learn the recipients,
+     *            values or memos, e.g. when sweeping a gift card whose issuer can rederive its key.
      * @param sizeBound the limits the transactions must stay within; consensus alone by default.
      *        Nothing is built when a transaction exceeds it, and
      *        [cash.z.ecc.android.sdk.exception.proposalTooLargeReason] on the failure returns the
@@ -690,6 +885,15 @@ interface Synchronizer {
      *         to, so the expected recovery is to sync further and then create a new proposal;
      *         the failed proposal anchors to the same height, so retrying it unchanged is not
      *         expected to succeed on its own.
+     * @throws TransactionEncoderException.SeedMismatchException if [seed] is not the seed [account]
+     *         was derived from, as for a hardware wallet account, which records the hardware wallet's seed.
+     *         Nothing was created.
+     * @throws TransactionEncoderException.AccountNotSeedDerivedException if [account] records no
+     *         derivation from a seed, as a view-only account. Nothing was created.
+     * @throws TransactionEncoderException.TPQSpendingKeyUnavailableException if a post-quantum coin
+     *         of the proposal has no key the seed can sign it with. Nothing was created.
+     * @throws TransactionEncoderException.TPQSigningFailedException if signing a post-quantum coin
+     *         failed. Nothing was created.
      * @throws TransactionEncoderException.TransactionNotCreatedException if the transactions
      *         could not be created for another reason. When a transaction would spend too many
      *         notes to fit in a block, the failure is the one it always was, and
@@ -698,7 +902,8 @@ interface Synchronizer {
      */
     suspend fun createProposedTransactions(
         proposal: Proposal,
-        usk: UnifiedSpendingKey,
+        account: Account,
+        seed: FirstClassByteArray,
         ovkPolicy: OvkPolicy = OvkPolicy.Sender,
         sizeBound: TransactionSizeBound = TransactionSizeBound.CONSENSUS
     ): Flow<TransactionSubmitResult>
@@ -826,16 +1031,24 @@ interface Synchronizer {
      *        [LedgerException.InvalidInput] before any device I/O.
      * @param binding The device and ZIP 32 account index the account was paired with.
      * @param transport An open channel to the device.
+     * @param siblingAccounts The device's other accounts in this wallet. An output paying one of
+     *        them is shown on the device as that account rather than as an address, on Zcash app
+     *        3.10.0 or later. Each must be in the wallet under
+     *        [cash.z.ecc.android.sdk.model.Account.LEDGER_KEY_SOURCE] with an Orchard key and an
+     *        index of at most 100, or the call fails with [LedgerException.InvalidInput] before any
+     *        device I/O; [accountUuid] itself is ignored if listed. Empty by default.
      * @param onProgress Called on the calling coroutine as the ceremony advances. Keep it cheap.
      * @return The PCZT carrying the device's signatures.
      * @throws LedgerException for every failure.
      */
+    @Suppress("LongParameterList")
     @Throws(LedgerException::class)
     suspend fun signPcztWithLedger(
         pczt: Pczt,
         accountUuid: AccountUuid,
         binding: LedgerAccountBinding,
         transport: LedgerApduTransport,
+        siblingAccounts: List<LedgerSiblingAccount> = emptyList(),
         onProgress: ((LedgerSigningProgress) -> Unit)? = null
     ): Pczt
 
@@ -894,6 +1107,49 @@ interface Synchronizer {
      * @throws RuntimeException when the address is invalid.
      */
     suspend fun isValidTexAddr(address: String): Boolean
+
+    /**
+     * Returns true when the given address is one the wallet pays through a post-quantum (ZIP 333) output: a unified
+     * address for this synchronizer's network that carries a post-quantum P2SH receiver and neither an Orchard nor a
+     * Sapling receiver. An address that also has an Orchard receiver is paid to Orchard (Ironwood once Ironwood is
+     * active), not through a post-quantum output, so it returns false.
+     *
+     * This is a pure check of the address: it reads no wallet and does not say whether NU8 is active. Such an
+     * address is still a [AddressType.Unified] for [validateAddress]. A payment to it:
+     * - is a post-quantum output in a version 7 transaction once NU8 is active at the target height; before NU8 the
+     * proposal is refused with [TransactionEncoderException.ProposalUnsupportedRecipientException];
+     * - cannot carry a memo: a proposal with one is refused with
+     * [TransactionEncoderException.ProposalRecipientCannotReceiveMemoException];
+     * - must be at least 57 zatoshis (the post-quantum dust threshold of ZIP 273): a smaller one, zero included, is
+     * refused with [TransactionEncoderException.ProposalInvalidAmountException];
+     * - cannot be made from a hardware-wallet (Keystone or Ledger) account yet: creating the PCZT fails, because
+     * librustzcash does not put post-quantum receivers in a PCZT yet (zcash/librustzcash#3540).
+     *
+     * The recipient detects and spends the funds only with a wallet that supports post-quantum (ZIP 333) receivers.
+     * This SDK does, for an account derived from the seed (see [supportsTPQSpending]).
+     *
+     * Text that is not an address for this network returns false instead of throwing. The default implementation
+     * returns false, so other `Synchronizer` implementations keep compiling.
+     */
+    suspend fun isTPQAddress(address: String): Boolean = false
+
+    /**
+     * Returns true when a payment to the given address can carry a memo, by the rule the wallet applies when it
+     * proposes the payment: a Sapling address can, a unified address can only when it has a Sapling or an Orchard
+     * receiver, and a transparent or TEX address cannot. A unified address whose receivers are all transparent,
+     * post-quantum or of a type this SDK does not know cannot either, so a proposal with a memo to it is refused with
+     * [TransactionEncoderException.ProposalRecipientCannotReceiveMemoException]. Use this, not
+     * [isTPQAddress], to decide whether to offer a memo.
+     *
+     * This is a pure check of the address: it reads no wallet. Text that is not an address for this synchronizer's
+     * network returns false instead of throwing. The default implementation returns true, so other `Synchronizer`
+     * implementations keep compiling and keep offering a memo.
+     *
+     * @param address the address to check.
+     *
+     * @return true when a payment to [address] can carry a memo.
+     */
+    suspend fun canReceiveMemo(address: String): Boolean = true
 
     /**
      * Validate whether the server and this SDK share the same consensus branch. This is
@@ -1084,6 +1340,14 @@ interface Synchronizer {
     /**
      * Generates and returns an ephemeral address for one-time use, such as when receiving a swap
      * from a decentralized exchange.
+     *
+     * A reservation never expires, because the deposit comes from outside the wallet: an unpaid
+     * address keeps counting toward the account's gap limit, and a paid one frees its place only
+     * after its payment has 100 confirmations.
+     *
+     * @throws cash.z.ecc.android.sdk.exception.RustLayerException.SingleUseAddressGapLimitReachedException
+     * when the account has reached its gap limit of single-use addresses; earlier ones must be paid
+     * and confirmed before another can be issued
      */
     suspend fun getSingleUseTransparentAddress(accountUuid: AccountUuid): SingleUseTransparentAddress
 
@@ -1904,7 +2168,8 @@ interface Synchronizer {
 private object UnavailableBroadcaster : Broadcaster {
     override suspend fun createProposedTransactions(
         proposal: Proposal,
-        usk: UnifiedSpendingKey,
+        account: Account,
+        seed: FirstClassByteArray,
         ovkPolicy: OvkPolicy,
         sizeBound: TransactionSizeBound
     ): List<CreatedTransaction> = throw UnsupportedOperationException(

@@ -34,10 +34,11 @@ internal object TransactionOverviewCursor {
      * [nowEpochSeconds] is a parameter rather than an internal `System.currentTimeMillis()` read
      * specifically to preserve that purity/determinism for tests.
      *
-     * The note counts, pool-crossing value and trust status are projected from `v_transactions`
-     * by `host_read.rs`'s `listTransactions`, the same columns the SDK's own `AllTransactionView`
-     * reads. Only an explicit `trust_status = 1` is trusted (that view's rule); NULL (never set,
-     * or a migration-pending row) and 0 read as untrusted.
+     * The note counts, pool-crossing value, trust status and PQ value received are projected
+     * from `v_transactions` by `host_read.rs`'s `listTransactions`, the same columns the SDK's
+     * own `AllTransactionView` reads. Only an explicit `trust_status = 1` is trusted (that
+     * view's rule); NULL (never set, or a migration-pending row) and 0 read as untrusted. A
+     * `pq_received` of 0 maps to a null [TransactionOverview.tpqReceived].
      *
      * @param latestHeight the engine snapshot's `chainTip` at query time (the adapter's twin of
      *   the upstream SDK folding `processor.networkHeight` into the flow,
@@ -119,7 +120,8 @@ internal object TransactionOverviewCursor {
             // `zip318_kind` is selected from `v_transactions` by our own `host_read.rs`
             // (backend-lib, not the external slipstream-core crate) — see that file's 2026-08-03
             // doc update.
-            zip318Kind = Zip318Kind.new(row.zip318Kind)
+            zip318Kind = Zip318Kind.new(row.zip318Kind),
+            tpqReceived = row.tpqReceived.takeIf { it > 0 }?.let(::Zatoshi)
         )
     }
 }

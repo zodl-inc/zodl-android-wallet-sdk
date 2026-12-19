@@ -50,15 +50,41 @@ sealed class LedgerException(
     }
 
     /**
-     * The Zcash app on the device is too old for the request: it predates PCZT signing, or the
-     * Ironwood pool a version 6 transaction needs, or it is older than 3.9.4 and the transaction
-     * carries a memo the device would show as a hash. Thrown only when updating the app is all that
-     * stands in the way; a transaction that also breaks another rule is [TransactionNotSignable].
-     * The user has to update the app.
+     * The Zcash app on the device is too old for the request. Pairing and signing throw it for any
+     * app older than 3.12.0, the oldest this SDK signs with (the first that accepts the NU8 consensus
+     * branch), before a transaction byte is sent. Signing also throws it when the transaction needs
+     * an instruction the app predates; then it is thrown only when updating the app is all that
+     * stands in the way, which takes precedence over [OutputNotReviewable], and a transaction that
+     * also breaks another rule gets that rule's exception. The user has to update the Zcash app on
+     * the Ledger in Ledger Live.
      */
     class AppTooOld internal constructor(
         override val reason: String?
     ) : LedgerException("The Zcash app on the Ledger device is too old; update it and try again.")
+
+    /**
+     * An output of the transaction records an address the user entered that is not the address
+     * being paid: it is not a Zcash address for the wallet's network, or it does not contain the
+     * receiver the output pays. Nothing was sent to the device. This is not something updating the
+     * app or retrying fixes; the transaction has to be built again from the user's payment request.
+     * [reason] names the output, never the address.
+     */
+    class UserAddressRefused internal constructor(
+        override val reason: String?
+    ) : LedgerException("An address in this transaction does not match the address being paid.")
+
+    /**
+     * An output of the transaction cannot be reviewed on the connected Zcash app version: it pays
+     * another account of the same device in a way only a newer app can show (see
+     * [cash.z.ecc.android.sdk.ledger.LedgerSiblingAccount], which needs 3.10.0 or later), it carries
+     * an output extension the app does not read, or the transaction names more of the device's
+     * other accounts than the app accepts. Nothing was sent to the device. Updating the app, or
+     * paying fewer of the device's other accounts in one transaction, can make it signable; retrying
+     * as is cannot. [reason] names the outputs, never an address.
+     */
+    class OutputNotReviewable internal constructor(
+        override val reason: String?
+    ) : LedgerException("The Ledger device cannot review an output of this transaction.")
 
     /**
      * The device was asked to open the Zcash app and has no app of that name installed. The user

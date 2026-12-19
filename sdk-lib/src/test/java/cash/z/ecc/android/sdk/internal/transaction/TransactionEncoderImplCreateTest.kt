@@ -1,11 +1,12 @@
 package cash.z.ecc.android.sdk.internal.transaction
 
+import cash.z.ecc.android.sdk.fixture.AccountFixture
 import cash.z.ecc.android.sdk.internal.SaplingParamFetcher
 import cash.z.ecc.android.sdk.internal.TypesafeBackend
 import cash.z.ecc.android.sdk.internal.repository.DerivedDataRepository
+import cash.z.ecc.android.sdk.model.FirstClassByteArray
 import cash.z.ecc.android.sdk.model.OvkPolicy
 import cash.z.ecc.android.sdk.model.Proposal
-import cash.z.ecc.android.sdk.model.UnifiedSpendingKey
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import org.mockito.Mockito.mock
@@ -20,7 +21,8 @@ import kotlin.test.assertEquals
  */
 class TransactionEncoderImplCreateTest {
     private val proposal: Proposal = mock(Proposal::class.java)
-    private val usk: UnifiedSpendingKey = mock(UnifiedSpendingKey::class.java)
+    private val account = AccountFixture.new()
+    private val seed = FirstClassByteArray(ByteArray(SEED_SIZE))
 
     private fun SaplingParamFetcher.forceDownloadCount() =
         mockingDetails(this).invocations.count { it.method.name == "forceDownload" }
@@ -33,10 +35,10 @@ class TransactionEncoderImplCreateTest {
         runBlocking {
             val backend = mock(TypesafeBackend::class.java)
             `when`(backend.proposalRequiresSaplingProofs(proposal)).thenReturn(false)
-            `when`(backend.createProposedTransactions(proposal, usk)).thenReturn(emptyList())
+            `when`(backend.createProposedTransactions(proposal, account, seed)).thenReturn(emptyList())
             val fetcher = mock(SaplingParamFetcher::class.java)
 
-            encoder(backend, fetcher).createProposedTransactions(proposal, usk)
+            encoder(backend, fetcher).createProposedTransactions(proposal, account, seed)
 
             assertEquals(0, fetcher.forceDownloadCount())
             assertEquals(1, backend.createCalls().size)
@@ -47,10 +49,10 @@ class TransactionEncoderImplCreateTest {
         runBlocking {
             val backend = mock(TypesafeBackend::class.java)
             `when`(backend.proposalRequiresSaplingProofs(proposal)).thenReturn(true)
-            `when`(backend.createProposedTransactions(proposal, usk)).thenReturn(emptyList())
+            `when`(backend.createProposedTransactions(proposal, account, seed)).thenReturn(emptyList())
             val fetcher = mock(SaplingParamFetcher::class.java)
 
-            encoder(backend, fetcher).createProposedTransactions(proposal, usk)
+            encoder(backend, fetcher).createProposedTransactions(proposal, account, seed)
 
             assertEquals(1, fetcher.forceDownloadCount())
         }
@@ -61,13 +63,13 @@ class TransactionEncoderImplCreateTest {
             OvkPolicy.entries.forEach { policy ->
                 val backend = mock(TypesafeBackend::class.java)
                 `when`(backend.proposalRequiresSaplingProofs(proposal)).thenReturn(false)
-                `when`(backend.createProposedTransactions(proposal, usk, policy)).thenReturn(emptyList())
+                `when`(backend.createProposedTransactions(proposal, account, seed, policy)).thenReturn(emptyList())
 
                 encoder(backend, mock(SaplingParamFetcher::class.java))
-                    .createProposedTransactions(proposal, usk, policy)
+                    .createProposedTransactions(proposal, account, seed, policy)
 
                 val call = backend.createCalls().single()
-                assertEquals(policy, call.arguments[2])
+                assertEquals(policy, call.arguments[3])
             }
         }
 
@@ -80,4 +82,8 @@ class TransactionEncoderImplCreateTest {
             saplingParamFetcher = fetcher,
             repository = mock(DerivedDataRepository::class.java)
         )
+
+    private companion object {
+        const val SEED_SIZE = 32
+    }
 }

@@ -18,6 +18,10 @@ sealed class JniTransactionDataRequest {
         val txid: ByteArray
     ) : JniTransactionDataRequest()
 
+    /**
+     * @param isPostQuantum whether the request is for a post-quantum P2SH receiver, whose [address] is the Revision 2
+     * unified address holding only that receiver
+     */
     @Keep
     data class TransactionsInvolvingAddress(
         val address: String,
@@ -26,6 +30,7 @@ sealed class JniTransactionDataRequest {
         val requestAt: Long,
         val txStatusFilter: JniTransactionStatusFilter,
         val outputStatusFilter: JniOutputStatusFilter,
+        val isPostQuantum: Boolean,
     ) : JniTransactionDataRequest() {
         init {
             // We require some of the parameters below to be in the range of unsigned integer, because of the Rust layer

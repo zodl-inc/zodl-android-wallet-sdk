@@ -72,10 +72,10 @@ import kotlin.time.Duration.Companion.seconds
 @OptIn(InternalTestingApi::class)
 class OrchardMigrationSdkImplTest {
     private companion object {
-        /** A chain tip past the testnet NU7 activation (4,465,026) but before NU8: the scheduled lane waits for NU8. */
+        /** A chain tip past the testnet NU7 activation (4,465,026): the migration gate is open. */
         const val POST_NU7_TIP = 4_500_000L
 
-        /** Past the testnet NU8 activation (4,726,000): the migration gate is open. */
+        /** Past the testnet NU8 activation ([TESTNET_NU8_HEIGHT]). */
         const val POST_NU8_TIP = 4_730_000L
 
         /** Well before the activation: scheduled migration is paused, the immediate lane is open. */
@@ -198,7 +198,7 @@ class OrchardMigrationSdkImplTest {
                     account = account,
                     migrationBackend = fakeBackend,
                     defaultSubmitEndpoint = LightWalletEndpoint("localhost", 9067, true),
-                    chainTipEstimator = FixedChainTipEstimator(POST_NU8_TIP),
+                    chainTipEstimator = FixedChainTipEstimator(POST_NU7_TIP),
                     preferenceProviderHolder = FakePreferenceHolder(FakePreferenceProvider()),
                 )
 
@@ -210,18 +210,19 @@ class OrchardMigrationSdkImplTest {
         }
 
     /**
-     * `migrationDustThresholdZatoshi()` is a pure pass-through to the Rust-side
-     * `MIGRATION_DUST_THRESHOLD_ZATOSHI` constant (10,000 zatoshi / 0.0001 ZEC) — no account or
-     * database state involved. This just pins down that the value round-trips through the
-     * typesafe backend unchanged.
+     * `migrationDustThresholdZatoshi()` passes the Rust-side threshold through: two times the
+     * ZIP 317 marginal fee at the wallet's target height (2,000 zatoshi from the fee reduction of
+     * ZIP 2009). The backend needs the wallet database and the network for that height; no
+     * account state is involved. This pins down that the SDK passes its own network and that the
+     * value round-trips through the typesafe backend unchanged.
      */
     @Test
-    fun `migrationDustThresholdZatoshi returns the backend's constant value unchanged`() =
+    fun `migrationDustThresholdZatoshi returns the backend's value for the SDK's network unchanged`() =
         runBlocking {
             val account = AccountUuid.new(ByteArray(16) { it.toByte() })
             val fakeBackend =
                 FakeTypesafeMigrationBackend(
-                    migrationDustThresholdZatoshiResult = 10_000L
+                    migrationDustThresholdZatoshiResult = 2_000L
                 )
             val sdk =
                 OrchardMigrationSdkImpl(
@@ -231,13 +232,14 @@ class OrchardMigrationSdkImplTest {
                     account = account,
                     migrationBackend = fakeBackend,
                     defaultSubmitEndpoint = LightWalletEndpoint("localhost", 9067, true),
-                    chainTipEstimator = FixedChainTipEstimator(POST_NU8_TIP),
+                    chainTipEstimator = FixedChainTipEstimator(POST_NU7_TIP),
                     preferenceProviderHolder = EncryptedPreferenceProvider(fakeAndroidContext()),
                 )
 
             val result = sdk.migrationDustThresholdZatoshi()
 
-            assertEquals(10_000L, result)
+            assertEquals(2_000L, result)
+            assertEquals(ZcashNetwork.Testnet, fakeBackend.lastDustThresholdNetwork)
         }
 
     /**
@@ -262,7 +264,7 @@ class OrchardMigrationSdkImplTest {
                     account = account,
                     migrationBackend = fakeBackend,
                     defaultSubmitEndpoint = LightWalletEndpoint("localhost", 9067, true),
-                    chainTipEstimator = FixedChainTipEstimator(POST_NU8_TIP),
+                    chainTipEstimator = FixedChainTipEstimator(POST_NU7_TIP),
                     preferenceProviderHolder = EncryptedPreferenceProvider(fakeAndroidContext()),
                 )
 
@@ -293,7 +295,7 @@ class OrchardMigrationSdkImplTest {
                     account = account,
                     migrationBackend = fakeBackend,
                     defaultSubmitEndpoint = LightWalletEndpoint("localhost", 9067, true),
-                    chainTipEstimator = FixedChainTipEstimator(POST_NU8_TIP),
+                    chainTipEstimator = FixedChainTipEstimator(POST_NU7_TIP),
                     preferenceProviderHolder = EncryptedPreferenceProvider(fakeAndroidContext()),
                 )
 
@@ -556,7 +558,7 @@ class OrchardMigrationSdkImplTest {
                     migrationBackend = fakeBackend,
                     defaultSubmitEndpoint = LightWalletEndpoint("localhost", 9067, true),
                     // No in-flight mark: the entry guard must fall through to a real send.
-                    chainTipEstimator = FixedChainTipEstimator(POST_NU8_TIP),
+                    chainTipEstimator = FixedChainTipEstimator(POST_NU7_TIP),
                     preferenceProviderHolder = FakePreferenceHolder(FakePreferenceProvider(emptyMap())),
                 )
 
@@ -609,7 +611,7 @@ class OrchardMigrationSdkImplTest {
                     account = account,
                     migrationBackend = fakeBackend,
                     defaultSubmitEndpoint = LightWalletEndpoint("localhost", 9067, true),
-                    chainTipEstimator = FixedChainTipEstimator(POST_NU8_TIP),
+                    chainTipEstimator = FixedChainTipEstimator(POST_NU7_TIP),
                     preferenceProviderHolder = FakePreferenceHolder(FakePreferenceProvider()),
                 )
 
@@ -647,7 +649,7 @@ class OrchardMigrationSdkImplTest {
                     account = account,
                     migrationBackend = fakeBackend,
                     defaultSubmitEndpoint = LightWalletEndpoint("localhost", 9067, true),
-                    chainTipEstimator = FixedChainTipEstimator(POST_NU8_TIP),
+                    chainTipEstimator = FixedChainTipEstimator(POST_NU7_TIP),
                     preferenceProviderHolder = FakePreferenceHolder(FakePreferenceProvider()),
                 )
 
@@ -679,7 +681,7 @@ class OrchardMigrationSdkImplTest {
                     account = account,
                     migrationBackend = fakeBackend,
                     defaultSubmitEndpoint = LightWalletEndpoint("localhost", 9067, true),
-                    chainTipEstimator = FixedChainTipEstimator(POST_NU8_TIP),
+                    chainTipEstimator = FixedChainTipEstimator(POST_NU7_TIP),
                     preferenceProviderHolder = FakePreferenceHolder(FakePreferenceProvider()),
                 )
 
@@ -766,7 +768,7 @@ class OrchardMigrationSdkImplTest {
                     account = account,
                     migrationBackend = fakeBackend,
                     defaultSubmitEndpoint = LightWalletEndpoint("localhost", 9067, true),
-                    chainTipEstimator = FixedChainTipEstimator(POST_NU8_TIP),
+                    chainTipEstimator = FixedChainTipEstimator(POST_NU7_TIP),
                     preferenceProviderHolder = FakePreferenceHolder(prefs),
                 )
 
@@ -860,7 +862,7 @@ class OrchardMigrationSdkImplTest {
                     account = account,
                     migrationBackend = fakeBackend,
                     defaultSubmitEndpoint = LightWalletEndpoint("localhost", 9067, true),
-                    chainTipEstimator = FixedChainTipEstimator(POST_NU8_TIP),
+                    chainTipEstimator = FixedChainTipEstimator(POST_NU7_TIP),
                     preferenceProviderHolder = FakePreferenceHolder(prefs),
                 )
 
@@ -890,7 +892,7 @@ class OrchardMigrationSdkImplTest {
                     account = account,
                     migrationBackend = FakeTypesafeMigrationBackend(),
                     defaultSubmitEndpoint = LightWalletEndpoint("localhost", 9067, true),
-                    chainTipEstimator = FixedChainTipEstimator(POST_NU8_TIP),
+                    chainTipEstimator = FixedChainTipEstimator(POST_NU7_TIP),
                     preferenceProviderHolder = FakePreferenceHolder(prefs),
                 )
 
@@ -928,7 +930,7 @@ class OrchardMigrationSdkImplTest {
                     account = account,
                     migrationBackend = FakeTypesafeMigrationBackend(nextStepResult = longArrayOf(2L, 5L)),
                     defaultSubmitEndpoint = LightWalletEndpoint("localhost", 9067, true),
-                    chainTipEstimator = FixedChainTipEstimator(POST_NU8_TIP),
+                    chainTipEstimator = FixedChainTipEstimator(POST_NU7_TIP),
                     preferenceProviderHolder = FakePreferenceHolder(prefs),
                 )
 
@@ -961,7 +963,7 @@ class OrchardMigrationSdkImplTest {
                     account = account,
                     migrationBackend = fakeBackend,
                     defaultSubmitEndpoint = LightWalletEndpoint("localhost", 9067, true),
-                    chainTipEstimator = FixedChainTipEstimator(POST_NU8_TIP),
+                    chainTipEstimator = FixedChainTipEstimator(POST_NU7_TIP),
                     preferenceProviderHolder = FakePreferenceHolder(FakePreferenceProvider()),
                 )
 
@@ -996,7 +998,7 @@ class OrchardMigrationSdkImplTest {
                     account = account,
                     migrationBackend = fakeBackend,
                     defaultSubmitEndpoint = LightWalletEndpoint("localhost", 9067, true),
-                    chainTipEstimator = FixedChainTipEstimator(POST_NU8_TIP),
+                    chainTipEstimator = FixedChainTipEstimator(POST_NU7_TIP),
                     preferenceProviderHolder = FakePreferenceHolder(FakePreferenceProvider()),
                 )
 
@@ -1023,7 +1025,7 @@ class OrchardMigrationSdkImplTest {
                     account = account,
                     migrationBackend = fakeBackend,
                     defaultSubmitEndpoint = LightWalletEndpoint("localhost", 9067, true),
-                    chainTipEstimator = FixedChainTipEstimator(POST_NU8_TIP),
+                    chainTipEstimator = FixedChainTipEstimator(POST_NU7_TIP),
                     preferenceProviderHolder = FakePreferenceHolder(FakePreferenceProvider()),
                 )
 
@@ -1047,7 +1049,7 @@ class OrchardMigrationSdkImplTest {
                     account = account,
                     migrationBackend = fakeBackend,
                     defaultSubmitEndpoint = LightWalletEndpoint("localhost", 9067, true),
-                    chainTipEstimator = FixedChainTipEstimator(POST_NU8_TIP),
+                    chainTipEstimator = FixedChainTipEstimator(POST_NU7_TIP),
                     preferenceProviderHolder = FakePreferenceHolder(FakePreferenceProvider()),
                 )
 
@@ -1222,7 +1224,7 @@ class OrchardMigrationSdkImplTest {
         account: AccountUuid,
         fakeBackend: FakeTypesafeMigrationBackend,
         broadcaster: MigrationTransactionBroadcaster,
-        tip: Long = POST_NU8_TIP,
+        tip: Long = POST_NU7_TIP,
         walletTip: Long = tip,
     ): OrchardMigrationSdkImpl =
         OrchardMigrationSdkImpl(
@@ -1235,7 +1237,7 @@ class OrchardMigrationSdkImplTest {
             chainTipEstimator = FixedChainTipEstimator(tip, walletTip),
             preferenceProviderHolder = FakePreferenceHolder(FakePreferenceProvider(emptyMap())),
             broadcaster = broadcaster,
-            branchIdForHeight = consensusBranchIdTable(ZcashNetwork.Testnet),
+            submittability = fakeSubmittability(ZcashNetwork.Testnet),
         )
 
     // ── NU7 migration gate ────────────────────────────────────────────────────
@@ -1255,11 +1257,7 @@ class OrchardMigrationSdkImplTest {
     fun migrationAvailability_follows_the_gate_phase() =
         runBlocking {
             val nu7 = 4_465_026L
-            assertEquals(MigrationAvailability.Available, gatedSdk(POST_NU8_TIP).migrationAvailability())
-            val betweenNu7AndNu8 = gatedSdk(POST_NU7_TIP).migrationAvailability()
-            assertEquals(MigrationAvailability.PausedUntilNetworkUpgrade(4_726_000L), betweenNu7AndNu8)
-            assertTrue(betweenNu7AndNu8.isImmediateLaneAvailable)
-            assertFalse(betweenNu7AndNu8.isScheduledLaneAvailable)
+            assertEquals(MigrationAvailability.Available, gatedSdk(POST_NU7_TIP).migrationAvailability())
             val paused = gatedSdk(PAUSED_TIP).migrationAvailability()
             assertEquals(MigrationAvailability.PausedUntilNetworkUpgrade(nu7), paused)
             assertTrue(paused.isImmediateLaneAvailable)
@@ -1344,13 +1342,13 @@ class OrchardMigrationSdkImplTest {
     @Test
     fun an_unknown_chain_tip_is_not_reported_as_a_pause_for_the_upgrade() =
         runBlocking {
-            val sdk = gatedSdk(tip = POST_NU8_TIP)
+            val sdk = gatedSdk(tip = POST_NU7_TIP)
             val unreadable =
                 sdkWith(
                     AccountUuid.new(ByteArray(16) { it.toByte() }),
                     FakeTypesafeMigrationBackend(),
                     GatedBroadcaster(),
-                    tip = POST_NU8_TIP,
+                    tip = POST_NU7_TIP,
                     walletTip = -1L
                 )
             // The clock says the upgrade has happened, but the wallet's tip is unreadable: the lane is closed for that
@@ -1388,13 +1386,13 @@ class OrchardMigrationSdkImplTest {
             interrupted.upgradeVerdictResult = 1
             assertEquals(
                 MigrationAdvanceStep.InterruptedByNetworkUpgrade(4_465_026L),
-                gatedSdk(POST_NU8_TIP, interrupted).nextStep()?.step
+                gatedSdk(POST_NU7_TIP, interrupted).nextStep()?.step
             )
             val awaiting = FakeTypesafeMigrationBackend(nextStepResult = longArrayOf(3L, 4L))
             awaiting.upgradeVerdictResult = 2
-            assertEquals(MigrationAdvanceStep.Reevaluate, gatedSdk(POST_NU8_TIP, awaiting).nextStep()?.step)
+            assertEquals(MigrationAdvanceStep.Reevaluate, gatedSdk(POST_NU7_TIP, awaiting).nextStep()?.step)
             val clear = FakeTypesafeMigrationBackend(nextStepResult = longArrayOf(4L, -1L))
-            assertEquals(MigrationAdvanceStep.Complete, gatedSdk(POST_NU8_TIP, clear).nextStep()?.step)
+            assertEquals(MigrationAdvanceStep.Complete, gatedSdk(POST_NU7_TIP, clear).nextStep()?.step)
         }
 
     @Test
@@ -1402,9 +1400,9 @@ class OrchardMigrationSdkImplTest {
         runBlocking {
             val backend = FakeTypesafeMigrationBackend(nextStepResult = longArrayOf(3L, 4L))
             backend.upgradeVerdictResult = 1
-            backend.upgradeVerdictActivation = 4_726_000L
+            backend.upgradeVerdictActivation = TESTNET_NU8_HEIGHT
             assertEquals(
-                MigrationAdvanceStep.InterruptedByNetworkUpgrade(4_726_000L),
+                MigrationAdvanceStep.InterruptedByNetworkUpgrade(TESTNET_NU8_HEIGHT),
                 gatedSdk(POST_NU8_TIP, backend).nextStep()?.step
             )
         }
@@ -1439,10 +1437,7 @@ class OrchardMigrationSdkImplTest {
             assertEquals(MigrationAdvanceStep.Waiting, gatedSdk(NEAR_ACTIVATION_TIP, waiting).nextStep()?.step)
         }
 
-    private fun rawTransaction(branchId: Long): ByteArray {
-        fun le(value: Long) = ByteArray(4) { i -> ((value shr (8 * i)) and 0xFF).toByte() }
-        return le(0x8000_0005L) + le(0x26A7_270AL) + le(branchId) + le(0L) + le(0L) + ByteArray(16)
-    }
+    private fun rawTransaction(branchId: Long): ByteArray = fakeRawTransaction(branchId)
 
     @Test
     fun the_gate_is_judged_at_the_wallets_own_tip_and_not_at_the_clock() =
@@ -1453,7 +1448,7 @@ class OrchardMigrationSdkImplTest {
                     account,
                     FakeTypesafeMigrationBackend(),
                     GatedBroadcaster(),
-                    tip = POST_NU8_TIP,
+                    tip = POST_NU7_TIP,
                     walletTip = PAUSED_TIP,
                 )
             assertEquals(MigrationAvailability.PausedUntilNetworkUpgrade(4_465_026L), behind.migrationAvailability())
@@ -1463,7 +1458,7 @@ class OrchardMigrationSdkImplTest {
                     FakeTypesafeMigrationBackend(),
                     GatedBroadcaster(),
                     tip = PAUSED_TIP,
-                    walletTip = POST_NU8_TIP,
+                    walletTip = POST_NU7_TIP,
                 )
             assertEquals(MigrationAvailability.Available, caughtUp.migrationAvailability())
         }
@@ -1474,7 +1469,7 @@ class OrchardMigrationSdkImplTest {
             val account = AccountUuid.new(ByteArray(16) { it.toByte() })
             val backend = FakeTypesafeMigrationBackend(nextStepResult = longArrayOf(4L, -1L))
             backend.upgradeVerdictResult = 1
-            val behind = sdkWith(account, backend, GatedBroadcaster(), tip = POST_NU8_TIP, walletTip = PAUSED_TIP)
+            val behind = sdkWith(account, backend, GatedBroadcaster(), tip = POST_NU7_TIP, walletTip = PAUSED_TIP)
             assertEquals(MigrationAdvanceStep.Complete, behind.nextStep()?.step)
             assertEquals(0, backend.upgradeVerdictCallCount)
         }
@@ -1484,7 +1479,7 @@ class OrchardMigrationSdkImplTest {
         runBlocking {
             val backend = FakeTypesafeMigrationBackend(nextStepResult = longArrayOf(3L, 4L))
             backend.upgradeVerdictResult = 1
-            val sdk = gatedSdk(POST_NU8_TIP, backend)
+            val sdk = gatedSdk(POST_NU7_TIP, backend)
             try {
                 sdk.setMigrationNetworkUpgradeGateBypass(true)
                 assertEquals(
@@ -1510,12 +1505,12 @@ class OrchardMigrationSdkImplTest {
                     rawTransaction = rawTransaction(ConsensusBranchId.NU6_3.id),
                 )
             val broadcaster = GatedBroadcaster()
-            val sdk = sdkWith(AccountUuid.new(ByteArray(16) { it.toByte() }), backend, broadcaster, tip = POST_NU8_TIP)
+            val sdk = sdkWith(AccountUuid.new(ByteArray(16) { it.toByte() }), backend, broadcaster, tip = POST_NU7_TIP)
             val outcome = sdk.executeNextPendingTransfer(NetworkPrivacyOptions(useTor = false), useEstimatedTip = false)
             assertEquals(TransferAttemptOutcome.Executed(TransferResult.InvalidNote), outcome)
             assertEquals(0, broadcaster.callCount, "a refused transaction must not be sent")
             assertEquals(4, backend.lastResultTag, "recorded for re-evaluation, not as a terminal expiry")
-            assertEquals(POST_NU8_TIP, backend.lastObservedTip)
+            assertEquals(POST_NU7_TIP, backend.lastObservedTip)
         }
 
     @Test
@@ -1537,7 +1532,7 @@ class OrchardMigrationSdkImplTest {
                     AccountUuid.new(ByteArray(16) { it.toByte() }),
                     backend,
                     broadcaster,
-                    tip = POST_NU8_TIP,
+                    tip = POST_NU7_TIP,
                     walletTip = NEAR_ACTIVATION_TIP,
                 )
             sdk.executeNextPendingTransfer(NetworkPrivacyOptions(useTor = false), useEstimatedTip = false)
@@ -1721,8 +1716,10 @@ class OrchardMigrationSdkImplTest {
         // executeNextPendingTransfer_entry_guard_record_survives_caller_cancellation).
         private val onRecordTransferResultEntered: CompletableDeferred<Unit>? = null,
         private val recordTransferResultGate: CompletableDeferred<Unit>? = null,
-        // The raw transaction extractBroadcastTx hands back. The default is too short to read, so the
-        // submission check cannot judge it and lets it through.
+        /**
+         * The raw transaction extractBroadcastTx hands back. The default is no fakeRawTransaction, so the
+         * submission check cannot judge it and lets it through.
+         */
         private val rawTransaction: ByteArray = ByteArray(4) { it.toByte() }
     ) : TypesafeMigrationBackend {
         var proposeImmediateSendMaxCalled = false
@@ -1751,7 +1748,15 @@ class OrchardMigrationSdkImplTest {
         // that wasOverdue is derived from nextDueTransfer's own result (Task 4's collapse).
         var hasOverdueTransfersCallCount = 0
 
-        override suspend fun migrationDustThresholdZatoshi(): Long = migrationDustThresholdZatoshiResult
+        var lastDustThresholdNetwork: ZcashNetwork? = null
+
+        override suspend fun migrationDustThresholdZatoshi(
+            dbDataPath: String,
+            network: ZcashNetwork
+        ): Long {
+            lastDustThresholdNetwork = network
+            return migrationDustThresholdZatoshiResult
+        }
 
         override suspend fun migratableOrchardTotal(
             dbDataPath: String,
@@ -1807,7 +1812,7 @@ class OrchardMigrationSdkImplTest {
         }
 
         var upgradeVerdictResult = 0
-        var upgradeVerdictActivation = 4_465_026L
+        var upgradeVerdictActivation = TESTNET_NU7_HEIGHT
         var upgradeVerdictCallCount = 0
 
         override suspend fun migrationUpgradeVerdict(
@@ -2056,6 +2061,7 @@ class OrchardMigrationSdkImplTest {
         ): JniKeystoneBatchDecodeResult = error("Unused")
 
         override suspend fun applyKeystoneBatchSignatures(
+            network: ZcashNetwork,
             splitUnsignedPczt: ByteArray?,
             transferUnsignedPczts: Array<ByteArray>,
             batchSignResponse: ByteArray

@@ -5,9 +5,12 @@ package com.zodl.slipstream.internal.spend
 import cash.z.ecc.android.sdk.exception.PcztException
 import cash.z.ecc.android.sdk.exception.TransactionEncoderException
 import cash.z.ecc.android.sdk.internal.Backend
+import cash.z.ecc.android.sdk.internal.ext.asSeedSpendException
 import cash.z.ecc.android.sdk.internal.ext.clearContents
 import cash.z.ecc.android.sdk.internal.ext.requireSingleStepForPczt
 import cash.z.ecc.android.sdk.internal.ext.toProposalException
+import cash.z.ecc.android.sdk.internal.ext.toTPQMoveException
+import cash.z.ecc.android.sdk.internal.jni.SeedSpendException
 import cash.z.ecc.android.sdk.internal.transaction.MigrationTransactionMarks
 import cash.z.ecc.android.sdk.internal.transaction.submitTransaction
 import cash.z.ecc.android.sdk.model.Account
@@ -21,7 +24,6 @@ import cash.z.ecc.android.sdk.model.RecipientAddress
 import cash.z.ecc.android.sdk.model.SdkFlags
 import cash.z.ecc.android.sdk.model.TransactionSizeBound
 import cash.z.ecc.android.sdk.model.TransactionSubmitResult
-import cash.z.ecc.android.sdk.model.UnifiedSpendingKey
 import cash.z.ecc.android.sdk.model.Zatoshi
 import cash.z.ecc.android.sdk.model.ZcashNetwork
 import cash.z.ecc.android.sdk.model.toBackendEncoding
@@ -63,12 +65,39 @@ internal class SlipstreamSpendService(
     /** The wallet's migration marks (see [MigrationTransactionMarks]); in memory by default (tests). */
     private val migrationMarks: MigrationTransactionMarks = MigrationTransactionMarks(null, "")
 ) {
+    /**
+     * Proposes the move of [sources], already validated and encoded as [draws] (see `toJniTPQMoveDraws`), to
+     * [account]'s own post-quantum receiver, with the same backend call and failure mapping as
+     * `SdkSynchronizer.proposeTPQMigration`.
+     */
+    suspend fun proposeTPQMove(
+        account: Account,
+        draws: LongArray
+    ): Proposal =
+        runCatchingCancellable {
+            Proposal.fromUnsafe(backend.proposeTPQMove(account.accountUuid.value, draws))
+        }.getOrElse {
+            throw it.toTPQMoveException()
+        }
+
+    /** The fee of the move [proposeTPQMove] would build for the same [draws], with the same failure mapping. */
+    suspend fun quoteTPQMoveFee(
+        account: Account,
+        draws: LongArray
+    ): Zatoshi =
+        runCatchingCancellable {
+            Zatoshi(backend.getTPQMoveFee(account.accountUuid.value, draws))
+        }.getOrElse {
+            throw it.toTPQMoveException()
+        }
+
     @Throws(
         TransactionEncoderException.InsufficientFundsException::class,
         TransactionEncoderException.ProposalTooLargeException::class,
         TransactionEncoderException.ProposalSyncRequiredException::class,
         TransactionEncoderException.ProposalRecipientCannotReceiveMemoException::class,
         TransactionEncoderException.ProposalUnsupportedRecipientException::class,
+        TransactionEncoderException.ProposalInvalidAmountException::class,
         TransactionEncoderException.ProposalFromParametersException::class
     )
     suspend fun proposeTransfer(
@@ -105,6 +134,7 @@ internal class SlipstreamSpendService(
         TransactionEncoderException.ProposalSyncRequiredException::class,
         TransactionEncoderException.ProposalRecipientCannotReceiveMemoException::class,
         TransactionEncoderException.ProposalUnsupportedRecipientException::class,
+        TransactionEncoderException.ProposalInvalidAmountException::class,
         TransactionEncoderException.ProposalFromParametersException::class
     )
     suspend fun proposeSendMax(
@@ -132,6 +162,7 @@ internal class SlipstreamSpendService(
         TransactionEncoderException.ProposalSyncRequiredException::class,
         TransactionEncoderException.ProposalRecipientCannotReceiveMemoException::class,
         TransactionEncoderException.ProposalUnsupportedRecipientException::class,
+        TransactionEncoderException.ProposalInvalidAmountException::class,
         TransactionEncoderException.ProposalFromUriException::class
     )
     suspend fun proposeFulfillingPaymentUri(
@@ -172,6 +203,7 @@ internal class SlipstreamSpendService(
      */
     @Throws(
         TransactionEncoderException.InsufficientFundsException::class,
+        TransactionEncoderException.ProposalTooLargeException::class,
         TransactionEncoderException.ProposalFromParametersException::class
     )
     suspend fun proposeOrchardToIronwoodMigration(account: Account): Proposal =
@@ -191,23 +223,27 @@ internal class SlipstreamSpendService(
      */
     fun createProposedTransactions(
         proposal: Proposal,
-        usk: UnifiedSpendingKey,
+        account: Account,
+        seed: FirstClassByteArray,
         ovkPolicy: OvkPolicy = OvkPolicy.Sender,
         sizeBound: TransactionSizeBound = TransactionSizeBound.CONSENSUS
     ): Flow<TransactionSubmitResult> =
         flow {
             ensureSaplingParamsFor(backend, proposal, ensureSaplingParams)
-            val uskBytes = usk.copyBytes()
+            val seedBytes = seed.byteArray.copyOf()
             val txIds =
                 try {
                     backend.createProposedTransactions(
                         proposal.toUnsafe(),
-                        uskBytes,
+                        account.accountUuid.value,
+                        seedBytes,
                         discardOvk = ovkPolicy == OvkPolicy.Discard,
                         sizeBound = sizeBound.toBackendEncoding()
                     )
+                } catch (e: SeedSpendException) {
+                    throw e.asSeedSpendException() ?: e
                 } finally {
-                    uskBytes.clearContents()
+                    seedBytes.clearContents()
                 }
             // Marked here, before any submit: the transactions are already in the wallet database, so a resubmission
             // pass may answer for them while this flow is still submitting, or after the submit threw. A mark made
@@ -219,7 +255,15 @@ internal class SlipstreamSpendService(
             engine.notifyTxChange()
             for (txId in txIds) {
                 val txIdBytes = FirstClassByteArray(txId)
-                emit(walletClient.submitTransaction(readRawTransaction(txIdBytes), txIdBytes, sdkFlags, network, walletTip))
+                emit(
+                    walletClient.submitTransaction(
+                        readRawTransaction(txIdBytes),
+                        txIdBytes,
+                        sdkFlags,
+                        network,
+                        walletTip = walletTip
+                    )
+                )
             }
             engine.notifyTxChange()
         }
@@ -257,7 +301,15 @@ internal class SlipstreamSpendService(
             val txId = backend.extractAndStoreTxFromPczt(pcztWithProofs.toByteArray(), pcztWithSignatures.toByteArray())
             engine.notifyTxChange()
             val txIdBytes = FirstClassByteArray(txId)
-            emit(walletClient.submitTransaction(readRawTransaction(txIdBytes), txIdBytes, sdkFlags, network, walletTip))
+            emit(
+                walletClient.submitTransaction(
+                    readRawTransaction(txIdBytes),
+                    txIdBytes,
+                    sdkFlags,
+                    network,
+                    walletTip = walletTip
+                )
+            )
             engine.notifyTxChange()
         }
 

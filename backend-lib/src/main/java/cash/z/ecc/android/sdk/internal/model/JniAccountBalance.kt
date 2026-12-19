@@ -32,7 +32,19 @@ import cash.z.ecc.android.sdk.internal.jni.JNI_ACCOUNT_UUID_BYTES_SIZE
  * @param ironwoodLockedBalance The value in the account of Ironwood notes the wallet sees
  *        as committed to be spent by a transaction proposal or PCZT.
  * @param unshieldedBalance The total account balance in the transparent pool,
- *        including unconfirmed funds, that must be shielded before use.
+ *        including unconfirmed funds, that must be shielded before use. It leaves out the
+ *        funds at the account's post-quantum transparent receivers, which the two
+ *        `tpq` values report.
+ * @param unshieldedSpendable The part of [unshieldedBalance] that has the confirmations a
+ *        payment requires, is unlocked and is mature, which a post-quantum move can spend.
+ * @param tpqSpendable The value at the account's post-quantum transparent
+ *        receivers that a payment can select: unlocked coins with the confirmations the
+ *        policy requires of them, at a receiver whose spending key the wallet holds. Change,
+ *        such as the coin a Quantum Safe move pays the account itself (its transaction spends
+ *        an output of the receiving account), needs the trusted count (3); a coin received
+ *        from someone else needs the untrusted count (10).
+ * @param tpqPending The rest of the value at the account's post-quantum transparent
+ *        receivers, which is not spendable yet.
  * @throws IllegalArgumentException if the values are inconsistent.
  */
 @Keep
@@ -52,6 +64,9 @@ class JniAccountBalance(
     val ironwoodValuePending: Long,
     val ironwoodLockedBalance: Long,
     val unshieldedBalance: Long,
+    val unshieldedSpendable: Long,
+    val tpqSpendable: Long,
+    val tpqPending: Long,
 ) {
     init {
         require(accountUuid.size == JNI_ACCOUNT_UUID_BYTES_SIZE) {
@@ -95,6 +110,18 @@ class JniAccountBalance(
         }
         require(unshieldedBalance >= MIN_INCLUSIVE) {
             "Unshielded balance $unshieldedBalance must by equal or above $MIN_INCLUSIVE"
+        }
+        require(unshieldedSpendable >= MIN_INCLUSIVE) {
+            "Unshielded spendable $unshieldedSpendable must by equal or above $MIN_INCLUSIVE"
+        }
+        require(unshieldedSpendable <= unshieldedBalance) {
+            "Unshielded spendable $unshieldedSpendable must not exceed the unshielded balance $unshieldedBalance"
+        }
+        require(tpqSpendable >= MIN_INCLUSIVE) {
+            "PQ transparent spendable $tpqSpendable must by equal or above $MIN_INCLUSIVE"
+        }
+        require(tpqPending >= MIN_INCLUSIVE) {
+            "PQ transparent pending $tpqPending must by equal or above $MIN_INCLUSIVE"
         }
     }
 

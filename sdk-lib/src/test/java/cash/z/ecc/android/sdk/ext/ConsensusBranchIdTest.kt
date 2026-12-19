@@ -1,5 +1,6 @@
 package cash.z.ecc.android.sdk.ext
 
+import cash.z.ecc.android.sdk.model.ZcashNetwork
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
@@ -23,7 +24,7 @@ class ConsensusBranchIdTest {
         assertEquals(ConsensusBranchId.NU8, ConsensusBranchId.fromHex("42E13092"))
         assertEquals(ConsensusBranchId.NU8, ConsensusBranchId.fromName("nu8"))
         assertEquals("NU8", ConsensusBranchId.NU8.toString())
-        assertEquals(0x42E1_3092L, ConsensusBranchId.NU8.id)
+        assertEquals(ZcashNetwork.NU8_CONSENSUS_BRANCH_ID.toLong(), ConsensusBranchId.NU8.id)
         assertTrue(ConsensusBranchId.NU8.ordinal > ConsensusBranchId.NU7.ordinal)
     }
 

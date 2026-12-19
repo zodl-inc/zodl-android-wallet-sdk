@@ -4,24 +4,25 @@
 //!
 //! They pin the behaviour both lanes have on `main`, so that no change to the user's Send Max
 //! (`crate::send_max`) or to proposal error classification (`crate::proposal_error`) reaches
-//! a migration: each lane keeps its own spend mode and gate, is not refused for size when
-//! proposed, and reports failures as its own untyped `anyhow` text, never as a
-//! [`ProposalRejection`].
+//! a migration: each lane keeps its own spend mode and gate, and reports failures as its own
+//! untyped `anyhow` text. The one exception is a sweep no block could hold: since
+//! zcash/librustzcash#3737 upstream refuses one when proposing it, over the block's size or, from
+//! NU7, over a ZIP 218 shielded action limit, and both lanes report that as
+//! [`ProposalRejection::TransactionTooLarge`], so that it reaches Kotlin as the typed "too large"
+//! exception an ordinary send gets.
 
 use std::collections::BTreeSet;
 
 use zcash_address::ZcashAddress;
-use zcash_client_backend::{
-    data_api::{Account as _, testing::TestBuilder},
-    proposal::ProposalError,
-};
+use zcash_client_backend::data_api::{Account as _, testing::TestBuilder};
 use zcash_protocol::{ShieldedPool, consensus::Parameters, local_consensus::LocalNetwork};
 
 use crate::proposal_error::ProposalRejection;
 use crate::send_max::tests::{
-    CONFIRMATIONS, NOTE_VALUE, Received, TestProposal, TestWallet, ironwood_active_network,
-    mine_empty_blocks, receive, scan_from, spent_notes, spent_pools, unscanned_wallet, wallet_with,
-    wallet_with_orchard_notes_on, wallet_with_too_many_notes_on,
+    CONFIRMATIONS, NOTE_VALUE, OVER_THE_ACTION_LIMIT, Received, TestProposal, TestWallet,
+    ironwood_active_network, mine_empty_blocks, nu8_network, receive, scan_from, spent_notes,
+    spent_pools, unscanned_wallet, wallet_with, wallet_with_orchard_notes_on,
+    wallet_with_too_many_notes_on,
 };
 
 /// The default test network, on which NU6.3 (Ironwood) is not active.
@@ -43,7 +44,8 @@ fn propose_engine(st: &mut TestWallet) -> anyhow::Result<TestProposal> {
 
 /// The account's own internal Orchard receiver, which both lanes pay.
 fn own_internal_receiver(st: &TestWallet) -> ZcashAddress {
-    let fvk = orchard::keys::FullViewingKey::from(st.test_account().unwrap().usk().orchard());
+    let fvk =
+        orchard::keys::FullViewingKey::from(st.test_account().unwrap().usk().orchard().unwrap());
     zcash_client_backend::address::Receiver::Orchard(
         fvk.address_at(0u32, orchard::keys::Scope::Internal),
     )
@@ -71,6 +73,16 @@ fn assert_untyped(error: &anyhow::Error, prefix: &str) {
         error.downcast_ref::<ProposalRejection>().is_none(),
         "a migration error must not be a classified ProposalRejection: {error:?}"
     );
+}
+
+/// Asserts that `error` is the typed [`ProposalRejection::TransactionTooLarge`], which the JNI
+/// entry point throws as the `transaction_too_large` rejection.
+fn assert_too_large(error: &anyhow::Error) {
+    let rejection = error
+        .downcast_ref::<ProposalRejection>()
+        .unwrap_or_else(|| panic!("expected a typed rejection, got {error:?}"));
+    assert_eq!(rejection, &ProposalRejection::TransactionTooLarge);
+    assert_eq!(rejection.rejection_reason(), Some("transaction_too_large"));
 }
 
 /// A wallet on `network` with one spendable Orchard note, then one Orchard and one Sapling note
@@ -117,20 +129,27 @@ fn immediate_lane_proposes_before_nu6_3() {
     );
 }
 
-/// The immediate lane is not refused for size when proposed: a sweep of more notes than fit
-/// in a block still proposes (it fails only when its transaction is built).
+/// A sweep of more notes than fit in a block is refused when proposed: since
+/// zcash/librustzcash#3737 `propose_send_max_transfer` checks the transaction size itself. The
+/// immediate lane reports the refusal as the typed "too large" rejection.
 #[test]
-fn immediate_lane_has_no_proposal_time_size_gate() {
+fn immediate_lane_refuses_a_sweep_too_large_for_a_block() {
     let mut st = wallet_with_too_many_notes_on(PRE_NU6_3);
 
-    let proposal = propose_immediate(&mut st).expect("no proposal-time size gate");
+    let error = propose_immediate(&mut st).expect_err("the sweep exceeds the block size");
 
-    // The error the build step reports, which reaches Kotlin as main's
-    // `TransactionNotCreatedException` (see `TransactionEncoderImplAnchorNotFoundTest`).
-    assert!(matches!(
-        proposal.check_transaction_size(),
-        Err(ProposalError::TransactionTooLarge { .. })
-    ));
+    assert_too_large(&error);
+}
+
+/// From NU7 a sweep over a ZIP 218 shielded action limit is refused when proposed, although it
+/// fits in a block, and the immediate lane reports it as the typed "too large" rejection too.
+#[test]
+fn immediate_lane_refuses_a_sweep_over_a_zip_218_action_limit() {
+    let mut st = wallet_with_orchard_notes_on(nu8_network(), OVER_THE_ACTION_LIMIT);
+
+    let error = propose_immediate(&mut st).expect_err("the sweep exceeds an action limit");
+
+    assert_too_large(&error);
 }
 
 /// Nothing spendable: the immediate lane's own `Debug`-formatted text, not a typed rejection.
@@ -180,19 +199,26 @@ fn engine_lane_is_gated_on_nu6_3() {
     assert!(error.downcast_ref::<ProposalRejection>().is_none());
 }
 
-/// The engine lane is not refused for size when proposed either.
+/// The engine lane refuses a sweep too large for a block when proposed as well, as the typed
+/// "too large" rejection.
 #[test]
-fn engine_lane_has_no_proposal_time_size_gate() {
+fn engine_lane_refuses_a_sweep_too_large_for_a_block() {
     let mut st = wallet_with_too_many_notes_on(ironwood_active_network());
 
-    let proposal = propose_engine(&mut st).expect("no proposal-time size gate");
+    let error = propose_engine(&mut st).expect_err("the sweep exceeds the block size");
 
-    // The error the build step reports, which reaches Kotlin as main's
-    // `TransactionNotCreatedException` (see `TransactionEncoderImplAnchorNotFoundTest`).
-    assert!(matches!(
-        proposal.check_transaction_size(),
-        Err(ProposalError::TransactionTooLarge { .. })
-    ));
+    assert_too_large(&error);
+}
+
+/// From NU7 the engine lane refuses a sweep over a ZIP 218 shielded action limit as the typed
+/// "too large" rejection.
+#[test]
+fn engine_lane_refuses_a_sweep_over_a_zip_218_action_limit() {
+    let mut st = wallet_with_orchard_notes_on(nu8_network(), OVER_THE_ACTION_LIMIT);
+
+    let error = propose_engine(&mut st).expect_err("the sweep exceeds an action limit");
+
+    assert_too_large(&error);
 }
 
 /// Nothing spendable: the engine lane's own `Display`-formatted text, not a typed rejection.

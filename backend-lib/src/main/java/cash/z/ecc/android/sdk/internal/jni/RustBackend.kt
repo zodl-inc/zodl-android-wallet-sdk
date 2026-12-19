@@ -10,6 +10,7 @@ import cash.z.ecc.android.sdk.internal.model.JniAccount
 import cash.z.ecc.android.sdk.internal.model.JniAccountKeyOverlap
 import cash.z.ecc.android.sdk.internal.model.JniAccountUsk
 import cash.z.ecc.android.sdk.internal.model.JniBlockMeta
+import cash.z.ecc.android.sdk.internal.model.JniQuantumSafeConditions
 import cash.z.ecc.android.sdk.internal.model.JniRewindResult
 import cash.z.ecc.android.sdk.internal.model.JniScanRange
 import cash.z.ecc.android.sdk.internal.model.JniScanSummary
@@ -29,7 +30,7 @@ import java.io.File
  * not be called directly by code outside of the SDK. Instead, one of the higher-level components
  * should be used such as WalletCoordinator.kt or CompactBlockProcessor.kt.
  */
-@Suppress("TooManyFunctions")
+@Suppress("TooManyFunctions", "LargeClass")
 class RustBackend private constructor(
     override val networkId: Int,
     override val dataDbFile: File,
@@ -200,6 +201,68 @@ class RustBackend private constructor(
                 dataDbFile.absolutePath,
                 networkId,
                 accountUuid,
+            )
+        }
+
+    override suspend fun getQuantumSafeConditions(accountUuid: ByteArray) =
+        withContext(SdkDispatchers.DATABASE_IO) {
+            quantumSafeConditions(
+                dataDbFile.absolutePath,
+                accountUuid,
+                networkId = networkId
+            )
+        }
+
+    /**
+     * Runs on [SdkDispatchers.DATABASE_IO], a single thread, so every other database call of the SDK waits while
+     * the receivers are derived.
+     */
+    override suspend fun provisionTPQReceivers(
+        accountUuid: ByteArray,
+        seed: ByteArray
+    ) = withContext(SdkDispatchers.DATABASE_IO) {
+        provisionTPQReceivers(
+            dataDbFile.absolutePath,
+            accountUuid,
+            seed,
+            networkId = networkId
+        )
+    }
+
+    override suspend fun getTPQAddress(accountUuid: ByteArray) =
+        withContext(SdkDispatchers.DATABASE_IO) {
+            getTPQAddress(
+                dataDbFile.absolutePath,
+                accountUuid,
+                networkId = networkId
+            )
+        }
+
+    override suspend fun proposeTPQMove(
+        accountUuid: ByteArray,
+        draws: LongArray
+    ): ProposalUnsafe =
+        withContext(SdkDispatchers.DATABASE_IO) {
+            ProposalUnsafe.parse(
+                proposeTPQMove(
+                    dataDbFile.absolutePath,
+                    accountUuid,
+                    draws,
+                    networkId = networkId
+                )
+            )
+        }
+
+    override suspend fun getTPQMoveFee(
+        accountUuid: ByteArray,
+        draws: LongArray
+    ): Long =
+        withContext(SdkDispatchers.DATABASE_IO) {
+            getTPQMoveFee(
+                dataDbFile.absolutePath,
+                accountUuid,
+                draws,
+                networkId = networkId
             )
         }
 
@@ -445,6 +508,26 @@ class RustBackend private constructor(
             ).asList()
         }
 
+    override suspend fun orderTransactionsForStorage(
+        txs: List<ByteArray>,
+        minedHeights: LongArray
+    ): IntArray = orderTransactionsForStorage(txs.toTypedArray(), minedHeights)
+
+    override suspend fun notifyTPQHistoryChecked(
+        lookupAddress: String,
+        startHeight: Long,
+        endHeight: Long
+    ): Boolean =
+        withContext(SdkDispatchers.DATABASE_IO) {
+            notifyTPQHistoryChecked(
+                dataDbFile.absolutePath,
+                lookupAddress,
+                startHeight,
+                endHeight,
+                networkId = networkId
+            )
+        }
+
     override suspend fun fixWitnesses() =
         withContext(SdkDispatchers.DATABASE_IO) {
             fixWitnesses(
@@ -557,7 +640,8 @@ class RustBackend private constructor(
 
     override suspend fun createProposedTransactions(
         proposal: ProposalUnsafe,
-        unifiedSpendingKey: ByteArray,
+        accountUuid: ByteArray,
+        seed: ByteArray,
         discardOvk: Boolean,
         sizeBound: LongArray?
     ): List<ByteArray> =
@@ -565,7 +649,8 @@ class RustBackend private constructor(
             createProposedTransactions(
                 dataDbFile.absolutePath,
                 proposal.toByteArray(),
-                unifiedSpendingKey,
+                accountUuid,
+                seed,
                 spendParamsPath = saplingSpendFile.absolutePath,
                 outputParamsPath = saplingOutputFile.absolutePath,
                 discardOvk = discardOvk,
@@ -676,6 +761,10 @@ class RustBackend private constructor(
 
     override fun isValidTexAddr(addr: String) = isValidTexAddress(addr, networkId = networkId)
 
+    override fun isTPQAddr(addr: String) = isTPQAddress(addr, networkId = networkId)
+
+    override fun canReceiveMemo(addr: String) = canReceiveMemo(addr, networkId = networkId)
+
     override fun getBranchIdForHeight(height: Long): Long = consensusBranchIdForHeight(height, networkId)
 
     /**
@@ -734,6 +823,35 @@ class RustBackend private constructor(
             requireValidHeight(height, "height")
             return branchIdForHeight(height, networkId = networkId)
         }
+
+        /**
+         * Whether the serialized transaction [rawTx] can still be mined in the block at [nextHeight] on the network
+         * [networkId], read and judged by the linked librustzcash: `0` it can, `1` it was built for another consensus
+         * branch than that block's, `2` it has expired by then, or `-1` when it cannot be judged (the bytes are not a
+         * transaction librustzcash can read, or the network is unknown). The transaction's own version decides where
+         * its branch ID and expiry height are, so a v7 transaction is read by its ZIP 248 layout. It needs no wallet,
+         * only the loaded library ([loadLibrary]); without it the call throws.
+         */
+        fun checkTransactionSubmittable(
+            rawTx: ByteArray,
+            nextHeight: Long,
+            networkId: Int
+        ): Int {
+            requireValidHeight(nextHeight, "nextHeight")
+            return transactionSubmittability(rawTx, nextHeight, networkId = networkId)
+        }
+
+        /**
+         * The activation height of the network upgrade [upgrade] on the network [networkId], by the consensus rules
+         * of the linked librustzcash, or null when the upgrade has no activation height on that network. [upgrade]
+         * selects the upgrade by the code `parse_network_upgrade` in the Rust layer reads. It needs no wallet, only
+         * the loaded library ([loadLibrary]); without it, or for a network or upgrade the Rust layer does not know,
+         * the call throws.
+         */
+        fun networkUpgradeActivationHeight(
+            networkId: Int,
+            upgrade: Int
+        ): Long? = activationHeight(networkId = networkId, upgrade = upgrade).takeIf { it >= 0 }
 
         /**
          * Loads the library and initializes path variables. Although it is best to only call this
@@ -858,6 +976,44 @@ class RustBackend private constructor(
         ): JniSingleUseTransparentAddress
 
         @JvmStatic
+        private external fun quantumSafeConditions(
+            dbDataPath: String,
+            accountUuid: ByteArray,
+            networkId: Int
+        ): JniQuantumSafeConditions
+
+        @JvmStatic
+        private external fun provisionTPQReceivers(
+            dbDataPath: String,
+            accountUuid: ByteArray,
+            seed: ByteArray,
+            networkId: Int
+        )
+
+        @JvmStatic
+        private external fun getTPQAddress(
+            dbDataPath: String,
+            accountUuid: ByteArray,
+            networkId: Int
+        ): String?
+
+        @JvmStatic
+        private external fun proposeTPQMove(
+            dbDataPath: String,
+            accountUuid: ByteArray,
+            draws: LongArray,
+            networkId: Int
+        ): ByteArray
+
+        @JvmStatic
+        private external fun getTPQMoveFee(
+            dbDataPath: String,
+            accountUuid: ByteArray,
+            draws: LongArray,
+            networkId: Int
+        ): Long
+
+        @JvmStatic
         private external fun getNextAvailableAddress(
             dbDataPath: String,
             accountUuid: ByteArray,
@@ -936,6 +1092,18 @@ class RustBackend private constructor(
 
         @JvmStatic
         private external fun isValidTexAddress(
+            addr: String,
+            networkId: Int
+        ): Boolean
+
+        @JvmStatic
+        private external fun isTPQAddress(
+            addr: String,
+            networkId: Int
+        ): Boolean
+
+        @JvmStatic
+        private external fun canReceiveMemo(
             addr: String,
             networkId: Int
         ): Boolean
@@ -1059,6 +1227,21 @@ class RustBackend private constructor(
         ): Array<JniTransactionDataRequest>
 
         @JvmStatic
+        private external fun orderTransactionsForStorage(
+            txs: Array<ByteArray>,
+            minedHeights: LongArray
+        ): IntArray
+
+        @JvmStatic
+        private external fun notifyTPQHistoryChecked(
+            dbDataPath: String,
+            lookupAddress: String,
+            startHeight: Long,
+            endHeight: Long,
+            networkId: Int
+        ): Boolean
+
+        @JvmStatic
         private external fun fixWitnesses(
             dbDataPath: String,
             networkId: Int
@@ -1155,7 +1338,8 @@ class RustBackend private constructor(
         private external fun createProposedTransactions(
             dbDataPath: String,
             proposal: ByteArray,
-            usk: ByteArray,
+            accountUuid: ByteArray,
+            seed: ByteArray,
             spendParamsPath: String,
             outputParamsPath: String,
             discardOvk: Boolean,
@@ -1208,6 +1392,19 @@ class RustBackend private constructor(
         private external fun branchIdForHeight(
             height: Long,
             networkId: Int
+        ): Long
+
+        @JvmStatic
+        private external fun transactionSubmittability(
+            rawTx: ByteArray,
+            nextHeight: Long,
+            networkId: Int
+        ): Int
+
+        @JvmStatic
+        private external fun activationHeight(
+            networkId: Int,
+            upgrade: Int
         ): Long
     }
 }

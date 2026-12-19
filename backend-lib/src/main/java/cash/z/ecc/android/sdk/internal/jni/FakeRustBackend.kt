@@ -7,6 +7,7 @@ import cash.z.ecc.android.sdk.internal.model.JniAccount
 import cash.z.ecc.android.sdk.internal.model.JniAccountKeyOverlap
 import cash.z.ecc.android.sdk.internal.model.JniAccountUsk
 import cash.z.ecc.android.sdk.internal.model.JniBlockMeta
+import cash.z.ecc.android.sdk.internal.model.JniQuantumSafeConditions
 import cash.z.ecc.android.sdk.internal.model.JniRewindResult
 import cash.z.ecc.android.sdk.internal.model.JniScanRange
 import cash.z.ecc.android.sdk.internal.model.JniScanSummary
@@ -161,7 +162,8 @@ class FakeRustBackend(
 
     override suspend fun createProposedTransactions(
         proposal: ProposalUnsafe,
-        unifiedSpendingKey: ByteArray,
+        accountUuid: ByteArray,
+        seed: ByteArray,
         discardOvk: Boolean,
         sizeBound: LongArray?
     ): List<ByteArray> {
@@ -266,11 +268,46 @@ class FakeRustBackend(
         error("Intentionally not implemented in mocked FakeRustBackend implementation.")
     }
 
+    override fun isTPQAddr(addr: String): Boolean =
+        error("Intentionally not implemented in mocked FakeRustBackend implementation.")
+
+    override fun canReceiveMemo(addr: String): Boolean =
+        error("Intentionally not implemented in mocked FakeRustBackend implementation.")
+
     override suspend fun getCurrentAddress(accountUuid: ByteArray): String {
         error("Intentionally not implemented yet.")
     }
 
     override suspend fun getSingleUseTransparentAddress(accountUuid: ByteArray): JniSingleUseTransparentAddress {
+        error("Intentionally not implemented in mocked FakeRustBackend implementation.")
+    }
+
+    override suspend fun getQuantumSafeConditions(accountUuid: ByteArray): JniQuantumSafeConditions {
+        error("Intentionally not implemented in mocked FakeRustBackend implementation.")
+    }
+
+    override suspend fun provisionTPQReceivers(
+        accountUuid: ByteArray,
+        seed: ByteArray
+    ) {
+        error("Intentionally not implemented in mocked FakeRustBackend implementation.")
+    }
+
+    override suspend fun getTPQAddress(accountUuid: ByteArray): String? {
+        error("Intentionally not implemented in mocked FakeRustBackend implementation.")
+    }
+
+    override suspend fun proposeTPQMove(
+        accountUuid: ByteArray,
+        draws: LongArray
+    ): ProposalUnsafe {
+        error("Intentionally not implemented in mocked FakeRustBackend implementation.")
+    }
+
+    override suspend fun getTPQMoveFee(
+        accountUuid: ByteArray,
+        draws: LongArray
+    ): Long {
         error("Intentionally not implemented in mocked FakeRustBackend implementation.")
     }
 
@@ -318,6 +355,21 @@ class FakeRustBackend(
     }
 
     override suspend fun transactionDataRequests(): List<JniTransactionDataRequest> {
+        error("Intentionally not implemented yet.")
+    }
+
+    override suspend fun orderTransactionsForStorage(
+        txs: List<ByteArray>,
+        minedHeights: LongArray
+    ): IntArray {
+        error("Intentionally not implemented yet.")
+    }
+
+    override suspend fun notifyTPQHistoryChecked(
+        lookupAddress: String,
+        startHeight: Long,
+        endHeight: Long
+    ): Boolean {
         error("Intentionally not implemented yet.")
     }
 
