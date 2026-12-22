@@ -7,6 +7,12 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- `OrchardMigrationSdk.getMigrationState` and `getMigrationStateUnreconciled` no longer throw
+  `NoSuchMethodError` once a migration transfer has been recorded as invalid. They now return
+  `MigrationState.RequiresAttention` with `AttentionReason.InvalidTransfer`, which carries the id of that
+  transfer. No change at call sites.
+
 ## [8.2.0] - 2026-11-30
 
 ### Added
