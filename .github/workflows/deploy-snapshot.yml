@@ -77,9 +77,7 @@ jobs:
           # out of .git/config where it would be picked up by artifact uploads.
           persist-credentials: false
       - name: Free runner disk space
-        # This job builds every demo-app variant plus the 4-ABI Rust backend on one
-        # runner; the ~14 GB free on ubuntu-latest is not enough, and the overflow
-        # surfaces as a cause-less packageZcash* IncrementalSplitterRunnable failure.
+        # This job builds the 4-ABI Rust backend and the published libraries.
         # Drop preinstalled toolchains this build never uses (~12 GB).
         timeout-minutes: 3
         shell: bash
@@ -95,21 +93,22 @@ jobs:
           df -h /
       - name: Setup
         id: setup
-        # Builds the 4-ABI Rust backend (about 8 minutes per ABI on a cold cache) and the demo app.
-        # It took 48 to 50 minutes up to 6.0.0 and hit the old 50-minute limit on 2026-11-16, so no
-        # 8.1.0 snapshot was published.
+        # Prepares the toolchains and restores caches. The publication step builds the
+        # required libraries itself, so no eager Gradle build runs here.
         timeout-minutes: 90
         uses: ./.github/actions/setup
         with:
           cargo-app-id: ${{ secrets.CARGO_PRIVATE_APP_ID }}
           cargo-app-private-key: ${{ secrets.CARGO_PRIVATE_APP_KEY }}
           rust-cache: true
+          warm-gradle-cache: false
       # Note that GitHub Actions appears to have issues with environment variables that contain periods,
       # so the GPG variables are done as command line arguments instead.
       # Builds the native libraries as well (the cargoBuild tasks have no up-to-date check), which
-      # does not fit in 8 minutes (the step timed out on 2026-11-09).
+      # does not fit in 8 minutes (the step timed out on 2026-11-09). The timeout allows for a
+      # cold Rust build of all 4 ABIs (about 8 minutes per ABI).
       - name: Deploy to Maven Central
-        timeout-minutes: 60
+        timeout-minutes: 90
         env:
           ORG_GRADLE_PROJECT_mavenCentralUsername: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
           ORG_GRADLE_PROJECT_mavenCentralPassword: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
