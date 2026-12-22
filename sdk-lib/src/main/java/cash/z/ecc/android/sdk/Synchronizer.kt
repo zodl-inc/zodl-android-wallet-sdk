@@ -1341,7 +1341,13 @@ interface Synchronizer {
     /**
      * Whether the account [accountUuid] has a migration transaction that is neither mined nor expired: an immediate
      * migration, or one of a scheduled migration. Other transactions, including unrelated payments into Ironwood,
-     * never count, and neither do other accounts. Emits again when the answer changes.
+     * never count, and neither do other accounts. Emits again when the answer changes, at the latest about half a
+     * minute after a change the transactions don't show.
+     *
+     * A scheduled migration's transaction counts from its broadcast, before it appears among the account's
+     * transactions, until it is mined or the wallet has fully scanned up to its expiry height, the last height it can
+     * be mined at, without finding it. A recorded broadcast keeps counting after its migration is cancelled or
+     * restarted. One that was being sent, with no result recorded yet, counts only while its migration is active.
      *
      * Only migrations this wallet created or broadcast on this installation are known: one made by another device, or
      * before the app's data was restored or cleared, is not.
@@ -2032,7 +2038,8 @@ interface Synchronizer {
                                 backend,
                                 saplingParamFetcher,
                                 repository,
-                                pendingSubmitPlanStore.migrationMarks::proposalRequiresTor
+                                pendingSubmitPlanStore.migrationMarks::proposalRequiresTor,
+                                pendingSubmitPlanStore.migrationMarks::pcztRequiresTor
                             )
                         val txManager =
                             DefaultSynchronizerFactory.defaultTxManager(

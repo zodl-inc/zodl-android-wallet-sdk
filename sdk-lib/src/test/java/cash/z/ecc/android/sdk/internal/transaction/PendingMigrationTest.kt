@@ -72,8 +72,106 @@ class PendingMigrationTest {
         runBlocking {
             marks().markTransactions(listOf(TXID))
 
-            assertTrue(pendingMigrationFlow(flowOf(listOf(transaction())), marks()).first())
-            assertFalse(pendingMigrationFlow(flowOf(listOf(transaction())), marks("0_main")).first())
+            assertTrue(pending(transaction()))
+            assertFalse(pending(transaction(), namespace = "0_main"))
+            // After a restart the list may still lack a broadcast transaction that the engine knows.
+            assertTrue(pending(engine = listOf(TXID)))
+            assertFalse(pending(engine = listOf(TXID), namespace = "0_main"))
+        }
+
+    @Test
+    fun a_marked_engine_transaction_missing_from_the_list_is_pending() =
+        runBlocking {
+            marks().markTransactions(listOf(TXID))
+
+            assertTrue(pending(engine = listOf(TXID)))
+        }
+
+    @Test
+    fun an_unmarked_engine_transaction_was_never_sent_and_does_not_count() =
+        runBlocking {
+            marks().markTransactions(listOf(OTHER_TXID))
+
+            assertFalse(pending(engine = listOf(TXID)))
+        }
+
+    @Test
+    fun a_marked_transaction_the_engine_no_longer_reports_is_not_pending() =
+        runBlocking {
+            // The engine leaves out mined, expired and other accounts' transactions.
+            marks().markTransactions(listOf(TXID))
+
+            assertFalse(pending(engine = emptyList()))
+        }
+
+    @Test
+    fun a_recheck_notices_a_change_only_the_engine_sees() =
+        runBlocking {
+            marks().markTransactions(listOf(TXID))
+            var inFlight = listOf(TXID)
+            val rechecks = MutableStateFlow(0)
+            val results = mutableListOf<Boolean>()
+            val collection =
+                launch(start = CoroutineStart.UNDISPATCHED) {
+                    pendingMigrationFlow(flowOf(emptyList()), marks(), rechecks.map { }) { inFlight }
+                        .take(2)
+                        .toList(results)
+                }
+            while (results.isEmpty()) yield()
+
+            inFlight = emptyList()
+            rechecks.value = 1
+
+            withTimeout(TIMEOUT_MILLIS) { collection.join() }
+            assertEquals(listOf(true, false), results)
+        }
+
+    @Test
+    fun an_unreadable_engine_fails_instead_of_answering_false() =
+        runBlocking<Unit> {
+            marks().markTransactions(listOf(TXID))
+
+            assertFailsWith<IOException> {
+                pendingMigrationFlow(flowOf(emptyList()), marks()) { throw IOException("locked") }.first()
+            }
+        }
+
+    @Test
+    fun the_engine_is_not_asked_while_this_wallet_has_no_marks() =
+        runBlocking {
+            // Another wallet's mark is no reason to ask either.
+            marks("0_main").markTransactions(listOf(TXID))
+
+            val result =
+                pendingMigrationFlow(flowOf(listOf(transaction())), marks()) { error("engine asked") }.first()
+
+            assertFalse(result)
+        }
+
+    @Test
+    fun a_mark_that_is_not_announced_is_noticed_on_a_recheck() =
+        runBlocking {
+            // A mark recorded through another preference provider instance notifies no listener of this one.
+            preferences.isObservingChanges = false
+            var engineCalls = 0
+            val rechecks = MutableStateFlow(0)
+            val results = mutableListOf<Boolean>()
+            val collection =
+                launch(start = CoroutineStart.UNDISPATCHED) {
+                    pendingMigrationFlow(flowOf(emptyList()), marks(), rechecks.map { }) {
+                        engineCalls++
+                        listOf(TXID)
+                    }.take(2)
+                        .toList(results)
+                }
+            while (results.isEmpty()) yield()
+            assertEquals(0, engineCalls)
+
+            marks().markTransactions(listOf(TXID))
+            rechecks.value = 1
+
+            withTimeout(TIMEOUT_MILLIS) { collection.join() }
+            assertEquals(listOf(false, true), results)
         }
 
     @Test
@@ -82,7 +180,9 @@ class PendingMigrationTest {
             val results = mutableListOf<Boolean>()
             val collection =
                 launch(start = CoroutineStart.UNDISPATCHED) {
-                    pendingMigrationFlow(MutableStateFlow(listOf(transaction())), marks()).take(2).toList(results)
+                    pendingMigrationFlow(MutableStateFlow(listOf(transaction())), marks()) { emptyList() }
+                        .take(2)
+                        .toList(results)
                 }
             while (results.isEmpty()) yield()
 
@@ -103,8 +203,11 @@ class PendingMigrationTest {
             assertFailsWith<IllegalStateException> { pending(transaction()) }
         }
 
-    private suspend fun pending(vararg transactions: TransactionOverview) =
-        pendingMigrationFlow(flowOf(transactions.toList()), marks()).first()
+    private suspend fun pending(
+        vararg transactions: TransactionOverview,
+        engine: List<FirstClassByteArray> = emptyList(),
+        namespace: String = "1_main"
+    ) = pendingMigrationFlow(flowOf(transactions.toList()), marks(namespace)) { engine }.first()
 
     private fun marks(namespace: String = "1_main") = MigrationTransactionMarks(preferences, namespace)
 
@@ -155,7 +258,10 @@ class PendingMigrationTest {
             return override ?: values.value[key.key]
         }
 
-        override fun observe(key: PreferenceKey): Flow<Unit> = values.map { }
+        var isObservingChanges = true
+
+        override fun observe(key: PreferenceKey): Flow<Unit> =
+            if (isObservingChanges) values.map { } else flowOf(Unit)
 
         override suspend fun clearPreferences(): Boolean {
             values.value = emptyMap()

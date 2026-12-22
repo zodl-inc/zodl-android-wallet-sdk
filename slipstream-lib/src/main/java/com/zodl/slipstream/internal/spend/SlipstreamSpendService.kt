@@ -294,8 +294,12 @@ internal class SlipstreamSpendService(
 
     suspend fun pcztRequiresSaplingProofs(pczt: Pczt): Boolean = backend.pcztRequiresSaplingProofs(pczt.toByteArray())
 
+    /**
+     * For a PCZT of a transaction that requires Tor, the Sapling parameters are fetched over Tor only; nothing is
+     * fetched when that requirement cannot be read.
+     */
     suspend fun addProofsToPczt(pczt: Pczt): Pczt {
-        ensureSaplingParams()
+        if (migrationMarks.pcztRequiresTor(pczt)) ensureSaplingParamsOverTor() else ensureSaplingParams()
         return withContext(Dispatchers.Default) {
             Pczt(backend.addProofsToPczt(pczt.toByteArray()))
         }

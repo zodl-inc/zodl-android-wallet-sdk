@@ -52,6 +52,7 @@ import cash.z.ecc.android.sdk.internal.toJniTPQMoveDraws
 import cash.z.ecc.android.sdk.internal.tpqMoveSpendable
 import cash.z.ecc.android.sdk.internal.transaction.MigrationTransactionMarks
 import cash.z.ecc.android.sdk.internal.transaction.PendingSubmitPlanStore
+import cash.z.ecc.android.sdk.internal.transaction.engineMigrationTransactionIds
 import cash.z.ecc.android.sdk.internal.transaction.pendingMigrationFlow
 import cash.z.ecc.android.sdk.internal.transaction.submitTransaction
 import cash.z.ecc.android.sdk.internal.transaction.walletTipForSubmission
@@ -1789,7 +1790,14 @@ class SlipstreamSynchronizer internal constructor(
     override fun hasPendingMigration(accountUuid: AccountUuid): Flow<Boolean> =
         flow {
             val marks = checkNotNull(planStore) { "Migration marks are unavailable" }.migrationMarks
-            emitAll(pendingMigrationFlow(getTransactions(accountUuid), marks))
+            // Waits for the database, which the engine query below reads too.
+            val transactions = getTransactions(accountUuid)
+            val dbDataPath = getWalletDbPathForVoting()
+            emitAll(
+                pendingMigrationFlow(transactions, marks) {
+                    engineMigrationTransactionIds(dbDataPath, network, accountUuid)
+                }
+            )
         }
 
     /**

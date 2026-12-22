@@ -175,6 +175,13 @@ internal class MigrationTransactionMarks(
     /** Whether [proposal] was marked as requiring Tor. Throws when that cannot be determined. */
     suspend fun proposalRequiresTor(proposal: Proposal): Boolean = isTorRequired(TOR_PROPOSALS, proposal.toKey())
 
+    /**
+     * Whether the transaction [pczt] describes, by its id, must be sent over Tor, so that whatever is fetched to
+     * prove it must be too. Throws when that cannot be determined.
+     */
+    suspend fun pcztRequiresTor(pczt: Pczt): Boolean =
+        requiresTor(FirstClassByteArray(pcztTransactionId(pczt.toByteArray())))
+
     /** Marks the transaction [pczt] describes as a migration, by its id. */
     suspend fun markPczt(pczt: Pczt) {
         markTransactions(listOf(FirstClassByteArray(pcztTransactionId(pczt.toByteArray()))))
@@ -202,16 +209,26 @@ internal class MigrationTransactionMarks(
      * throws when the stored marks cannot be read in full rather than answer false.
      */
     suspend fun hasMigrationTransaction(txIds: Collection<FirstClassByteArray>): Boolean {
-        val key = EncryptedPreferenceKeys.PENDING_SUBMIT_MIGRATIONS.key
-        val marks =
-            mutex.withLock {
-                if (preferenceProvider == null) {
-                    inMemory[key].orEmpty()
-                } else {
-                    checkNotNull(preferenceProvider.readTorMarks(key)) { "The stored migration marks cannot be read" }
-                }
-            }
+        val marks = readMigrationMarksInFull()
         return txIds.any { it.toKey() in marks }
+    }
+
+    /**
+     * Whether this namespace has any transaction marked as a migration. Without one [hasMigrationTransaction] is false
+     * for every id. Throws when the stored marks cannot be read in full, like it.
+     */
+    suspend fun hasAnyMigrationTransaction(): Boolean =
+        readMigrationMarksInFull().keys.any { it.startsWith(namespacePrefix) }
+
+    private suspend fun readMigrationMarksInFull(): Map<String, Long> {
+        val key = EncryptedPreferenceKeys.PENDING_SUBMIT_MIGRATIONS.key
+        return mutex.withLock {
+            if (preferenceProvider == null) {
+                inMemory[key].orEmpty()
+            } else {
+                checkNotNull(preferenceProvider.readTorMarks(key)) { "The stored migration marks cannot be read" }
+            }
+        }
     }
 
     /** Emits once, then whenever the stored marks may have changed (without preferences, only once). */

@@ -14,7 +14,8 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   default only Orchard to Ironwood is supported.
 - `OrchardMigrationSdk.proposeImmediateMigration(source, destination, requireTor)`: with `requireTor = true`, the
   transaction created from the proposal is sent only over Tor, even with Tor disabled globally, including automatic
-  retries and after restarts. Sapling parameters downloaded to create it are fetched over Tor too. If Tor cannot be
+  retries and after restarts. Sapling parameters downloaded to create it, or to prove its PCZT with
+  `addProofsToPczt`, are fetched over Tor too. If Tor cannot be
   set up or used, the download or submission fails; there is no direct fallback. If creating such a transaction is
   interrupted, retries of transactions without a submit plan may also require Tor for up to 24 hours. Other
   implementations keep compiling; by default `requireTor = true` throws `UnsupportedOperationException`.
@@ -25,6 +26,11 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - `TransactionEncoderException` has a new subclass, `ImmediateMigrationUnsupportedPoolsException`: exhaustive `when`
   stops compiling until the new case is handled.
+
+### Fixed
+- `OrchardMigrationSdk`: with `NetworkPrivacyOptions.useTor`, a migration transaction is no longer sent directly when
+  the migration's Tor client fails to start. Nothing is sent, and the attempt returns
+  `TransferResult.NetworkError(retryable = true, isTorFailure = true)`.
 
 ## [9.0.0] - 2026-12-18
 

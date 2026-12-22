@@ -38,7 +38,8 @@ internal class TransactionEncoderImpl(
     private val backend: TypesafeBackend,
     private val saplingParamFetcher: SaplingParamFetcher,
     private val repository: DerivedDataRepository,
-    private val requiresTor: suspend (Proposal) -> Boolean = { false }
+    private val requiresTor: suspend (Proposal) -> Boolean = { false },
+    private val pcztRequiresTor: suspend (Pczt) -> Boolean = { false }
 ) : TransactionEncoder {
     /**
      * Creates a proposal for transferring from a valid ZIP-321 Payment URI string
@@ -308,7 +309,8 @@ internal class TransactionEncoderImpl(
             // if (backend.pcztRequiresSaplingProofs(pczt)) {
             //     saplingParamTool.ensureParams(saplingParamTool.properties.paramsDirectory)
             // }
-            saplingParamFetcher.forceDownload()
+            // For a PCZT of a transaction that requires Tor the parameters are fetched over Tor only.
+            saplingParamFetcher.forceDownload(requireTor = pcztRequiresTor(pczt))
             Twig.debug { "params exist! attempting to send..." }
             backend.addProofsToPczt(pczt = pczt)
         }.onSuccess {

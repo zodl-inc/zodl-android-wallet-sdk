@@ -4,8 +4,9 @@
 //!
 //! They pin the behaviour both lanes have on `main`, so that no change to the user's Send Max
 //! (`crate::send_max`) or to proposal error classification (`crate::proposal_error`) reaches
-//! a migration: each lane keeps its own spend mode and gate, and reports failures as its own
-//! untyped `anyhow` text. The one exception is a sweep no block could hold: since
+//! a migration: each lane keeps its own spend mode and gate, and its own failure text, as an
+//! [`ImmediateSweepError`] from the immediate lane and untyped `anyhow` text from the engine
+//! lane. The one exception is a sweep no block could hold: since
 //! zcash/librustzcash#3737 upstream refuses one when proposing it, over the block's size or, from
 //! NU7, over a ZIP 218 shielded action limit, and both lanes report that as
 //! [`ProposalRejection::TransactionTooLarge`], so that it reaches Kotlin as the typed "too large"
@@ -18,7 +19,10 @@
 use std::collections::BTreeSet;
 use std::convert::Infallible;
 
-use zcash_address::ZcashAddress;
+use zcash_address::{
+    ZcashAddress,
+    unified::{self, Encoding as _},
+};
 use zcash_client_backend::data_api::{
     Account as _, AccountPurpose, WalletWrite as _,
     locking::{LockOwner, LockRequest},
@@ -27,10 +31,13 @@ use zcash_client_backend::data_api::{
 };
 use zcash_client_backend::proposal::MaxTransactionSize;
 use zcash_client_backend::zip321::{Payment, TransactionRequest};
+use zcash_client_sqlite::AccountUuid;
+use zcash_keys::keys::{UnifiedFullViewingKey, UnifiedSpendingKey};
 use zcash_protocol::{
     PoolType, ShieldedPool, consensus::Parameters, local_consensus::LocalNetwork, value::Zatoshis,
 };
 
+use super::ImmediateSweepError;
 use crate::proposal_error::ProposalRejection;
 use crate::send_max::tests::{
     CONFIRMATIONS, NOTE_VALUE, OVER_THE_ACTION_LIMIT, Received, TestProposal, TestWallet,
@@ -43,7 +50,7 @@ use crate::send_max::tests::{
 const PRE_NU6_3: LocalNetwork = TestBuilder::<(), ()>::DEFAULT_NETWORK;
 
 /// The immediate migration's proposal for the test wallet's account.
-fn propose_immediate(st: &mut TestWallet) -> anyhow::Result<TestProposal> {
+fn propose_immediate(st: &mut TestWallet) -> Result<TestProposal, ImmediateSweepError> {
     let account = st.test_account().unwrap().id();
     let network = *st.network();
     super::propose_immediate_send_max(&network, st.wallet_mut(), account)
@@ -99,6 +106,38 @@ fn assert_too_large(error: &anyhow::Error) {
     assert_eq!(rejection.rejection_reason(), Some("transaction_too_large"));
 }
 
+/// Asserts that the immediate lane's `error` is the "too large" rejection, and that the JNI layer
+/// can still downcast it once converted to its own error type.
+fn assert_immediate_too_large(error: ImmediateSweepError) {
+    assert!(
+        matches!(
+            error,
+            ImmediateSweepError::Rejected(ProposalRejection::TransactionTooLarge)
+        ),
+        "expected the too large rejection, got {error:?}"
+    );
+    assert_too_large(&error.into_anyhow());
+}
+
+/// Asserts that the immediate lane's `error` converts to the JNI layer's error type with exactly
+/// `message`, carrying no [`ProposalRejection`] to be thrown as a typed exception.
+fn assert_immediate_unclassified(error: ImmediateSweepError, message: &str) {
+    let error = error.into_anyhow();
+    assert_eq!(error.to_string(), message);
+    assert!(error.downcast_ref::<ProposalRejection>().is_none());
+}
+
+/// Asserts that the immediate lane's `error` reports insufficient funds as a proposal failure.
+fn assert_immediate_insufficient_funds(error: ImmediateSweepError) {
+    assert!(
+        matches!(&error, ImmediateSweepError::Proposal(cause) if cause.starts_with("InsufficientFunds")),
+        "expected a proposal failure, got {error:?}"
+    );
+    let message = error.to_string();
+    assert!(message.starts_with("Error proposing immediate send-max: InsufficientFunds"));
+    assert_immediate_unclassified(error, &message);
+}
+
 /// A wallet on `network` with one spendable Orchard note, then one Orchard and one Sapling note
 /// that are not yet spendable.
 fn wallet_with_an_unconfirmed_orchard_note(network: LocalNetwork) -> TestWallet {
@@ -152,7 +191,7 @@ fn immediate_lane_refuses_a_sweep_too_large_for_a_block() {
 
     let error = propose_immediate(&mut st).expect_err("the sweep exceeds the block size");
 
-    assert_too_large(&error);
+    assert_immediate_too_large(error);
 }
 
 /// From NU7 a sweep over a ZIP 218 shielded action limit is refused when proposed, although it
@@ -163,20 +202,17 @@ fn immediate_lane_refuses_a_sweep_over_a_zip_218_action_limit() {
 
     let error = propose_immediate(&mut st).expect_err("the sweep exceeds an action limit");
 
-    assert_too_large(&error);
+    assert_immediate_too_large(error);
 }
 
-/// Nothing spendable: the immediate lane's own `Debug`-formatted text, not a typed rejection.
+/// Nothing spendable: the immediate lane's own `Debug`-formatted text, not a classified rejection.
 #[test]
 fn immediate_lane_reports_insufficient_funds_as_its_own_text() {
     let mut st = wallet_with(PRE_NU6_3, &[]);
 
     let error = propose_immediate(&mut st).expect_err("nothing to sweep");
 
-    assert_untyped(
-        &error,
-        "Error proposing immediate send-max: InsufficientFunds",
-    );
+    assert_immediate_insufficient_funds(error);
 }
 
 // Engine lane: `Everything`, NU6.3 gate.
@@ -281,7 +317,7 @@ fn both_lanes_still_propose_more_notes_than_a_send_bound_allows() {
 // Immediate Sapling lane: `MaxSpendable` over Sapling only, NU6.3 gate, ZIP 273 relay size.
 
 /// The immediate Sapling lane's proposal for the test wallet's account.
-fn propose_immediate_sapling(st: &mut TestWallet) -> anyhow::Result<TestProposal> {
+fn propose_immediate_sapling(st: &mut TestWallet) -> Result<TestProposal, ImmediateSweepError> {
     let account = st.test_account().unwrap().id();
     let network = *st.network();
     super::propose_immediate_sapling_send_max(&network, st.wallet_mut(), account)
@@ -445,17 +481,14 @@ fn immediate_sapling_lane_excludes_locked_notes() {
 }
 
 /// No spendable Sapling note, although Orchard funds and an unconfirmed Sapling note exist: the
-/// lane's own `Debug`-formatted text, not a typed rejection.
+/// lane's own `Debug`-formatted text, not a classified rejection.
 #[test]
 fn immediate_sapling_lane_reports_no_spendable_sapling_as_its_own_text() {
     let mut st = wallet_with_an_unconfirmed_orchard_note(ironwood_active_network());
 
     let error = propose_immediate_sapling(&mut st).expect_err("nothing spendable in Sapling");
 
-    assert_untyped(
-        &error,
-        "Error proposing immediate send-max: InsufficientFunds",
-    );
+    assert_immediate_insufficient_funds(error);
 }
 
 /// Unlike the Orchard lane, the Sapling lane refuses to propose before NU6.3 is active: the
@@ -466,11 +499,11 @@ fn immediate_sapling_lane_is_gated_on_nu6_3() {
 
     let error = propose_immediate_sapling(&mut st).expect_err("NU6.3 is not active");
 
-    assert_eq!(
-        error.to_string(),
-        "Ironwood (NU6.3) is not active yet; there is nothing to migrate to."
+    assert!(matches!(error, ImmediateSweepError::IronwoodNotActive));
+    assert_immediate_unclassified(
+        error,
+        "Ironwood (NU6.3) is not active yet; there is nothing to migrate to.",
     );
-    assert!(error.downcast_ref::<ProposalRejection>().is_none());
 }
 
 /// A view-only account has no authority to spend its Sapling funds.
@@ -495,7 +528,97 @@ fn immediate_sapling_lane_refuses_a_view_only_account() {
     let error = super::propose_immediate_sapling_send_max(&network, st.wallet_mut(), imported)
         .expect_err("a view-only account cannot spend");
 
-    assert_untyped(&error, "account is view-only");
+    assert!(matches!(error, ImmediateSweepError::ViewOnlyAccount));
+    assert_immediate_unclassified(
+        error,
+        "account is view-only, so it has no authority to spend its Sapling funds",
+    );
+}
+
+/// A spending account on the test wallet whose viewing key holds only the item `item` picks.
+fn import_single_item_account(
+    st: &mut TestWallet,
+    item: impl FnOnce(&UnifiedFullViewingKey) -> unified::Fvk,
+) -> AccountUuid {
+    let network = *st.network();
+    let ufvk = UnifiedSpendingKey::from_seed(&network, &[7u8; 32], zip32::AccountId::ZERO)
+        .unwrap()
+        .to_unified_full_viewing_key();
+    let encoded = unified::Ufvk::try_from_items(
+        unified::Revision::R0,
+        vec![unified::Uitem::Data(item(&ufvk))],
+    )
+    .unwrap()
+    .encode(&network.network_type());
+    let single = UnifiedFullViewingKey::decode(&network, &encoded).unwrap();
+    let birthday = st.test_account().unwrap().birthday().clone();
+    st.wallet_mut()
+        .import_account_ufvk(
+            "single item",
+            &single,
+            &birthday,
+            AccountPurpose::Spending { derivation: None },
+            None,
+        )
+        .unwrap()
+        .id()
+}
+
+/// An account without a Sapling viewing key has no Sapling funds to sweep.
+#[test]
+fn immediate_sapling_lane_refuses_an_account_without_a_sapling_key() {
+    let network = ironwood_active_network();
+    let mut st = wallet_with(network, &[Received::Sapling(NOTE_VALUE)]);
+    let account = import_single_item_account(&mut st, |ufvk| {
+        unified::Fvk::Orchard(ufvk.orchard().unwrap().to_bytes())
+    });
+
+    let error = super::propose_immediate_sapling_send_max(&network, st.wallet_mut(), account)
+        .expect_err("no Sapling viewing key");
+
+    assert!(matches!(error, ImmediateSweepError::NoSaplingViewingKey));
+    assert_immediate_unclassified(error, "account has no Sapling full viewing key");
+}
+
+/// An account without an Orchard viewing key has no Ironwood destination.
+#[test]
+fn immediate_sapling_lane_refuses_an_account_without_an_orchard_key() {
+    let network = ironwood_active_network();
+    let mut st = wallet_with(network, &[Received::Sapling(NOTE_VALUE)]);
+    let account = import_single_item_account(&mut st, |ufvk| {
+        unified::Fvk::Sapling(ufvk.sapling().unwrap().to_bytes())
+    });
+
+    let error = super::propose_immediate_sapling_send_max(&network, st.wallet_mut(), account)
+        .expect_err("no Orchard viewing key");
+
+    assert!(matches!(error, ImmediateSweepError::NoOrchardViewingKey));
+    assert_immediate_unclassified(error, "account has no Orchard full viewing key");
+}
+
+/// An account the wallet does not have.
+#[test]
+fn immediate_sapling_lane_refuses_an_unknown_account() {
+    let network = ironwood_active_network();
+    let mut st = wallet_with(network, &[Received::Sapling(NOTE_VALUE)]);
+    let unknown = AccountUuid::from_uuid(uuid::Uuid::from_bytes([9; 16]));
+
+    let error = super::propose_immediate_sapling_send_max(&network, st.wallet_mut(), unknown)
+        .expect_err("no such account");
+
+    assert!(matches!(error, ImmediateSweepError::UnknownAccount));
+    assert_immediate_unclassified(error, "unknown account");
+}
+
+/// Without a chain tip NU6.3 activation cannot be checked, so the Sapling lane refuses.
+#[test]
+fn immediate_sapling_lane_refuses_a_wallet_without_a_chain_tip() {
+    let mut st = unscanned_wallet(ironwood_active_network());
+
+    let error = propose_immediate_sapling(&mut st).expect_err("no chain tip");
+
+    assert!(matches!(error, ImmediateSweepError::NoChainTip));
+    assert_immediate_unclassified(error, "wallet has no chain tip yet");
 }
 
 /// A Sapling sweep over the ZIP 273 relay size is refused whole, as the typed "too large"
@@ -507,7 +630,7 @@ fn immediate_sapling_lane_refuses_a_sweep_over_the_zip_273_relay_size() {
 
     let error = propose_immediate_sapling(&mut st).expect_err("the sweep exceeds the relay size");
 
-    assert_too_large(&error);
+    assert_immediate_too_large(error);
 }
 
 /// From NU7 a Sapling sweep over the ZIP 218 Sapling limit is refused whole, as the typed "too
@@ -518,5 +641,5 @@ fn immediate_sapling_lane_refuses_a_sweep_over_a_zip_218_action_limit() {
 
     let error = propose_immediate_sapling(&mut st).expect_err("the sweep exceeds an action limit");
 
-    assert_too_large(&error);
+    assert_immediate_too_large(error);
 }

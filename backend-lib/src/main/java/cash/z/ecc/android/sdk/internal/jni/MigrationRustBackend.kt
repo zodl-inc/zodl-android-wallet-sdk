@@ -166,6 +166,21 @@ class MigrationRustBackend private constructor() {
         }
 
     /**
+     * The ids, in internal byte order, of the account's migration transactions that may be on the network and are
+     * neither mined nor expired: broadcast ones, and proven ones, since a send can precede the record of its result.
+     * The caller narrows these to the transactions it marked before sending. Empty without a migration.
+     */
+    @Throws(RuntimeException::class)
+    suspend fun unminedSendableTxIds(
+        dbDataPath: String,
+        networkId: Int,
+        accountUuidBytes: ByteArray
+    ): Array<ByteArray> =
+        withContext(SdkDispatchers.DATABASE_IO) {
+            unminedSendableTxIdsNative(dbDataPath, networkId, accountUuidBytes)
+        }
+
+    /**
      * Latest scanned block and the block [windowBlocks] below it, read via the BUNDLED SQLite the
      * engine uses (never framework SQLite — see blockRateSamplesNative's Rust doc for the SIGBUS
      * dual-instance hazard that forbids it). Returns `[latestHeight, latestTime, olderHeight,
@@ -840,6 +855,14 @@ class MigrationRustBackend private constructor() {
             networkId: Int,
             txId: ByteArray
         ): Long
+
+        @JvmStatic
+        @Throws(RuntimeException::class)
+        private external fun unminedSendableTxIdsNative(
+            dbDataPath: String,
+            networkId: Int,
+            accountUuidBytes: ByteArray
+        ): Array<ByteArray>
 
         @JvmStatic
         @Throws(RuntimeException::class)

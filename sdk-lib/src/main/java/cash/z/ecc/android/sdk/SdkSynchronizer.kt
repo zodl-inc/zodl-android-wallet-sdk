@@ -64,6 +64,7 @@ import cash.z.ecc.android.sdk.internal.transaction.SdkBroadcaster
 import cash.z.ecc.android.sdk.internal.transaction.SubmitPlanExecutor
 import cash.z.ecc.android.sdk.internal.transaction.TransactionEncoder
 import cash.z.ecc.android.sdk.internal.transaction.TransactionEncoderImpl
+import cash.z.ecc.android.sdk.internal.transaction.engineMigrationTransactionIds
 import cash.z.ecc.android.sdk.internal.transaction.pendingMigrationFlow
 import cash.z.ecc.android.sdk.internal.transaction.walletTipForSubmission
 import cash.z.ecc.android.sdk.internal.validateTPQSources
@@ -716,7 +717,12 @@ class SdkSynchronizer private constructor(
 
     override fun hasPendingMigration(accountUuid: AccountUuid): Flow<Boolean> =
         flow {
-            emitAll(pendingMigrationFlow(getTransactions(accountUuid), pendingSubmitPlanStore.migrationMarks))
+            val dbDataPath = getWalletDbPathForVoting()
+            emitAll(
+                pendingMigrationFlow(getTransactions(accountUuid), pendingSubmitPlanStore.migrationMarks) {
+                    engineMigrationTransactionIds(dbDataPath, network, accountUuid)
+                }
+            )
         }
 
     override suspend fun getSingleUseTransparentAddress(accountUuid: AccountUuid): SingleUseTransparentAddress =
@@ -1889,8 +1895,10 @@ internal object DefaultSynchronizerFactory {
         backend: TypesafeBackend,
         saplingParamFetcher: SaplingParamFetcher,
         repository: DerivedDataRepository,
-        requiresTor: suspend (Proposal) -> Boolean
-    ): TransactionEncoder = TransactionEncoderImpl(backend, saplingParamFetcher, repository, requiresTor)
+        requiresTor: suspend (Proposal) -> Boolean,
+        pcztRequiresTor: suspend (Pczt) -> Boolean
+    ): TransactionEncoder =
+        TransactionEncoderImpl(backend, saplingParamFetcher, repository, requiresTor, pcztRequiresTor)
 
     fun defaultDownloader(
         walletClient: CombinedWalletClient,

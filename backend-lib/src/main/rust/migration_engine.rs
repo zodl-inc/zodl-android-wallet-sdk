@@ -43,6 +43,8 @@ use zcash_pool_migration::satisfiability::{ReorgSettleDepth, StepSatisfiability}
 use zcash_pool_migration::scheduling::SchedulingParams;
 use zcash_protocol::TxId;
 
+use crate::proposal_error::ProposalRejection;
+
 type SpendableNote = (OrchardNote, Position, u64);
 
 /// The `key_source` value (case-insensitive) `AccountDataSource.importKeystoneAccount`
@@ -399,9 +401,10 @@ where
 /// stores the address, and the app shows it in history.
 ///
 /// A sweep that no block could hold, over the block's size or a ZIP 218 shielded action limit,
-/// fails with [`crate::proposal_error::ProposalRejection::TransactionTooLarge`], which the JNI
-/// entry point throws as the typed "too large" rejection. Every other failure is this function's
-/// own text.
+/// fails with [`ImmediateSweepError::Rejected`] holding
+/// [`ProposalRejection::TransactionTooLarge`], which the JNI entry point throws as the typed "too
+/// large" rejection (see [`ImmediateSweepError::into_anyhow`]). Every other failure is another
+/// [`ImmediateSweepError`] variant.
 ///
 /// Generic over the wallet and network only so tests can drive it with a synthetic wallet; the
 /// JNI layer calls it with `migration::Wallet` and `Network`.
@@ -409,7 +412,7 @@ pub fn propose_immediate_send_max<DbT, P>(
     params: &P,
     wallet: &mut DbT,
     account: <DbT as InputSource>::AccountId,
-) -> anyhow::Result<Proposal<StandardFeeRule, <DbT as InputSource>::NoteRef>>
+) -> Result<Proposal<StandardFeeRule, <DbT as InputSource>::NoteRef>, ImmediateSweepError>
 where
     DbT: WalletWrite
         + InputSource<Error = <DbT as WalletRead>::Error, AccountId = <DbT as WalletRead>::AccountId>,
@@ -418,6 +421,58 @@ where
     P: Parameters + Clone,
 {
     propose_immediate_sweep(params, wallet, account, ImmediateSource::Orchard)
+}
+
+/// Why an immediate sweep, from Orchard or from Sapling, was not proposed.
+///
+/// The JNI layer throws only the top-level message, so a variant that reports an underlying failure
+/// carries its text in the message rather than also exposing it as the source.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum ImmediateSweepError {
+    /// The wallet database could not look the account up.
+    #[error("account lookup failed: {0}")]
+    AccountLookup(String),
+    /// The wallet has no such account.
+    #[error("unknown account")]
+    UnknownAccount,
+    /// A Sapling sweep of an account imported as view-only.
+    #[error("account is view-only, so it has no authority to spend its Sapling funds")]
+    ViewOnlyAccount,
+    /// A Sapling sweep of an account whose viewing key has no Sapling component.
+    #[error("account has no Sapling full viewing key")]
+    NoSaplingViewingKey,
+    /// The account has no Orchard viewing key to derive the Ironwood destination from.
+    #[error("account has no Orchard full viewing key")]
+    NoOrchardViewingKey,
+    /// The wallet database could not read the chain height.
+    #[error("chain height lookup failed: {0}")]
+    ChainHeightLookup(String),
+    /// The wallet does not know the chain tip, so NU6.3 activation cannot be checked.
+    #[error("wallet has no chain tip yet")]
+    NoChainTip,
+    /// NU6.3 (Ironwood) is not active at the chain tip.
+    #[error("Ironwood (NU6.3) is not active yet; there is nothing to migrate to.")]
+    IronwoodNotActive,
+    /// A classified proposal rejection, which Kotlin receives as a typed exception.
+    #[error(transparent)]
+    Rejected(#[from] ProposalRejection),
+    /// Any other failure to propose the sweep.
+    #[error("Error proposing immediate send-max: {0}")]
+    Proposal(String),
+}
+
+impl ImmediateSweepError {
+    /// Converts to the JNI layer's error type.
+    ///
+    /// A rejection is converted as itself, so that `crate::throw_if_proposal_rejection` can
+    /// downcast it. A plain `?` would wrap it in this enum and lose the typed exception.
+    pub fn into_anyhow(self) -> anyhow::Error {
+        match self {
+            ImmediateSweepError::Rejected(rejection) => rejection.into(),
+            other => other.into(),
+        }
+    }
 }
 
 /// IMMEDIATE mode's Sapling to Ironwood sweep: the same single-transaction send-max as
@@ -438,13 +493,14 @@ where
 ///   when proposed instead of failing at broadcast.
 ///
 /// A sweep over that size or over a ZIP 218 shielded action limit fails with
-/// [`crate::proposal_error::ProposalRejection::TransactionTooLarge`], with no partial sweep
-/// proposed in its place. Every other failure is this function's own text.
+/// [`ImmediateSweepError::Rejected`] holding [`ProposalRejection::TransactionTooLarge`], with no
+/// partial sweep proposed in its place. Every other failure is another [`ImmediateSweepError`]
+/// variant.
 pub fn propose_immediate_sapling_send_max<DbT, P>(
     params: &P,
     wallet: &mut DbT,
     account: <DbT as InputSource>::AccountId,
-) -> anyhow::Result<Proposal<StandardFeeRule, <DbT as InputSource>::NoteRef>>
+) -> Result<Proposal<StandardFeeRule, <DbT as InputSource>::NoteRef>, ImmediateSweepError>
 where
     DbT: WalletWrite
         + InputSource<Error = <DbT as WalletRead>::Error, AccountId = <DbT as WalletRead>::AccountId>,
@@ -494,7 +550,7 @@ fn propose_immediate_sweep<DbT, P>(
     wallet: &mut DbT,
     account: <DbT as InputSource>::AccountId,
     source: ImmediateSource,
-) -> anyhow::Result<Proposal<StandardFeeRule, <DbT as InputSource>::NoteRef>>
+) -> Result<Proposal<StandardFeeRule, <DbT as InputSource>::NoteRef>, ImmediateSweepError>
 where
     DbT: WalletWrite
         + InputSource<Error = <DbT as WalletRead>::Error, AccountId = <DbT as WalletRead>::AccountId>,
@@ -504,40 +560,34 @@ where
 {
     let account_row = wallet
         .get_account(account)
-        .map_err(|e| anyhow::anyhow!("account lookup failed: {e}"))?
-        .ok_or_else(|| anyhow::anyhow!("unknown account"))?;
+        .map_err(|e| ImmediateSweepError::AccountLookup(e.to_string()))?
+        .ok_or(ImmediateSweepError::UnknownAccount)?;
     let ufvk = account_row.ufvk();
 
     if source == ImmediateSource::Sapling {
         if matches!(account_row.purpose(), AccountPurpose::ViewOnly) {
-            return Err(anyhow::anyhow!(
-                "account is view-only, so it has no authority to spend its Sapling funds"
-            ));
+            return Err(ImmediateSweepError::ViewOnlyAccount);
         }
         if ufvk.and_then(|ufvk| ufvk.sapling()).is_none() {
-            return Err(anyhow::anyhow!("account has no Sapling full viewing key"));
+            return Err(ImmediateSweepError::NoSaplingViewingKey);
         }
     }
 
     let orchard_fvk = ufvk
         .and_then(|ufvk| ufvk.orchard())
         .cloned()
-        .ok_or_else(|| anyhow::anyhow!("account has no Orchard full viewing key"))?;
+        .ok_or(ImmediateSweepError::NoOrchardViewingKey)?;
 
     if source.requires_ironwood_active() {
         // Before NU6.3 a payment to an Orchard receiver is built as an Orchard output, so the
         // sweep would land in Orchard rather than Ironwood.
         let chain_tip = wallet
             .chain_height()
-            .map_err(|e| anyhow::anyhow!("chain height lookup failed: {e}"))?
-            .ok_or_else(|| anyhow::anyhow!("wallet has no chain tip yet"))?;
+            .map_err(|e| ImmediateSweepError::ChainHeightLookup(e.to_string()))?
+            .ok_or(ImmediateSweepError::NoChainTip)?;
         match params.activation_height(NetworkUpgrade::Nu6_3) {
             Some(h) if chain_tip >= h => (),
-            _ => {
-                return Err(anyhow::anyhow!(
-                    "Ironwood (NU6.3) is not active yet; there is nothing to migrate to."
-                ));
-            }
+            _ => return Err(ImmediateSweepError::IronwoodNotActive),
         }
     }
 
@@ -561,7 +611,7 @@ where
     )
     .map_err(|e| match crate::proposal_error::too_large_rejection(&e) {
         Some(rejection) => rejection.into(),
-        None => anyhow::anyhow!("Error proposing immediate send-max: {:?}", e),
+        None => ImmediateSweepError::Proposal(format!("{e:?}")),
     })
 }
 
