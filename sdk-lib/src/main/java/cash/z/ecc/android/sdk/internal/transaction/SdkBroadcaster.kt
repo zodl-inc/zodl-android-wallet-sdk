@@ -31,7 +31,10 @@ internal class SdkBroadcaster(
         ovkPolicy: OvkPolicy,
         sizeBound: TransactionSizeBound
     ): List<CreatedTransaction> =
-        pendingSubmitPlanStore.createAndMarkAwaitingSubmitPlan(isMigration = isMigrationProposal(proposal)) {
+        pendingSubmitPlanStore.createAndMarkAwaitingSubmitPlan(
+            isMigration = isMigrationProposal(proposal),
+            migrationProposal = proposal
+        ) {
             txManager
                 .createProposedTransactions(proposal, account, seed, ovkPolicy, sizeBound)
                 .map { it.toCreatedTransaction() }
@@ -72,7 +75,10 @@ internal class SdkBroadcaster(
         sizeBound: TransactionSizeBound = TransactionSizeBound.CONSENSUS
     ): Flow<TransactionSubmitResult> =
         pendingSubmitPlanStore
-            .createAndMarkAwaitingSubmitPlan(isMigration = isMigrationProposal(proposal)) {
+            .createAndMarkAwaitingSubmitPlan(
+                isMigration = isMigrationProposal(proposal),
+                migrationProposal = proposal
+            ) {
                 txManager
                     .createProposedTransactions(proposal, account, seed, ovkPolicy, sizeBound)
                     .map { it.toCreatedTransaction() }
@@ -131,22 +137,35 @@ internal interface TransactionSubmitter {
     ): TransactionSubmitResult
 }
 
+/**
+ * Submits to an endpoint over the connection the wallet is configured for, except for a transaction [requiresTor]
+ * names: that one is sent with [torWalletClientFactory] and every call of its submission (the server height read,
+ * the send and the verification) is made in Tor mode, whatever the global Tor setting is. When Tor cannot be used
+ * the submission fails; it is never sent directly instead.
+ */
+@Suppress("LongParameterList")
 internal class EndpointTransactionSubmitter(
     private val walletClientFactory: WalletClientFactory,
+    private val torWalletClientFactory: WalletClientFactory?,
     private val sdkFlags: SdkFlags,
     private val network: ZcashNetwork,
+    private val requiresTor: suspend (FirstClassByteArray) -> Boolean,
     private val walletTip: suspend () -> Long?
 ) : TransactionSubmitter {
     override suspend fun submit(
         transaction: CreatedTransaction,
         endpoint: LightWalletEndpoint
     ): TransactionSubmitResult {
-        val walletClient = walletClientFactory.create(endpoint)
+        val isTorRequired = requiresTor(transaction.txId)
+        val factory =
+            (if (isTorRequired) torWalletClientFactory else walletClientFactory)
+                ?: return torUnavailable(transaction.txId)
+        val walletClient = factory.create(endpoint)
         try {
             return walletClient.submitTransaction(
                 transaction.raw,
                 transaction.txId,
-                sdkFlags,
+                if (isTorRequired) sdkFlags.copy(isTorEnabled = true) else sdkFlags,
                 network,
                 walletTip = walletTip
             )
@@ -155,6 +174,19 @@ internal class EndpointTransactionSubmitter(
                 walletClient.dispose()
             }
         }
+    }
+
+    private fun torUnavailable(txId: FirstClassByteArray) =
+        TransactionSubmitResult.Failure(
+            txId = txId,
+            grpcError = true,
+            code = TOR_UNAVAILABLE_CODE,
+            description = "Tor is required for this transaction and is not available",
+            isTorFailure = true
+        )
+
+    private companion object {
+        const val TOR_UNAVAILABLE_CODE = -1
     }
 }
 

@@ -90,7 +90,7 @@ class MigrationTransactionMarksTest {
             assertTrue(marks("1_main").isMigrationTransaction(planned))
             assertTrue(marks("0_main").isMigrationTransaction(TXID))
 
-            marks("1_main").forgetTransactions(listOf(planned))
+            marks("1_main").forgetTransactionKeys(plannedKeys)
             assertFalse(marks("1_main").isMigrationTransaction(planned))
         }
 

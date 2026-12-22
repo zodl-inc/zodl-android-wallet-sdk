@@ -3057,10 +3057,30 @@ class CompactBlockProcessor internal constructor(
         }
     }
 
+    private suspend fun shouldSkipResubmission(
+        transaction: DbTransactionOverview,
+        submitPlan: PendingSubmitPlanStore.StoredSubmitPlan?
+    ): Boolean {
+        val reason = submitPlan.skipReason()
+        // Without a plan the transaction goes over the wallet's own connection, which is direct when Tor is off.
+        // A requirement that cannot be read skips only this transaction.
+        val requiresMissingTor =
+            reason == null &&
+                submitPlan == null &&
+                !sdkFlags.isTorEnabled &&
+                runCatching { pendingSubmitPlanStore.migrationMarks.requiresTor(transaction.rawId) }.getOrDefault(true)
+
+        if (reason != null) {
+            Twig.debug { "Trx resubmission: Skipping ${transaction.txIdString()} $reason" }
+        } else if (requiresMissingTor) {
+            Twig.warn { "Trx resubmission: Skipping ${transaction.txIdString()}, it requires Tor and has no plan" }
+        }
+        return reason != null || requiresMissingTor
+    }
+
     private suspend fun resubmitTransaction(transaction: DbTransactionOverview) {
         val submitPlan = pendingSubmitPlanStore.getSubmitPlan(transaction.rawId)
-        submitPlan.skipReason()?.let { reason ->
-            Twig.debug { "Trx resubmission: Skipping ${transaction.txIdString()} $reason" }
+        if (shouldSkipResubmission(transaction, submitPlan)) {
             return
         }
 

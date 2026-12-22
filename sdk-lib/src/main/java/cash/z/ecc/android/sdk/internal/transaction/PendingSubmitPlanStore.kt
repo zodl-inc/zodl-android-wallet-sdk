@@ -1,5 +1,6 @@
 package cash.z.ecc.android.sdk.internal.transaction
 
+import cash.z.ecc.android.sdk.internal.Twig
 import cash.z.ecc.android.sdk.internal.ext.fromHexReversed
 import cash.z.ecc.android.sdk.internal.ext.toHexReversed
 import cash.z.ecc.android.sdk.internal.storage.preference.api.PreferenceProvider
@@ -7,6 +8,7 @@ import cash.z.ecc.android.sdk.internal.storage.preference.keys.EncryptedPreferen
 import cash.z.ecc.android.sdk.internal.storage.preference.model.entry.PreferenceKey
 import cash.z.ecc.android.sdk.model.CreatedTransaction
 import cash.z.ecc.android.sdk.model.FirstClassByteArray
+import cash.z.ecc.android.sdk.model.Proposal
 import cash.z.ecc.android.sdk.model.SubmitRejection
 import cash.z.ecc.android.sdk.model.TransactionId
 import cash.z.ecc.android.sdk.model.TransactionSubmitResult
@@ -19,6 +21,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlin.coroutines.cancellation.CancellationException
 
 @Suppress("TooManyFunctions")
 internal class PendingSubmitPlanStore(
@@ -52,14 +55,30 @@ internal class PendingSubmitPlanStore(
     /**
      * Runs transaction creation under this store lock so resubmission cannot read a
      * stored tx before it is marked as waiting for a submit plan from the caller.
+     *
+     * @param migrationProposal The proposal the transactions are created from: when it is a migration,
+     * they are marked, with its Tor requirement (see [MigrationTransactionMarks.markTransactionsOf]).
+     * If the requirement cannot be read, or the creation intent cannot be persisted, nothing is created (see
+     * [MigrationTransactionMarks.guardingCreation]).
      */
     suspend fun createAndMarkAwaitingSubmitPlan(
         isMigration: Boolean = false,
+        migrationProposal: Proposal? = null,
         createTransactions: suspend () -> List<CreatedTransaction>
     ): List<CreatedTransaction> =
         mutex.withLock {
             loadFromPreferencesIfNeeded()
-            createTransactions().also { transactions ->
+            val transactions =
+                if (migrationProposal == null) {
+                    createTransactions()
+                } else {
+                    migrationMarks.guardingCreation(migrationProposal) {
+                        createTransactions().also { created ->
+                            migrationMarks.markTransactionsOf(migrationProposal, created.map { it.txId })
+                        }
+                    }
+                }
+            transactions.also {
                 if (isMigration) migrationMarks.markTransactions(transactions.map { it.txId })
                 var changed = false
                 transactions.map { it.txId.toStableKey() }.forEach { transactionId ->
@@ -301,7 +320,9 @@ internal class PendingSubmitPlanStore(
         mutex.withLock {
             loadFromPreferencesIfNeeded()
             loadTransactions().also { transactions ->
-                retainLoadedPlansFor(transactions.map(transactionId), retainMissing)
+                val txIds = transactions.map(transactionId)
+                requireTorAfterUnresolvedCreation(txIds)
+                retainLoadedPlansFor(txIds, retainMissing)
             }
         }
 
@@ -411,6 +432,21 @@ internal class PendingSubmitPlanStore(
 
     private fun ownsKey(transactionId: String) = namespacePrefix.isBlank() || transactionId.startsWith(namespacePrefix)
 
+    /**
+     * A transaction without a plan may be one stored by a creation that never marked it, so while such a creation
+     * is unresolved it requires Tor. Holding [mutex] keeps a running creation of this store out of this.
+     */
+    private suspend fun requireTorAfterUnresolvedCreation(txIds: List<FirstClassByteArray>) {
+        val unplanned = txIds.filterNot { it.toStableKey() in plansByTransactionId }
+        if (unplanned.isEmpty() || !migrationMarks.hasUnresolvedCreation()) return
+        // A requirement that cannot be written still applies in this process, or cannot be read and fails closed.
+        runCatching { migrationMarks.requireTor(unplanned) }
+            .onFailure {
+                if (it is CancellationException) throw it
+                Twig.warn(it) { "Unable to persist the Tor requirement of an unplanned transaction" }
+            }
+    }
+
     private suspend fun retainLoadedPlansFor(
         txIds: List<FirstClassByteArray>,
         retainMissing: suspend (FirstClassByteArray) -> Boolean
@@ -446,7 +482,8 @@ internal class PendingSubmitPlanStore(
         }
         // The marks nothing else erases (proposals, and transactions that never got a plan, such as an abandoned
         // PCZT's) are forgotten once they are old; a planned transaction keeps its mark until its plan is pruned.
-        migrationMarks.pruneStale(plansByTransactionId.keys.toSet())
+        // A candidate is still unmined, so it keeps its marks whether or not it has a plan.
+        migrationMarks.pruneStale(plansByTransactionId.keys + txIds.map { it.toStableKey() })
     }
 
     private fun FirstClassByteArray.toStableKey() = namespacePrefix + byteArray.toHexReversed()

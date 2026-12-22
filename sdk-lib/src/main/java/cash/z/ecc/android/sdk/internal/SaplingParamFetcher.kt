@@ -10,7 +10,9 @@ import kotlin.time.Duration.Companion.seconds
 internal class SaplingParamFetcher(
     private val saplingParamTool: SaplingParamTool,
     private val backend: TypesafeBackend,
-    private val torHttpClientProvider: (suspend () -> HttpClient)? = null
+    private val torHttpClientProvider: (suspend () -> HttpClient)? = null,
+    // Used by a download that requires Tor, whether or not Tor is enabled globally.
+    private val requiredTorHttpClientProvider: (suspend () -> HttpClient)? = null
 ) {
     private val mutex = Mutex()
 
@@ -42,10 +44,20 @@ internal class SaplingParamFetcher(
             }
         }
 
-    suspend fun forceDownload() =
+    /**
+     * Downloads the missing params, throwing on failure. With [requireTor] they are fetched over Tor or not at all;
+     * otherwise the wallet's global Tor setting applies.
+     */
+    suspend fun forceDownload(requireTor: Boolean = false) =
         mutex.withLock {
+            val provider =
+                if (requireTor) {
+                    checkNotNull(requiredTorHttpClientProvider) { "Sapling params require Tor, which is unavailable" }
+                } else {
+                    torHttpClientProvider
+                }
             retryAndRethrow {
-                saplingParamTool.torHttpClientProvider = torHttpClientProvider
+                saplingParamTool.torHttpClientProvider = provider
                 saplingParamTool.ensureParams(saplingParamTool.properties.paramsDirectory)
             }
         }

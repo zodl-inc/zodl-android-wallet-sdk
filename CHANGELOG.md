@@ -7,6 +7,31 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `OrchardMigrationSdk.proposeImmediateMigration(source, destination)`: proposes an immediate send-max move of the
+  account's funds to its own Ironwood receiver, from Orchard or, newly, from Sapling. The Sapling proposal is one
+  transaction; create it with the account's seed, like an ordinary send. Other implementations keep compiling; by
+  default only Orchard to Ironwood is supported.
+- `OrchardMigrationSdk.proposeImmediateMigration(source, destination, requireTor)`: with `requireTor = true`, the
+  transaction created from the proposal is sent only over Tor, even with Tor disabled globally, including automatic
+  retries and after restarts. Sapling parameters downloaded to create it, or to prove its PCZT with
+  `addProofsToPczt`, are fetched over Tor too. If Tor cannot be
+  set up or used, the download or submission fails; there is no direct fallback. If creating such a transaction is
+  interrupted, retries of transactions without a submit plan may also require Tor for up to 24 hours. Other
+  implementations keep compiling; by default `requireTor = true` throws `UnsupportedOperationException`.
+- `Synchronizer.hasPendingMigration(accountUuid)`: whether the account has a migration transaction, created or
+  broadcast by this installation, that is neither mined nor expired. The flow fails when that cannot be determined;
+  other implementations keep compiling and by default always fail with `UnsupportedOperationException`.
+
+### Changed
+- `TransactionEncoderException` has a new subclass, `ImmediateMigrationUnsupportedPoolsException`: exhaustive `when`
+  stops compiling until the new case is handled.
+
+### Fixed
+- `OrchardMigrationSdk`: with `NetworkPrivacyOptions.useTor`, a migration transaction is no longer sent directly when
+  the migration's Tor client fails to start. Nothing is sent, and the attempt returns
+  `TransferResult.NetworkError(retryable = true, isTorFailure = true)`.
+
 ## [9.0.0] - 2026-12-18
 
 ### Added
