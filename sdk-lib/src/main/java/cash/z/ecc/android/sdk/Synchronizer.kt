@@ -97,6 +97,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
@@ -1338,6 +1339,26 @@ interface Synchronizer {
     suspend fun getTransactions(accountUuid: AccountUuid): Flow<List<TransactionOverview>>
 
     /**
+     * Whether the account [accountUuid] has a migration transaction that is neither mined nor expired: an immediate
+     * migration, or one of a scheduled migration. Other transactions, including unrelated payments into Ironwood,
+     * never count, and neither do other accounts. Emits again when the answer changes, at the latest about half a
+     * minute after a change the transactions don't show.
+     *
+     * A scheduled migration's transaction counts from its broadcast, before it appears among the account's
+     * transactions, until it is mined or the wallet has fully scanned up to its expiry height, the last height it can
+     * be mined at, without finding it. A recorded broadcast keeps counting after its migration is cancelled or
+     * restarted. One that was being sent, with no result recorded yet, counts only while its migration is active.
+     *
+     * Only migrations this wallet created or broadcast on this installation are known: one made by another device, or
+     * before the app's data was restored or cleared, is not.
+     *
+     * The flow fails when the answer cannot be determined; treat that as unknown, not as false. By default it always
+     * fails with [UnsupportedOperationException].
+     */
+    fun hasPendingMigration(accountUuid: AccountUuid): Flow<Boolean> =
+        flow { throw UnsupportedOperationException("Pending migrations are not tracked by this Synchronizer") }
+
+    /**
      * Generates and returns an ephemeral address for one-time use, such as when receiving a swap
      * from a decentralized exchange.
      *
@@ -1892,25 +1913,20 @@ interface Synchronizer {
                      * Tor runtime creation cost) is always deferred to first use via [LazyTorClient], regardless of
                      * whether isTorEnabled and/or isExchangeRateEnabled is set. Because the factory only awaits
                      * the backend when Tor is actually first used (much later), the walletClient below can be
-                     * built concurrently with the backend rather than waiting for it.
+                     * built concurrently with the backend rather than waiting for it. The holder exists even when
+                     * both are off, for the submission of a transaction that requires Tor on its own.
                      */
                     val lazyTorClient =
-                        if (sdkFlags.isTorEnabled || sdkFlags.isExchangeRateEnabled) {
-                            LazyTorClient {
-                                val torDir = Files.getTorDir(applicationContext)
-                                TorClient.new(torDir, backendDeferred.await().second.backend, ohttpClientTraceIdPrefix)
-                            }
-                        } else {
-                            null
+                        LazyTorClient {
+                            val torDir = Files.getTorDir(applicationContext)
+                            TorClient.new(torDir, backendDeferred.await().second.backend, ohttpClientTraceIdPrefix)
                         }
 
                     val fetchExchangeChangeUsd =
                         if (sdkFlags.isExchangeRateEnabled) {
-                            lazyTorClient?.let { holder ->
-                                UsdExchangeRateFetcher(
-                                    isolatedTorClient = LazyTorClient { holder.getOrCreate().isolatedTorClient() }
-                                )
-                            }
+                            UsdExchangeRateFetcher(
+                                isolatedTorClient = LazyTorClient { lazyTorClient.getOrCreate().isolatedTorClient() }
+                            )
                         } else {
                             null
                         }
@@ -1918,7 +1934,12 @@ interface Synchronizer {
                     val walletClientFactory =
                         WalletClientFactory(
                             context = applicationContext,
-                            torClient = lazyTorClient?.takeIf { sdkFlags.isTorEnabled }
+                            torClient = lazyTorClient.takeIf { sdkFlags.isTorEnabled }
+                        )
+                    val torWalletClientFactory =
+                        WalletClientFactory(
+                            context = applicationContext,
+                            torClient = lazyTorClient
                         )
 
                     /**
@@ -1959,21 +1980,22 @@ interface Synchronizer {
                     var walletClient: CombinedWalletClient? = null
                     try {
                         val (saplingParamTool, backend) = backendDeferred.await()
-                        val torHttpClientProvider: (suspend () -> io.ktor.client.HttpClient)? =
-                            if (sdkFlags.isTorEnabled && lazyTorClient != null) {
-                                {
-                                    val isolatedTor = lazyTorClient.getOrCreate().isolatedTorClient()
-                                    io.ktor.client.HttpClient(cash.z.ecc.android.sdk.internal.model.TorHttp) {
-                                        engine {
-                                            tor = isolatedTor
-                                            retryLimit = 1
-                                        }
-                                    }
+                        val torHttpClient: suspend () -> io.ktor.client.HttpClient = {
+                            val isolatedTor = lazyTorClient.getOrCreate().isolatedTorClient()
+                            io.ktor.client.HttpClient(cash.z.ecc.android.sdk.internal.model.TorHttp) {
+                                engine {
+                                    tor = isolatedTor
+                                    retryLimit = 1
                                 }
-                            } else {
-                                null
                             }
-                        val saplingParamFetcher = SaplingParamFetcher(saplingParamTool, backend, torHttpClientProvider)
+                        }
+                        val saplingParamFetcher =
+                            SaplingParamFetcher(
+                                saplingParamTool = saplingParamTool,
+                                backend = backend,
+                                torHttpClientProvider = torHttpClient.takeIf { sdkFlags.isTorEnabled },
+                                requiredTorHttpClientProvider = torHttpClient
+                            )
                         val blockStore =
                             DefaultSynchronizerFactory
                                 .defaultCompactBlockRepository(coordinator.fsBlockDbRoot(zcashNetwork, alias), backend)
@@ -2007,12 +2029,18 @@ interface Synchronizer {
                                 setup = setup,
                             )
 
-                        val encoder =
-                            DefaultSynchronizerFactory.defaultEncoder(backend, saplingParamFetcher, repository)
-
                         walletClient = walletClientDeferred.await()
 
                         val downloader = downloaderDeferred.await()
+                        val (preferenceProvider, pendingSubmitPlanStore) = prefsDeferred.await()
+                        val encoder =
+                            DefaultSynchronizerFactory.defaultEncoder(
+                                backend,
+                                saplingParamFetcher,
+                                repository,
+                                pendingSubmitPlanStore.migrationMarks::proposalRequiresTor,
+                                pendingSubmitPlanStore.migrationMarks::pcztRequiresTor
+                            )
                         val txManager =
                             DefaultSynchronizerFactory.defaultTxManager(
                                 encoder,
@@ -2020,12 +2048,13 @@ interface Synchronizer {
                                 sdkFlags,
                                 zcashNetwork
                             ) { walletTipForSubmission(backend) }
-                        val (preferenceProvider, pendingSubmitPlanStore) = prefsDeferred.await()
                         val transactionSubmitter =
                             EndpointTransactionSubmitter(
                                 walletClientFactory = walletClientFactory,
+                                torWalletClientFactory = torWalletClientFactory,
                                 sdkFlags = sdkFlags,
                                 network = zcashNetwork,
+                                requiresTor = pendingSubmitPlanStore.migrationMarks::requiresTor,
                                 walletTip = { walletTipForSubmission(backend) }
                             )
                         val submitPlanExecutor = SubmitPlanExecutor(transactionSubmitter, pendingSubmitPlanStore)
@@ -2067,16 +2096,17 @@ interface Synchronizer {
                                 defaultSubmitEndpoint = lightWalletEndpoint,
                                 pendingSubmitPlanStore = pendingSubmitPlanStore,
                                 sdkFlags = sdkFlags,
-                                onCriticalErrorHandler = onCriticalErrorHandler
+                                onCriticalErrorHandler = onCriticalErrorHandler,
+                                torWalletClientFactory = torWalletClientFactory
                             )
                         keep(synchronizer)
                     } catch (e: CancellationException) {
                         walletClient?.dispose()
-                        lazyTorClient?.dispose()
+                        lazyTorClient.dispose()
                         throw e
                     } catch (e: Exception) {
                         walletClient?.dispose()
-                        lazyTorClient?.dispose()
+                        lazyTorClient.dispose()
                         throw e
                     }
                 }

@@ -52,6 +52,8 @@ import cash.z.ecc.android.sdk.internal.toJniTPQMoveDraws
 import cash.z.ecc.android.sdk.internal.tpqMoveSpendable
 import cash.z.ecc.android.sdk.internal.transaction.MigrationTransactionMarks
 import cash.z.ecc.android.sdk.internal.transaction.PendingSubmitPlanStore
+import cash.z.ecc.android.sdk.internal.transaction.engineMigrationTransactionIds
+import cash.z.ecc.android.sdk.internal.transaction.pendingMigrationFlow
 import cash.z.ecc.android.sdk.internal.transaction.submitTransaction
 import cash.z.ecc.android.sdk.internal.transaction.walletTipForSubmission
 import cash.z.ecc.android.sdk.internal.validateTPQSources
@@ -132,6 +134,7 @@ import com.zodl.slipstream.internal.newestBundledCheckpointHeight
 import com.zodl.slipstream.internal.resolveIntent
 import com.zodl.slipstream.internal.runCatchingCancellable
 import com.zodl.slipstream.internal.shouldCreateAccount
+import com.zodl.slipstream.internal.spend.MigrationTorRouting
 import com.zodl.slipstream.internal.spend.ResubmissionTicker
 import com.zodl.slipstream.internal.spend.SaplingParams
 import com.zodl.slipstream.internal.spend.SlipstreamBroadcaster
@@ -1784,6 +1787,19 @@ class SlipstreamSynchronizer internal constructor(
         return transactionsController.forAccount(accountUuid)
     }
 
+    override fun hasPendingMigration(accountUuid: AccountUuid): Flow<Boolean> =
+        flow {
+            val marks = checkNotNull(planStore) { "Migration marks are unavailable" }.migrationMarks
+            // Waits for the database, which the engine query below reads too.
+            val transactions = getTransactions(accountUuid)
+            val dbDataPath = getWalletDbPathForVoting()
+            emitAll(
+                pendingMigrationFlow(transactions, marks) {
+                    engineMigrationTransactionIds(dbDataPath, network, accountUuid)
+                }
+            )
+        }
+
     /**
      * Gated on full readiness, unlike its read-only neighbours: `getSingleUseTransparentAddress`
      * RESERVES an address (`reserve_next_n_ephemeral_addresses`), so it writes to the very tables
@@ -2534,20 +2550,19 @@ class SlipstreamSynchronizer internal constructor(
                     null
                 }
 
-            val saplingParamsTorHttpClientProvider: (suspend () -> HttpClient)? =
-                if (isTorEnabled) {
-                    {
-                        val isolatedTor = lazyTorClient.getOrCreate().isolatedTorClient()
-                        HttpClient(TorHttp) {
-                            engine {
-                                tor = isolatedTor
-                                retryLimit = 1
-                            }
-                        }
+            val torHttpClient: suspend () -> HttpClient = {
+                val isolatedTor = lazyTorClient.getOrCreate().isolatedTorClient()
+                HttpClient(TorHttp) {
+                    engine {
+                        tor = isolatedTor
+                        retryLimit = 1
                     }
-                } else {
-                    null
                 }
+            }
+            val saplingParamsTorHttpClientProvider = torHttpClient.takeIf { isTorEnabled }
+            val ensureSaplingParamsOverTor: suspend () -> Unit = {
+                SaplingParams.ensureDownloaded(saplingParamsDir, torHttpClient)
+            }
 
             val walletClientFactory =
                 WalletClientFactory(
@@ -2572,6 +2587,14 @@ class SlipstreamSynchronizer internal constructor(
                     EncryptedPreferenceProvider(applicationContext)(),
                     PendingSubmitPlanStore.namespaceFor(zcashNetwork.id, alias)
                 )
+            // A migration that requires Tor gets it even with Tor off globally. The Tor client stays lazy.
+            val torRouting =
+                MigrationTorRouting(
+                    marks = migrationMarks,
+                    torWalletClientFactory = WalletClientFactory(applicationContext, lazyTorClient),
+                    network = zcashNetwork,
+                    walletTip = { walletTipForSubmission(typesafeBackend) }
+                )
             val spendService =
                 SlipstreamSpendService(
                     backend = backend,
@@ -2584,7 +2607,10 @@ class SlipstreamSynchronizer internal constructor(
                         SaplingParams.ensureDownloaded(saplingParamsDir, saplingParamsTorHttpClientProvider)
                     },
                     readRawTransaction = transactionReader::readRawTransaction,
-                    migrationMarks = migrationMarks
+                    migrationMarks = migrationMarks,
+                    defaultEndpoint = lightWalletEndpoint,
+                    ensureSaplingParamsOverTor = ensureSaplingParamsOverTor,
+                    torRouting = torRouting
                 )
 
             val submitPlanPreferences =
@@ -2604,7 +2630,9 @@ class SlipstreamSynchronizer internal constructor(
                     planStore = planStore,
                     saplingParamsDir = saplingParamsDir,
                     transactionReader = transactionReader,
-                    saplingParamsTorHttpClientProvider = saplingParamsTorHttpClientProvider
+                    saplingParamsTorHttpClientProvider = saplingParamsTorHttpClientProvider,
+                    ensureSaplingParamsOverTor = ensureSaplingParamsOverTor,
+                    torRouting = torRouting
                 )
 
             val resubmissionTicker =
@@ -2615,18 +2643,20 @@ class SlipstreamSynchronizer internal constructor(
                         val raw = FirstClassByteArray(candidate.raw)
                         // Every endpoint of the plan is asked again, so that each can answer explicitly.
                         resubmitToPlanEndpoints(planStore, txId, lightWalletEndpoint) { endpoint ->
-                            if (endpoint == lightWalletEndpoint) {
-                                walletClient.submitTransaction(raw, txId, sdkFlags, zcashNetwork) {
-                                    walletTipForSubmission(typesafeBackend)
-                                }
-                            } else {
-                                val client = walletClientFactory.create(endpoint)
-                                try {
-                                    client.submitTransaction(raw, txId, sdkFlags, zcashNetwork) {
+                            torRouting.submit(endpoint, raw, txId) {
+                                if (endpoint == lightWalletEndpoint) {
+                                    walletClient.submitTransaction(raw, txId, sdkFlags, zcashNetwork) {
                                         walletTipForSubmission(typesafeBackend)
                                     }
-                                } finally {
-                                    withContext(NonCancellable) { client.dispose() }
+                                } else {
+                                    val client = walletClientFactory.create(endpoint)
+                                    try {
+                                        client.submitTransaction(raw, txId, sdkFlags, zcashNetwork) {
+                                            walletTipForSubmission(typesafeBackend)
+                                        }
+                                    } finally {
+                                        withContext(NonCancellable) { client.dispose() }
+                                    }
                                 }
                             }
                         }

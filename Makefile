@@ -148,6 +148,12 @@ build: ## Build every module in debug mode
 build-release: ## Build every module in release mode
 	$(GRADLE) assembleRelease
 
+# One Gradle invocation, so the native libraries are built only once. Verification
+# needs all four ABIs, so this fails if RUST_ANDROID_ABIS is narrowed.
+.PHONY: build-release-verified
+build-release-verified: ## Build release mode for all ABIs and verify the backend AAR
+	$(GRADLE) assembleRelease :backend-lib:verifyReleaseAar
+
 # The plain aggregates cover the Android side only, which is what most changes
 # touch. The *-all variants additionally cover the Rust crate.
 

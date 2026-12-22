@@ -2,9 +2,11 @@
 
 package cash.z.ecc.android.sdk
 
+import cash.z.ecc.android.sdk.exception.TransactionEncoderException
 import cash.z.ecc.android.sdk.model.Pczt
 import cash.z.ecc.android.sdk.model.Proposal
 import cash.z.ecc.android.sdk.model.TransactionId
+import cash.z.ecc.android.sdk.model.TransactionPool
 import cash.z.ecc.android.sdk.model.UnifiedSpendingKey
 import kotlinx.coroutines.flow.Flow
 import kotlin.time.Duration
@@ -882,11 +884,82 @@ interface OrchardMigrationSdk {
      * send's proposal (`RustBackend.proposeTransfer`'s encoding) rather than a migration-specific
      * type — this replaces the old, engine-routed `MigrationSchedule`-returning version.
      *
+     * Compatibility entry point: equivalent to `proposeImmediateMigration(ORCHARD, IRONWOOD)`. New callers should use
+     * the overload taking the source and destination pools.
+     *
      * @throws cash.z.ecc.android.sdk.exception.TransactionEncoderException.ProposalTooLargeException
      * if the sweep would spend too many notes to fit in a block, or, from NU7, exceed a ZIP 218
      * shielded action limit of a block. Any other failure is thrown as the backend reports it.
      */
     suspend fun proposeImmediateMigration(): Proposal
+
+    /**
+     * Proposes an ordinary send-max transaction sweeping all spendable [source] funds into this account's own
+     * [destination] receiver, bypassing the migration engine exactly like [proposeImmediateMigration]. Supported pairs
+     * are [TransactionPool.ORCHARD] → [TransactionPool.IRONWOOD], identical to [proposeImmediateMigration], and
+     * [TransactionPool.SAPLING] → [TransactionPool.IRONWOOD].
+     *
+     * The Orchard sweep is bounded by the block size. The Sapling sweep is bounded by the ZIP 273 default relay
+     * size instead, so a sweep the mempool would refuse fails here rather than at broadcast; it also fails before
+     * NU6.3 (Ironwood) is active and for an account without Sapling spending authority.
+     *
+     * A Sapling proposal is checked to be a single transaction drawing only from Sapling notes before it is
+     * returned. Like an Orchard one, it is marked as a migration proposal, so the transaction created from it is never
+     * reported as rejected. Sign and submit it like an ordinary send: creating its transaction downloads the Sapling
+     * parameters its proofs need, and requires an account derived from the seed. Read the amounts from the proposal
+     * ([Proposal.amountDrawnFrom], [Proposal.totalPaymentAmount], [Proposal.totalFeeRequired]).
+     *
+     * The default implementation keeps implementations written before this overload existed source-compatible and
+     * fails closed: it delegates only ORCHARD → IRONWOOD to the no-argument [proposeImmediateMigration] and throws
+     * [TransactionEncoderException.ImmediateMigrationUnsupportedPoolsException] for every other pair, Sapling
+     * included, so such an implementation can never sweep Orchard when another source was asked for.
+     *
+     * @throws TransactionEncoderException.ImmediateMigrationUnsupportedPoolsException
+     * for any unsupported pair, before anything is proposed.
+     * @throws TransactionEncoderException.ProposalTooLargeException
+     * if an Orchard sweep would spend too many notes to fit in a block, a Sapling sweep would exceed the ZIP 273
+     * relay size, or either would exceed, from NU7, a ZIP 218 shielded action limit of a block.
+     * @throws IllegalStateException if the backend's Sapling proposal is not a single transaction drawing only from
+     * Sapling notes. Any other failure is thrown as the backend reports it.
+     */
+    suspend fun proposeImmediateMigration(
+        source: TransactionPool,
+        destination: TransactionPool
+    ): Proposal =
+        if (source == TransactionPool.ORCHARD && destination == TransactionPool.IRONWOOD) {
+            proposeImmediateMigration()
+        } else {
+            throw TransactionEncoderException.ImmediateMigrationUnsupportedPoolsException(source, destination)
+        }
+
+    /**
+     * [proposeImmediateMigration] with a Tor requirement, recorded with the proposal before it is returned. With
+     * [requireTor] the transaction created from it is only ever sent over Tor, through retries and restarts, and is
+     * not sent at all while Tor is unavailable. Without it the app's ordinary routing applies; it never forces a
+     * direct connection.
+     *
+     * The default implementation cannot record the requirement, so it fails closed: with [requireTor] it proposes
+     * nothing.
+     *
+     * @throws TransactionEncoderException.ImmediateMigrationUnsupportedPoolsException
+     * for any unsupported pair, before anything is proposed.
+     * @throws UnsupportedOperationException if [requireTor] is asked of an implementation that cannot enforce it.
+     * Otherwise it fails as [proposeImmediateMigration] does.
+     */
+    suspend fun proposeImmediateMigration(
+        source: TransactionPool,
+        destination: TransactionPool,
+        requireTor: Boolean
+    ): Proposal {
+        if (!requireTor) return proposeImmediateMigration(source, destination)
+        val isSupported =
+            destination == TransactionPool.IRONWOOD &&
+                (source == TransactionPool.ORCHARD || source == TransactionPool.SAPLING)
+        if (!isSupported) {
+            throw TransactionEncoderException.ImmediateMigrationUnsupportedPoolsException(source, destination)
+        }
+        throw UnsupportedOperationException("This implementation cannot require Tor for a migration")
+    }
 
     /**
      * User has confirmed the schedule. SDK signs all transactions and stores them
