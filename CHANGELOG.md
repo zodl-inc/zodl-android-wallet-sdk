@@ -33,6 +33,8 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `OrchardMigrationSdk`: with `NetworkPrivacyOptions.useTor`, a migration transaction is no longer sent directly when
   the migration's Tor client fails to start. Nothing is sent, and the attempt returns
   `TransferResult.NetworkError(retryable = true, isTorFailure = true)`.
+- Backend AAR packaging: a clean build could produce an AAR with missing native libraries, and a build that reused
+  earlier outputs could include test-only JNI exports.
 
 ## [9.0.0] - 2026-12-18
 
