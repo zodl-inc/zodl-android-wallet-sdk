@@ -20,13 +20,15 @@ use zcash_client_backend::data_api::MaxSpendMode;
 use zcash_client_backend::data_api::wallet::TargetHeight;
 use zcash_client_backend::data_api::wallet::input_selection::{LockFilter, LockedInputPolicy};
 use zcash_client_backend::data_api::wallet::{ConfirmationsPolicy, propose_send_max_transfer};
-use zcash_client_backend::data_api::{Account, InputSource, WalletRead, WalletWrite};
+use zcash_client_backend::data_api::{
+    Account, AccountPurpose, InputSource, WalletRead, WalletWrite,
+};
 use zcash_client_backend::fees::StandardFeeRule;
 use zcash_client_backend::proposal::{MaxTransactionSize, Proposal};
 use zcash_client_sqlite::AccountUuid;
 use zcash_keys::keys::UnifiedFullViewingKey;
 use zcash_protocol::ShieldedPool;
-use zcash_protocol::consensus::{BlockHeight, Network, Parameters};
+use zcash_protocol::consensus::{BlockHeight, Network, NetworkUpgrade, Parameters};
 use zcash_protocol::value::Zatoshis;
 
 use zcash_client_sqlite::pool_migration::orchard_ironwood::PoolMigrations;
@@ -415,14 +417,129 @@ where
     <DbT as WalletRead>::Error: std::fmt::Display + std::fmt::Debug,
     P: Parameters + Clone,
 {
-    let orchard_fvk = wallet
+    propose_immediate_sweep(params, wallet, account, ImmediateSource::Orchard)
+}
+
+/// IMMEDIATE mode's Sapling to Ironwood sweep: the same single-transaction send-max as
+/// [`propose_immediate_send_max`], to the same internal Ironwood receiver, with the same
+/// `MaxSpendable` mode, confirmations policy and exclusion of locked inputs, but spending
+/// Sapling notes only. Orchard and transparent funds stay where they are.
+///
+/// It differs from the Orchard sweep in three ways:
+///
+/// - It fails before NU6.3 (Ironwood) is active at the chain tip. Before activation, a payment to
+///   the internal Orchard receiver is built as an Orchard output, so the sweep would move the
+///   Sapling funds to Orchard rather than to Ironwood. The Orchard sweep keeps its ungated
+///   behaviour.
+/// - It refuses an account without Sapling spending authority: one imported as view-only, or
+///   whose viewing key carries no Sapling component.
+/// - It bounds the transaction by [`MaxTransactionSize::ZIP_273_DEFAULT`], the relay limit, as
+///   the iOS SDK does, rather than by the block size: a sweep the mempool would refuse is reported
+///   when proposed instead of failing at broadcast.
+///
+/// A sweep over that size or over a ZIP 218 shielded action limit fails with
+/// [`crate::proposal_error::ProposalRejection::TransactionTooLarge`], with no partial sweep
+/// proposed in its place. Every other failure is this function's own text.
+pub fn propose_immediate_sapling_send_max<DbT, P>(
+    params: &P,
+    wallet: &mut DbT,
+    account: <DbT as InputSource>::AccountId,
+) -> anyhow::Result<Proposal<StandardFeeRule, <DbT as InputSource>::NoteRef>>
+where
+    DbT: WalletWrite
+        + InputSource<Error = <DbT as WalletRead>::Error, AccountId = <DbT as WalletRead>::AccountId>,
+    <DbT as InputSource>::NoteRef: Copy + Eq + Ord + std::fmt::Debug + std::fmt::Display,
+    <DbT as WalletRead>::Error: std::fmt::Display + std::fmt::Debug,
+    P: Parameters + Clone,
+{
+    propose_immediate_sweep(params, wallet, account, ImmediateSource::Sapling)
+}
+
+/// The pool an immediate sweep spends from. Each sweep spends exactly one pool.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ImmediateSource {
+    Orchard,
+    Sapling,
+}
+
+impl ImmediateSource {
+    /// The only pool the sweep may select notes from.
+    fn pool(self) -> ShieldedPool {
+        match self {
+            ImmediateSource::Orchard => ShieldedPool::Orchard,
+            ImmediateSource::Sapling => ShieldedPool::Sapling,
+        }
+    }
+
+    /// The size bound the sweep's transaction must stay within.
+    fn max_transaction_size(self) -> MaxTransactionSize {
+        match self {
+            ImmediateSource::Orchard => MaxTransactionSize::BLOCK,
+            ImmediateSource::Sapling => MaxTransactionSize::ZIP_273_DEFAULT,
+        }
+    }
+
+    /// Whether the sweep is refused until NU6.3 is active at the chain tip.
+    fn requires_ironwood_active(self) -> bool {
+        match self {
+            ImmediateSource::Orchard => false,
+            ImmediateSource::Sapling => true,
+        }
+    }
+}
+
+/// The shared body of [`propose_immediate_send_max`] and [`propose_immediate_sapling_send_max`].
+fn propose_immediate_sweep<DbT, P>(
+    params: &P,
+    wallet: &mut DbT,
+    account: <DbT as InputSource>::AccountId,
+    source: ImmediateSource,
+) -> anyhow::Result<Proposal<StandardFeeRule, <DbT as InputSource>::NoteRef>>
+where
+    DbT: WalletWrite
+        + InputSource<Error = <DbT as WalletRead>::Error, AccountId = <DbT as WalletRead>::AccountId>,
+    <DbT as InputSource>::NoteRef: Copy + Eq + Ord + std::fmt::Debug + std::fmt::Display,
+    <DbT as WalletRead>::Error: std::fmt::Display + std::fmt::Debug,
+    P: Parameters + Clone,
+{
+    let account_row = wallet
         .get_account(account)
         .map_err(|e| anyhow::anyhow!("account lookup failed: {e}"))?
-        .ok_or_else(|| anyhow::anyhow!("unknown account"))?
-        .ufvk()
+        .ok_or_else(|| anyhow::anyhow!("unknown account"))?;
+    let ufvk = account_row.ufvk();
+
+    if source == ImmediateSource::Sapling {
+        if matches!(account_row.purpose(), AccountPurpose::ViewOnly) {
+            return Err(anyhow::anyhow!(
+                "account is view-only, so it has no authority to spend its Sapling funds"
+            ));
+        }
+        if ufvk.and_then(|ufvk| ufvk.sapling()).is_none() {
+            return Err(anyhow::anyhow!("account has no Sapling full viewing key"));
+        }
+    }
+
+    let orchard_fvk = ufvk
         .and_then(|ufvk| ufvk.orchard())
         .cloned()
         .ok_or_else(|| anyhow::anyhow!("account has no Orchard full viewing key"))?;
+
+    if source.requires_ironwood_active() {
+        // Before NU6.3 a payment to an Orchard receiver is built as an Orchard output, so the
+        // sweep would land in Orchard rather than Ironwood.
+        let chain_tip = wallet
+            .chain_height()
+            .map_err(|e| anyhow::anyhow!("chain height lookup failed: {e}"))?
+            .ok_or_else(|| anyhow::anyhow!("wallet has no chain tip yet"))?;
+        match params.activation_height(NetworkUpgrade::Nu6_3) {
+            Some(h) if chain_tip >= h => (),
+            _ => {
+                return Err(anyhow::anyhow!(
+                    "Ironwood (NU6.3) is not active yet; there is nothing to migrate to."
+                ));
+            }
+        }
+    }
 
     let ironwood_receiver = orchard_fvk.address_at(0u32, Scope::Internal);
     let recipient = zcash_client_backend::address::Receiver::Orchard(ironwood_receiver)
@@ -432,14 +549,14 @@ where
         wallet,
         params,
         account,
-        &[ShieldedPool::Orchard],
+        &[source.pool()],
         &StandardFeeRule::Zip317,
         recipient,
         None, // no memo
         MaxSpendMode::MaxSpendable,
         ConfirmationsPolicy::default(),
         &LockedInputPolicy::Exclude,
-        MaxTransactionSize::BLOCK,
+        source.max_transaction_size(),
         None, // no note locking for the immediate sweep itself
     )
     .map_err(|e| match crate::proposal_error::too_large_rejection(&e) {

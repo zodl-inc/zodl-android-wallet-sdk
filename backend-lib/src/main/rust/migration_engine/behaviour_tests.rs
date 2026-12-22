@@ -10,19 +10,33 @@
 //! NU7, over a ZIP 218 shielded action limit, and both lanes report that as
 //! [`ProposalRejection::TransactionTooLarge`], so that it reaches Kotlin as the typed "too large"
 //! exception an ordinary send gets.
+//!
+//! The immediate Sapling to Ironwood migration ([`super::propose_immediate_sapling_send_max`])
+//! shares the immediate lane's body, but spends Sapling only, is gated on NU6.3, refuses a
+//! view-only account, and is bounded by the ZIP 273 relay size rather than the block size.
 
 use std::collections::BTreeSet;
+use std::convert::Infallible;
 
 use zcash_address::ZcashAddress;
-use zcash_client_backend::data_api::{Account as _, testing::TestBuilder};
-use zcash_protocol::{ShieldedPool, consensus::Parameters, local_consensus::LocalNetwork};
+use zcash_client_backend::data_api::{
+    Account as _, AccountPurpose, WalletWrite as _,
+    locking::{LockOwner, LockRequest},
+    testing::{AddressType, FakeCompactOutput, TestBuilder},
+    wallet::{ConfirmationsPolicy, input_selection::SpendPolicy, propose_transfer},
+};
+use zcash_client_backend::proposal::MaxTransactionSize;
+use zcash_client_backend::zip321::{Payment, TransactionRequest};
+use zcash_protocol::{
+    PoolType, ShieldedPool, consensus::Parameters, local_consensus::LocalNetwork, value::Zatoshis,
+};
 
 use crate::proposal_error::ProposalRejection;
 use crate::send_max::tests::{
     CONFIRMATIONS, NOTE_VALUE, OVER_THE_ACTION_LIMIT, Received, TestProposal, TestWallet,
-    ironwood_active_network, mine_empty_blocks, nu8_network, receive, scan_from, spent_notes,
-    spent_pools, unscanned_wallet, wallet_with, wallet_with_orchard_notes_on,
-    wallet_with_too_many_notes_on,
+    ironwood_active_network, mine_empty_blocks, nu8_network, receive, sapling_recipient, scan_from,
+    small_note_value, spent_notes, spent_pools, unscanned_wallet, wallet_with,
+    wallet_with_orchard_notes_on, wallet_with_too_many_notes_on,
 };
 
 /// The default test network, on which NU6.3 (Ironwood) is not active.
@@ -262,4 +276,247 @@ fn both_lanes_still_propose_more_notes_than_a_send_bound_allows() {
     assert_eq!(spent_notes(&immediate).len(), MORE_NOTES_THAN_A_SEND_BOUND);
     let engine = propose_engine(&mut st).expect("the engine lane proposes");
     assert_eq!(spent_notes(&engine).len(), MORE_NOTES_THAN_A_SEND_BOUND);
+}
+
+// Immediate Sapling lane: `MaxSpendable` over Sapling only, NU6.3 gate, ZIP 273 relay size.
+
+/// The immediate Sapling lane's proposal for the test wallet's account.
+fn propose_immediate_sapling(st: &mut TestWallet) -> anyhow::Result<TestProposal> {
+    let account = st.test_account().unwrap().id();
+    let network = *st.network();
+    super::propose_immediate_sapling_send_max(&network, st.wallet_mut(), account)
+}
+
+/// Asserts that the proposal's only payment is an Ironwood output.
+fn assert_pays_into_ironwood(proposal: &TestProposal) {
+    assert_eq!(
+        proposal.steps().head.payment_pools().get(&0),
+        Some(&PoolType::IRONWOOD)
+    );
+}
+
+/// A wallet on `network` holding `count` spendable Sapling notes, each worth
+/// [`small_note_value`]: more than the marginal fee it costs to spend.
+fn wallet_with_sapling_notes_on(network: LocalNetwork, count: usize) -> TestWallet {
+    const NOTES_PER_BLOCK: usize = 50;
+    let mut st = unscanned_wallet(network);
+    let fvk = st
+        .test_account()
+        .unwrap()
+        .usk()
+        .sapling()
+        .unwrap()
+        .to_diversifiable_full_viewing_key();
+    let output = FakeCompactOutput::new(
+        fvk,
+        AddressType::DefaultExternal,
+        Zatoshis::const_from_u64(small_note_value()),
+    );
+    let first = (0..count)
+        .step_by(NOTES_PER_BLOCK)
+        .map(|received| {
+            let block = vec![output.clone(); NOTES_PER_BLOCK.min(count - received)];
+            st.generate_next_block_multi(&block).0
+        })
+        .min()
+        .expect("at least one note");
+    mine_empty_blocks(&mut st, CONFIRMATIONS);
+    scan_from(&mut st, first);
+    st
+}
+
+/// More Sapling notes than one transaction can spend within the ZIP 273 default relay size of
+/// 320,000 bytes (a Sapling spend is 352 bytes), but far fewer than a block could hold.
+const SAPLING_OVER_THE_RELAY_SIZE: usize = 1_000;
+
+/// More Sapling notes than the ZIP 218 Sapling limit of 300 spends and outputs allows, few enough
+/// that their transaction stays within the ZIP 273 relay size.
+const SAPLING_OVER_THE_IO_LIMIT: usize = 310;
+
+/// A wallet on `network` with one spendable Sapling note, then one Sapling note that is not yet
+/// spendable.
+fn wallet_with_an_unconfirmed_sapling_note(network: LocalNetwork) -> TestWallet {
+    let mut st = unscanned_wallet(network);
+    let first = receive(&mut st, Received::Sapling(NOTE_VALUE));
+    mine_empty_blocks(&mut st, CONFIRMATIONS);
+    receive(&mut st, Received::Sapling(NOTE_VALUE));
+    scan_from(&mut st, first);
+    st
+}
+
+/// Locks the inputs of an ordinary payment of half a note to an outside Sapling address, as an
+/// in-flight foreground send would, returning the notes it locked.
+fn lock_a_payment(st: &mut TestWallet) -> BTreeSet<zcash_client_sqlite::ReceivedNoteId> {
+    let account = st.test_account().unwrap().id();
+    let network = *st.network();
+    let recipient = sapling_recipient(st);
+    let (change_strategy, input_selector) =
+        crate::zip317_helper(None, crate::change_split_policy(None));
+    let request = TransactionRequest::new(vec![
+        Payment::new(
+            recipient,
+            Some(Zatoshis::const_from_u64(NOTE_VALUE / 2)),
+            None,
+            None,
+            None,
+            vec![],
+        )
+        .unwrap(),
+    ])
+    .unwrap();
+    let in_flight = propose_transfer::<_, _, _, _, Infallible>(
+        st.wallet_mut(),
+        &network,
+        account,
+        &input_selector,
+        &change_strategy,
+        request,
+        ConfirmationsPolicy::default(),
+        &SpendPolicy::default(),
+        MaxTransactionSize::BLOCK,
+        Some(LockRequest::new(LockOwner::new([1; 32]), 100)),
+        None,
+    )
+    .unwrap_or_else(|e| panic!("proposes the in-flight payment: {e}"));
+    spent_notes(&in_flight)
+}
+
+/// With Sapling and Orchard funds, the Sapling lane sweeps every spendable Sapling note, and only
+/// those, into an Ironwood output at the account's own internal receiver without a memo. The
+/// Orchard lane on the same wallet still sweeps Orchard only.
+#[test]
+fn immediate_sapling_lane_sweeps_sapling_only_into_ironwood() {
+    let mut st = wallet_with(
+        ironwood_active_network(),
+        &[
+            Received::Sapling(NOTE_VALUE),
+            Received::Orchard(NOTE_VALUE),
+            Received::Sapling(NOTE_VALUE),
+        ],
+    );
+
+    let sapling = propose_immediate_sapling(&mut st).expect("the Sapling lane proposes");
+    assert_eq!(spent_notes(&sapling).len(), 2);
+    assert_eq!(
+        spent_pools(&sapling),
+        BTreeSet::from([ShieldedPool::Sapling])
+    );
+    assert_pays_only_without_memo(&sapling, &own_internal_receiver(&st));
+    assert_pays_into_ironwood(&sapling);
+
+    let orchard = propose_immediate(&mut st).expect("the Orchard lane proposes");
+    assert_eq!(spent_notes(&orchard).len(), 1);
+    assert_eq!(
+        spent_pools(&orchard),
+        BTreeSet::from([ShieldedPool::Orchard])
+    );
+}
+
+/// `MaxSpendable`: an unconfirmed Sapling note is left behind rather than failing the proposal.
+#[test]
+fn immediate_sapling_lane_leaves_an_unconfirmed_note_behind() {
+    let mut st = wallet_with_an_unconfirmed_sapling_note(ironwood_active_network());
+
+    let proposal =
+        propose_immediate_sapling(&mut st).expect("MaxSpendable leaves the unconfirmed note");
+
+    assert_eq!(spent_notes(&proposal).len(), 1);
+    assert_eq!(
+        spent_pools(&proposal),
+        BTreeSet::from([ShieldedPool::Sapling])
+    );
+}
+
+/// A Sapling note locked by another in-flight proposal is never selected.
+#[test]
+fn immediate_sapling_lane_excludes_locked_notes() {
+    let mut st = wallet_with(
+        ironwood_active_network(),
+        &[Received::Sapling(NOTE_VALUE), Received::Sapling(NOTE_VALUE)],
+    );
+    let locked = lock_a_payment(&mut st);
+    assert_eq!(locked.len(), 1);
+
+    let proposal = propose_immediate_sapling(&mut st).expect("the unlocked note is swept");
+
+    let swept = spent_notes(&proposal);
+    assert_eq!(swept.len(), 1);
+    assert!(swept.is_disjoint(&locked), "a locked note was selected");
+}
+
+/// No spendable Sapling note, although Orchard funds and an unconfirmed Sapling note exist: the
+/// lane's own `Debug`-formatted text, not a typed rejection.
+#[test]
+fn immediate_sapling_lane_reports_no_spendable_sapling_as_its_own_text() {
+    let mut st = wallet_with_an_unconfirmed_orchard_note(ironwood_active_network());
+
+    let error = propose_immediate_sapling(&mut st).expect_err("nothing spendable in Sapling");
+
+    assert_untyped(
+        &error,
+        "Error proposing immediate send-max: InsufficientFunds",
+    );
+}
+
+/// Unlike the Orchard lane, the Sapling lane refuses to propose before NU6.3 is active: the
+/// payment would be built as an Orchard output.
+#[test]
+fn immediate_sapling_lane_is_gated_on_nu6_3() {
+    let mut st = wallet_with(PRE_NU6_3, &[Received::Sapling(NOTE_VALUE)]);
+
+    let error = propose_immediate_sapling(&mut st).expect_err("NU6.3 is not active");
+
+    assert_eq!(
+        error.to_string(),
+        "Ironwood (NU6.3) is not active yet; there is nothing to migrate to."
+    );
+    assert!(error.downcast_ref::<ProposalRejection>().is_none());
+}
+
+/// A view-only account has no authority to spend its Sapling funds.
+#[test]
+fn immediate_sapling_lane_refuses_a_view_only_account() {
+    let network = ironwood_active_network();
+    let mut st = wallet_with(network, &[Received::Sapling(NOTE_VALUE)]);
+    let ufvk = zcash_keys::keys::UnifiedSpendingKey::from_seed(
+        &network,
+        &[7u8; 32],
+        zip32::AccountId::ZERO,
+    )
+    .unwrap()
+    .to_unified_full_viewing_key();
+    let birthday = st.test_account().unwrap().birthday().clone();
+    let imported = st
+        .wallet_mut()
+        .import_account_ufvk("imported", &ufvk, &birthday, AccountPurpose::ViewOnly, None)
+        .unwrap()
+        .id();
+
+    let error = super::propose_immediate_sapling_send_max(&network, st.wallet_mut(), imported)
+        .expect_err("a view-only account cannot spend");
+
+    assert_untyped(&error, "account is view-only");
+}
+
+/// A Sapling sweep over the ZIP 273 relay size is refused whole, as the typed "too large"
+/// rejection, although it would fit in a block: no partial sweep is proposed in its place.
+#[test]
+fn immediate_sapling_lane_refuses_a_sweep_over_the_zip_273_relay_size() {
+    let mut st =
+        wallet_with_sapling_notes_on(ironwood_active_network(), SAPLING_OVER_THE_RELAY_SIZE);
+
+    let error = propose_immediate_sapling(&mut st).expect_err("the sweep exceeds the relay size");
+
+    assert_too_large(&error);
+}
+
+/// From NU7 a Sapling sweep over the ZIP 218 Sapling limit is refused whole, as the typed "too
+/// large" rejection, although it is within the relay size.
+#[test]
+fn immediate_sapling_lane_refuses_a_sweep_over_a_zip_218_action_limit() {
+    let mut st = wallet_with_sapling_notes_on(nu8_network(), SAPLING_OVER_THE_IO_LIMIT);
+
+    let error = propose_immediate_sapling(&mut st).expect_err("the sweep exceeds an action limit");
+
+    assert_too_large(&error);
 }

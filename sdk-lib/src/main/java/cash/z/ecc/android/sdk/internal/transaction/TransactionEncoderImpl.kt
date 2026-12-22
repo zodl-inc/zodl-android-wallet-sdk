@@ -37,7 +37,8 @@ import kotlin.coroutines.cancellation.CancellationException
 internal class TransactionEncoderImpl(
     private val backend: TypesafeBackend,
     private val saplingParamFetcher: SaplingParamFetcher,
-    private val repository: DerivedDataRepository
+    private val repository: DerivedDataRepository,
+    private val requiresTor: suspend (Proposal) -> Boolean = { false }
 ) : TransactionEncoder {
     /**
      * Creates a proposal for transferring from a valid ZIP-321 Payment URI string
@@ -201,7 +202,8 @@ internal class TransactionEncoderImpl(
 
     /**
      * The Sapling parameters (about 50 MB) are fetched only when [proposal] needs Sapling proofs: a
-     * proposal without Sapling spends or outputs builds without them.
+     * proposal without Sapling spends or outputs builds without them. For a proposal that [requiresTor] they are
+     * fetched over Tor only.
      */
     @Throws(
         TransactionEncoderException.AnchorNotFoundException::class,
@@ -226,7 +228,7 @@ internal class TransactionEncoderImpl(
         val transactionIds =
             runCatching {
                 if (backend.proposalRequiresSaplingProofs(proposal)) {
-                    saplingParamFetcher.forceDownload()
+                    saplingParamFetcher.forceDownload(requireTor = requiresTor(proposal))
                     Twig.debug { "params exist! attempting to send..." }
                 }
                 backend.createProposedTransactions(proposal, account, seed, ovkPolicy, sizeBound)

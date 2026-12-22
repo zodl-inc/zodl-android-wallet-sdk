@@ -365,6 +365,29 @@ class MigrationRustBackend private constructor() {
         }
 
     /**
+     * The Sapling counterpart of [proposeImmediateSendMax]: proposes an ordinary send-max transaction sweeping all
+     * spendable Sapling funds into this account's own Ironwood receiver, bypassing the migration engine (no
+     * `MigrationState` is read or written). Returns the proposal proto-encoded exactly like
+     * [proposeImmediateSendMax]'s. Unlike the Orchard sweep, it is bounded by the ZIP 273 default relay size
+     * rather than by the block size, and it fails before NU6.3 (Ironwood) is active or for an account without
+     * Sapling spending authority.
+     *
+     * @throws ProposalRejectedException with reason [ProposalRejectedException.TRANSACTION_TOO_LARGE]
+     * if the sweep would exceed the ZIP 273 relay size, or, from NU7, a ZIP 218 shielded action limit
+     * of a block
+     * @throws RuntimeException for any other failure
+     */
+    @Throws(RuntimeException::class)
+    suspend fun proposeImmediateSaplingSendMax(
+        dbDataPath: String,
+        networkId: Int,
+        accountUuidBytes: ByteArray
+    ): ByteArray =
+        withContext(SdkDispatchers.DATABASE_IO) {
+            proposeImmediateSaplingSendMaxNative(dbDataPath, networkId, accountUuidBytes)
+        }
+
+    /**
      * Commits and signs the migration plan [proposalHandle] identifies. No schedule fields cross
      * the boundary — the plan's details live only on the Rust side, and this throws if the
      * identified plan is missing or has been superseded by a later propose/prepare call, so it
@@ -910,6 +933,14 @@ class MigrationRustBackend private constructor() {
         @JvmStatic
         @Throws(RuntimeException::class)
         private external fun proposeImmediateSendMaxNative(
+            dbDataPath: String,
+            networkId: Int,
+            accountUuidBytes: ByteArray
+        ): ByteArray
+
+        @JvmStatic
+        @Throws(RuntimeException::class)
+        private external fun proposeImmediateSaplingSendMaxNative(
             dbDataPath: String,
             networkId: Int,
             accountUuidBytes: ByteArray

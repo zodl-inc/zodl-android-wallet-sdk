@@ -773,6 +773,7 @@ sealed class TransactionEncoderException(
     /**
      * Signals that a proposal could not be created because its transaction would spend too many
      * notes to fit in a block, would exceed a ZIP 218 shielded action limit of a block (from NU7),
+     * would exceed the ZIP 273 default relay size (the bound of an immediate Sapling migration),
      * or would not stay within the [cash.z.ecc.android.sdk.model.TransactionSizeBound] the caller
      * passed. A send-max cannot back
      * off to a smaller amount, so the wallet's notes must first be consolidated (or the amount sent
@@ -889,4 +890,14 @@ sealed class TransactionEncoderException(
     data class TPQMigrationMixedInputsUnsupportedException(
         val detail: String
     ) : TransactionEncoderException("The selected sources cannot move in one transaction: $detail")
+
+    /**
+     * An immediate migration was requested between pools it does not support. Only [TransactionPool.SAPLING] and
+     * [TransactionPool.ORCHARD] can be migrated immediately, and only to [TransactionPool.IRONWOOD]. Nothing was
+     * proposed.
+     */
+    data class ImmediateMigrationUnsupportedPoolsException(
+        val source: TransactionPool,
+        val destination: TransactionPool
+    ) : TransactionEncoderException("An immediate migration from $source to $destination is not supported")
 }

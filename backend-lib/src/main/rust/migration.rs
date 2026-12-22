@@ -1298,6 +1298,46 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_
     unwrap_exc_or(&mut env, res, ptr::null_mut())
 }
 
+/// IMMEDIATE mode's Sapling to Ironwood proposal entry point: the counterpart of
+/// `proposeImmediateSendMaxNative` with the same parameters and the same encoding of the returned
+/// proposal, sweeping every spendable Sapling note (and nothing else) into the account's own
+/// internal Ironwood receiver (`migration_engine::propose_immediate_sapling_send_max`). Like the
+/// Orchard sweep, it never reads or writes the persisted `MigrationState`.
+///
+/// Fails before NU6.3 is active and for an account without Sapling spending authority. A sweep
+/// over the ZIP 273 relay size or a ZIP 218 shielded action limit is thrown as the
+/// `transaction_too_large` `ProposalRejectedException` (see `crate::throw_if_proposal_rejection`);
+/// every other failure is the generic `RuntimeException`.
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_proposeImmediateSaplingSendMaxNative<
+    'local,
+>(
+    mut env: JNIEnv<'local>,
+    _: JClass<'local>,
+    db_data: JString<'local>,
+    network_id: jint,
+    account_uuid: JByteArray<'local>,
+) -> jbyteArray {
+    let res = catch_unwind(&mut env, |env| {
+        let (network, mut wallet, _store_conn) = open(system_rng(), env, db_data, network_id)?;
+        let account = crate::account_id_from_jni(env, account_uuid)?;
+        let proposal = crate::migration_engine::propose_immediate_sapling_send_max(
+            &network,
+            &mut wallet,
+            account,
+        )
+        .inspect_err(|e| crate::throw_if_proposal_rejection(env, e))?;
+        Ok(crate::utils::rust_bytes_to_java(
+            env,
+            zcash_client_backend::proto::proposal::Proposal::from_standard_proposal(&proposal)
+                .encode_to_vec()
+                .as_ref(),
+        )?
+        .into_raw())
+    });
+    unwrap_exc_or(&mut env, res, ptr::null_mut())
+}
+
 /// Whether transaction `tx` is ready to PROVE at `target_height` (`chain_tip + 1`) — a local copy
 /// of `zcash_pool_migration::state`'s private `MigrationState::prove_ready`, using only its
 /// public surface (`deps_mined`, `anchor_boundary`, `scheduled_height`). Duplicated rather than

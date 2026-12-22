@@ -226,13 +226,12 @@ internal class SubmitPlanStore(
         preferences.getString(REJECTED_PREFIX + txId.byteArray.toHex(), null)?.let(::decodeRejection)
 
     /**
-     * [retainRejections], then forgets the shared [migrationMarks] of the transactions it forgot, and
-     * the shared marks nothing else erases once they are old ([MigrationTransactionMarks.pruneStale]):
-     * a transaction with a submit plan here keeps its mark until it is forgotten.
+     * [retainRejections], then forgets the shared [migrationMarks] nothing else erases once they are old
+     * ([MigrationTransactionMarks.pruneStale]). Leaving the resubmission candidates does not forget a mark:
+     * migration transactions are not candidates, so they leave while still pending.
      */
     suspend fun retainTransactions(retained: Set<FirstClassByteArray>) {
-        val forgotten = retainRejections(retained)
-        if (forgotten.isNotEmpty()) migrationMarks.forgetTransactions(forgotten)
+        retainRejections(retained)
         migrationMarks.pruneStale(plannedTransactions().mapTo(mutableSetOf(), migrationMarks::transactionKey))
     }
 
@@ -244,9 +243,8 @@ internal class SubmitPlanStore(
             .mapNotNull { key -> runCatching { FirstClassByteArray(key.fromHex()) }.getOrNull() }
 
     /**
-     * Forgets the rejection, acceptances and migration mark of every transaction not in [retained],
-     * such as one past its expiry, and returns the transactions it forgot. The shared [migrationMarks]
-     * are left to [retainTransactions].
+     * Forgets the rejection, acceptances and plan of every transaction not in [retained], such as one past
+     * its expiry, and returns the transactions it forgot. The shared [migrationMarks] are not touched.
      */
     @Synchronized
     fun retainRejections(retained: Set<FirstClassByteArray>): Set<FirstClassByteArray> {

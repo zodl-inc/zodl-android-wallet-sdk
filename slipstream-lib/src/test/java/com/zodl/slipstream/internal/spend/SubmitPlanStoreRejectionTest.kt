@@ -336,7 +336,7 @@ class SubmitPlanStoreRejectionTest {
     }
 
     @Test
-    fun retention_erases_the_shared_mark_of_a_forgotten_transaction_and_old_unplanned_marks() =
+    fun retention_keeps_the_shared_mark_of_a_transaction_that_left_the_candidates_until_it_is_old() =
         runBlocking<Unit> {
             var now = 1_000_000L
             val marks = MigrationTransactionMarks(null, "1_main", { ByteArray(0) }, nowEpochSeconds = { now })
@@ -344,22 +344,31 @@ class SubmitPlanStoreRejectionTest {
             val other = FirstClassByteArray(byteArrayOf(9))
             val abandoned = FirstClassByteArray(byteArrayOf(7))
             marks.markTransactions(listOf(txId, other, abandoned))
+            marks.requireTor(listOf(txId, other, abandoned))
             store.recordAnswer(txId, a, invalid)
             store.recordAnswer(other, a, invalid.copy(txId = other))
 
-            // txId is no longer a candidate (mined or expired): its shared mark goes with its facts.
+            // txId is not a candidate (a migration never is, pending or not): its shared mark stays.
             store.beginRetentionScan()
             store.retainTransactions(setOf(other))
-            assertFalse(marks.isMigrationTransaction(txId))
+            assertTrue(marks.isMigrationTransaction(txId))
             assertTrue(marks.isMigrationTransaction(other))
             assertTrue(marks.isMigrationTransaction(abandoned))
+            assertTrue(marks.requiresTor(txId))
+            assertTrue(marks.requiresTor(other))
+            assertTrue(marks.requiresTor(abandoned))
 
             // An old mark of a transaction with no plan here (an abandoned PCZT's) goes; a planned one stays.
             now += MigrationTransactionMarks.MAX_MARK_AGE_SECONDS + 1
             store.beginRetentionScan()
             store.retainTransactions(setOf(other))
             assertFalse(marks.isMigrationTransaction(abandoned))
+            // recordAnswer gave txId and other a submit plan, which retention never drops.
+            assertTrue(marks.isMigrationTransaction(txId))
             assertTrue(marks.isMigrationTransaction(other))
+            assertFalse(marks.requiresTor(abandoned))
+            assertTrue(marks.requiresTor(txId))
+            assertTrue(marks.requiresTor(other))
         }
 
     @Test
