@@ -101,7 +101,7 @@ fn assert_untyped(error: &anyhow::Error, prefix: &str) {
 fn assert_too_large(error: &anyhow::Error) {
     let rejection = error
         .downcast_ref::<ProposalRejection>()
-        .unwrap_or_else(|| panic!("expected a typed rejection, got {error:?}"));
+        .expect("expected a typed rejection");
     assert_eq!(rejection, &ProposalRejection::TransactionTooLarge);
     assert_eq!(rejection.rejection_reason(), Some("transaction_too_large"));
 }
@@ -114,7 +114,7 @@ fn assert_immediate_too_large(error: ImmediateSweepError) {
             error,
             ImmediateSweepError::Rejected(ProposalRejection::TransactionTooLarge)
         ),
-        "expected the too large rejection, got {error:?}"
+        "expected the too large rejection"
     );
     assert_too_large(&error.into_anyhow());
 }
@@ -131,7 +131,7 @@ fn assert_immediate_unclassified(error: ImmediateSweepError, message: &str) {
 fn assert_immediate_insufficient_funds(error: ImmediateSweepError) {
     assert!(
         matches!(&error, ImmediateSweepError::Proposal(cause) if cause.starts_with("InsufficientFunds")),
-        "expected a proposal failure, got {error:?}"
+        "expected a proposal failure"
     );
     let message = error.to_string();
     assert!(message.starts_with("Error proposing immediate send-max: InsufficientFunds"));

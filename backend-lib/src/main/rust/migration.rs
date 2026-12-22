@@ -3850,7 +3850,25 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_
     unwrap_exc_or(&mut env, res, std::ptr::null_mut())
 }
 
-/// The ids (internal byte order) of this account's migration transactions that may be on the network and are neither
+/// Why the unmined sendable transactions of an account could not be listed. `E` is the wallet database's error type.
+///
+/// The JNI layer throws only the top-level message, so each message carries the underlying error's text, and that
+/// error is not also exposed as the source.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+enum UnminedSendableError<E> {
+    /// The migration engine's tables could not be read.
+    #[error(transparent)]
+    TableRead(#[from] rusqlite::Error),
+    /// The wallet database could not tell whether this transaction is mined.
+    #[error("Error reading tx height for {0:?}: {1:?}")]
+    MinedHeightLookup(zcash_protocol::TxId, E),
+    /// The wallet database could not read the height it has fully scanned to.
+    #[error("fully scanned height lookup failed: {0}")]
+    ScanHeightLookup(E),
+}
+
+/// The ids of this account's migration transactions that may be on the network and are neither
 /// mined nor expired:
 /// - every `broadcast` one, from any run: cancelling or replacing a run does not take a sent transaction back;
 /// - every `proved` one of a run that has not ended, because a send can reach the network before its result is
@@ -3863,12 +3881,12 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_
 ///
 /// Queries the engine's tables directly: its public API reads one whole run at a time, with every stored PCZT. One
 /// statement, so the rows are a consistent snapshot.
-fn unmined_sendable_txids(
+fn unmined_sendable_txids<E>(
     conn: &Connection,
     account: AccountUuid,
     fully_scanned: Option<BlockHeight>,
-    mut is_mined: impl FnMut(zcash_protocol::TxId) -> anyhow::Result<bool>,
-) -> anyhow::Result<Vec<[u8; 32]>> {
+    mut is_mined: impl FnMut(zcash_protocol::TxId) -> Result<bool, E>,
+) -> Result<Vec<zcash_protocol::TxId>, UnminedSendableError<E>> {
     let mut statement = conn.prepare(
         "SELECT t.txid, t.expiry_height
          FROM orchard_ironwood_migration_transactions t
@@ -3881,14 +3899,17 @@ fn unmined_sendable_txids(
     )?;
     let rows = statement
         .query_map([account.expose_uuid().as_bytes()], |row| {
-            Ok((row.get::<_, [u8; 32]>(0)?, row.get::<_, u32>(1)?))
+            let txid = zcash_protocol::TxId::from_bytes(row.get(0)?);
+            Ok((txid, BlockHeight::from_u32(row.get(1)?)))
         })?
         .collect::<Result<Vec<_>, _>>()?;
     let mut txids = Vec::new();
     for (txid, expiry) in rows {
-        let is_expired =
-            expiry != 0 && fully_scanned.is_some_and(|scanned| u32::from(scanned) >= expiry);
-        if !is_expired && !is_mined(zcash_protocol::TxId::from_bytes(txid))? {
+        let is_expired = expiry != crate::migration_gate::NO_EXPIRY
+            && fully_scanned.is_some_and(|scanned| scanned >= expiry);
+        if !is_expired
+            && !is_mined(txid).map_err(|e| UnminedSendableError::MinedHeightLookup(txid, e))?
+        {
             txids.push(txid);
         }
     }
@@ -3913,17 +3934,14 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_
         // Read before the rows: a scan advancing in between then only keeps more of them listed.
         let fully_scanned = wallet
             .block_fully_scanned()
-            .map_err(|e| anyhow!("fully scanned height lookup failed: {}", e))?
+            .map_err(UnminedSendableError::ScanHeightLookup)?
             .map(|metadata| metadata.block_height());
         let txids = unmined_sendable_txids(&store_conn, account, fully_scanned, |txid| {
-            wallet
-                .get_tx_height(txid)
-                .map(|height| height.is_some())
-                .map_err(|e| anyhow!("Error reading tx height for {:?}: {:?}", txid, e))
+            wallet.get_tx_height(txid).map(|height| height.is_some())
         })?;
         Ok(
             crate::utils::rust_vec_to_java(env, txids, "[B", |env, txid| {
-                crate::utils::rust_bytes_to_java(env, &txid)
+                crate::utils::rust_bytes_to_java(env, txid.as_ref())
             })?
             .into_raw(),
         )
@@ -7181,6 +7199,8 @@ mod preparation_schedule_entries_tests {
 mod unmined_sendable_txids_tests {
     use super::*;
     use secrecy::SecretVec;
+    use std::convert::Infallible;
+    use std::io;
     use zcash_client_backend::data_api::chain::ChainState;
     use zcash_client_backend::data_api::{AccountBirthday, WalletWrite};
     use zcash_pool_migration::engine::MigrationStatus;
@@ -7284,11 +7304,11 @@ mod unmined_sendable_txids_tests {
                 &self.store_conn,
                 account,
                 fully_scanned.map(BlockHeight::from_u32),
-                |txid| Ok(mined.contains(&txid.as_ref()[0])),
+                |txid| Ok::<_, Infallible>(mined.contains(&txid.as_ref()[0])),
             )
             .expect("readable tables")
             .into_iter()
-            .map(|txid| txid[0])
+            .map(|txid| txid.as_ref()[0])
             .collect();
             ids.sort_unstable();
             ids
@@ -7409,7 +7429,9 @@ mod unmined_sendable_txids_tests {
     fn a_failed_read_is_an_error_rather_than_an_empty_list() {
         let account = AccountUuid::from_uuid(uuid::Uuid::nil());
         let no_tables = Connection::open_in_memory().expect("in-memory db");
-        assert!(unmined_sendable_txids(&no_tables, account, None, |_| Ok(false)).is_err());
+        let unread =
+            unmined_sendable_txids(&no_tables, account, None, |_| Ok::<_, Infallible>(false));
+        assert!(matches!(unread, Err(UnminedSendableError::TableRead(_))));
 
         let mut db = TwoAccounts::new("errors");
         let first = db.first;
@@ -7419,8 +7441,24 @@ mod unmined_sendable_txids_tests {
             vec![broadcast(1, EXPIRY)],
         );
 
-        let lookup = |_| Err(anyhow!("locked"));
-        assert!(unmined_sendable_txids(&db.store_conn, first, None, lookup).is_err());
+        let lookup = |_| Err(io::Error::other("locked"));
+        let error = unmined_sendable_txids(&db.store_conn, first, None, lookup)
+            .expect_err("the lookup fails");
+        let UnminedSendableError::MinedHeightLookup(txid, cause) = &error else {
+            panic!("unexpected error: {error:?}");
+        };
+        assert_eq!(*txid, TxId::from_bytes([1; 32]));
+        assert_eq!(cause.to_string(), "locked");
+        assert_eq!(
+            error.to_string(),
+            format!("Error reading tx height for {txid:?}: {cause:?}")
+        );
+
+        let scan = UnminedSendableError::ScanHeightLookup(io::Error::other("locked"));
+        assert_eq!(
+            scan.to_string(),
+            "fully scanned height lookup failed: locked"
+        );
     }
 }
 
