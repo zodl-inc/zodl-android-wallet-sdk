@@ -11,6 +11,8 @@ import kotlin.test.assertNull
 class MigrationUpgradeGateTest {
     private val activation = BlockSpacing.nu7ActivationHeight(ZcashNetwork.Mainnet)!!
     private val nu7 = activation.value
+    private val mainnetBranches = consensusBranchIdTable(ZcashNetwork.Mainnet)
+    private val testnetBranches = consensusBranchIdTable(ZcashNetwork.Testnet)
 
     private fun phase(
         next: Long,
@@ -34,45 +36,86 @@ class MigrationUpgradeGateTest {
     }
 
     @Test
-    fun opens_at_activation() {
-        assertEquals(MigrationGatePhase.Open, phase(nu7))
-        assertEquals(MigrationGatePhase.Open, phase(nu7 + 1_000_000))
+    fun pauses_between_nu7_and_nu8_until_nu8() {
+        val nu8 = BlockHeight(MAINNET_NU8_HEIGHT)
+        assertEquals(MigrationGatePhase.PausedUntil(nu8), phase(nu7))
+        assertEquals(MigrationGatePhase.PausedUntil(nu8), phase(MAINNET_NU8_HEIGHT - 1))
+    }
+
+    @Test
+    fun opens_at_nu8() {
+        assertEquals(MigrationGatePhase.Open, phase(MAINNET_NU8_HEIGHT))
+        assertEquals(MigrationGatePhase.Open, phase(MAINNET_NU8_HEIGHT + 1_000_000))
     }
 
     @Test
     fun bypass_opens_the_gate() {
         assertEquals(MigrationGatePhase.Open, phase(nu7 - 1_000, bypass = true))
         assertEquals(MigrationGatePhase.Open, phase(nu7 - 1, bypass = true))
+        assertEquals(MigrationGatePhase.Open, phase(MAINNET_NU8_HEIGHT - 1, bypass = true))
     }
 
     @Test
-    fun uses_the_networks_own_activation_height() {
+    fun uses_the_networks_own_activation_heights() {
         val testnetNu7 = BlockSpacing.nu7ActivationHeight(ZcashNetwork.Testnet)!!
-        assertEquals(MigrationGatePhase.Open, phase(testnetNu7.value, network = ZcashNetwork.Testnet))
+        val testnetNu8 = BlockHeight(TESTNET_NU8_HEIGHT)
         assertEquals(
             MigrationGatePhase.PausedUntil(testnetNu7),
             phase(testnetNu7.value - 1, network = ZcashNetwork.Testnet)
         )
+        assertEquals(
+            MigrationGatePhase.PausedUntil(testnetNu8),
+            phase(testnetNu7.value, network = ZcashNetwork.Testnet)
+        )
+        assertEquals(MigrationGatePhase.Open, phase(testnetNu8.value, network = ZcashNetwork.Testnet))
     }
 
     @Test
     fun accepts_the_next_heights_branch_unexpired() {
         val tx = rawTx(ConsensusBranchId.NU6_3.id, expiry = nu7 + 100)
-        assertNull(checkSubmittable(tx, ZcashNetwork.Mainnet, BlockHeight.new(nu7 - 2)))
+        assertNull(checkSubmittable(tx, ZcashNetwork.Mainnet, BlockHeight.new(nu7 - 2), mainnetBranches))
     }
 
     @Test
     fun refuses_a_branch_other_than_the_next_heights() {
         assertEquals(
             SubmissionRefusal.WRONG_BRANCH,
-            checkSubmittable(rawTx(ConsensusBranchId.NU6_3.id, nu7 + 100), ZcashNetwork.Mainnet, BlockHeight.new(nu7))
+            checkSubmittable(
+                rawTx(ConsensusBranchId.NU6_3.id, nu7 + 100),
+                ZcashNetwork.Mainnet,
+                BlockHeight.new(nu7),
+                mainnetBranches
+            )
         )
         assertEquals(
             SubmissionRefusal.WRONG_BRANCH,
             checkSubmittable(
                 rawTx(ConsensusBranchId.NU7.id, nu7 + 100),
                 ZcashNetwork.Mainnet,
-                BlockHeight.new(nu7 - 1)
+                BlockHeight.new(nu7 - 1),
+                mainnetBranches
+            )
+        )
+    }
+
+    @Test
+    fun accepts_a_testnet_nu8_transaction_past_the_nu8_activation() {
+        val next = BlockHeight.new(TESTNET_NU8_HEIGHT + 495)
+        assertNull(
+            checkSubmittable(
+                rawTx(ConsensusBranchId.NU8.id, next.value + 40),
+                ZcashNetwork.Testnet,
+                next,
+                testnetBranches
+            )
+        )
+        assertEquals(
+            SubmissionRefusal.WRONG_BRANCH,
+            checkSubmittable(
+                rawTx(ConsensusBranchId.NU7.id, next.value + 40),
+                ZcashNetwork.Testnet,
+                next,
+                testnetBranches
             )
         )
     }
@@ -80,12 +123,12 @@ class MigrationUpgradeGateTest {
     @Test
     fun refuses_an_expired_transaction_and_ignores_a_zero_expiry() {
         val next = BlockHeight.new(nu7 - 100)
-        assertEquals(
-            SubmissionRefusal.EXPIRED,
-            checkSubmittable(rawTx(ConsensusBranchId.NU6_3.id, next.value - 1), ZcashNetwork.Mainnet, next)
-        )
-        assertNull(checkSubmittable(rawTx(ConsensusBranchId.NU6_3.id, next.value), ZcashNetwork.Mainnet, next))
-        assertNull(checkSubmittable(rawTx(ConsensusBranchId.NU6_3.id, 0L), ZcashNetwork.Mainnet, next))
+
+        fun check(expiry: Long) =
+            checkSubmittable(rawTx(ConsensusBranchId.NU6_3.id, expiry), ZcashNetwork.Mainnet, next, mainnetBranches)
+        assertEquals(SubmissionRefusal.EXPIRED, check(next.value - 1))
+        assertNull(check(next.value))
+        assertNull(check(0L))
     }
 
     @Test
