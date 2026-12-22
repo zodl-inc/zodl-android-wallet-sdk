@@ -7,6 +7,11 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- `SeedPhrase` now accepts 12- and 18-word recovery phrases as well as 24-word phrases.
+  This should only be used for importing older phrases for recovery purposes that were
+  generated elsewhere. `PersistableWallet.new` continues to generate 24-word phrases.
+
 ## [9.0.0] - 2026-12-18
 
 ### Added
