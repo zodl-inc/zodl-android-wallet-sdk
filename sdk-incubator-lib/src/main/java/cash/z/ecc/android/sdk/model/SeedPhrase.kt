@@ -10,8 +10,8 @@ data class SeedPhrase(
     val split: List<String>
 ) {
     init {
-        require(SEED_PHRASE_SIZE == split.size) {
-            "Seed phrase must split into $SEED_PHRASE_SIZE words but was ${split.size}"
+        require(split.size in SUPPORTED_WORD_COUNTS) {
+            "Seed phrase must split into 12, 18, or 24 words but was ${split.size}"
         }
     }
 
@@ -24,6 +24,8 @@ data class SeedPhrase(
 
     companion object {
         const val SEED_PHRASE_SIZE = 24
+
+        private val SUPPORTED_WORD_COUNTS = setOf(12, 18, SEED_PHRASE_SIZE)
 
         const val DEFAULT_DELIMITER = " "
 
