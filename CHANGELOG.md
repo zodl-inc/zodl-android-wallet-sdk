@@ -7,6 +7,8 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [9.1.0] - 2026-12-22
+
 ### Added
 - `OrchardMigrationSdk.proposeImmediateMigration(source, destination)`: proposes an immediate send-max move of the
   account's funds to its own Ironwood receiver, from Orchard or, newly, from Sapling. The Sapling proposal is one
