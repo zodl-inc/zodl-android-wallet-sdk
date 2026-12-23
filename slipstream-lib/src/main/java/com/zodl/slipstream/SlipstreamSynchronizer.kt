@@ -2593,6 +2593,8 @@ class SlipstreamSynchronizer internal constructor(
                     engine {
                         tor = isolatedTor
                         retryLimit = 1
+                        // The Sapling parameters (50 MB) are what this client fetches.
+                        timeoutMs = SAPLING_PARAMS_TOR_TIMEOUT_MS
                     }
                 }
             }
@@ -2958,5 +2960,8 @@ class SlipstreamSynchronizer internal constructor(
         const val FULL_ENGINE_MEMORY: Float = 1f
 
         private const val ENGINE_TOR_SUBDIR = "slipstream_tor"
+
+        /** Overall deadline of one Sapling parameters download over Tor (each file, its retry included). */
+        private const val SAPLING_PARAMS_TOR_TIMEOUT_MS = 10 * 60 * 1000L
     }
 }

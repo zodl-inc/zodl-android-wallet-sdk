@@ -14,4 +14,16 @@ class TorHttpConfig : HttpClientEngineConfig() {
      */
     @Suppress("MagicNumber")
     var retryLimit: Int = 3
+
+    /**
+     * Overall deadline of one request in milliseconds, retries included, enforced inside the native
+     * call ([TorClient.httpGet]). `<= 0` means none: only the Tor client's own per-phase timeouts,
+     * which let a request run for minutes.
+     */
+    var timeoutMs: Long = DEFAULT_TIMEOUT_MS
+
+    companion object {
+        /** The default [timeoutMs]. */
+        const val DEFAULT_TIMEOUT_MS: Long = 60_000L
+    }
 }

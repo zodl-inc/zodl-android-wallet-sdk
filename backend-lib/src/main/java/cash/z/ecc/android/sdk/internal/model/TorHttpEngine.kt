@@ -63,7 +63,8 @@ class TorHttpEngine(
                     data.url.toString(),
                     data.headers.toJniHeaders(),
                     config.retryLimit,
-                    co.electriccoin.lightwallet.client.OhttpSender.MAX_SEALED_RESPONSE_BYTES
+                    co.electriccoin.lightwallet.client.OhttpSender.MAX_SEALED_RESPONSE_BYTES,
+                    config.timeoutMs
                 )
             }
 
@@ -81,7 +82,8 @@ class TorHttpEngine(
                     data.headers.toJniHeaders(),
                     ByteArray(0),
                     config.retryLimit,
-                    co.electriccoin.lightwallet.client.OhttpSender.MAX_SEALED_RESPONSE_BYTES
+                    co.electriccoin.lightwallet.client.OhttpSender.MAX_SEALED_RESPONSE_BYTES,
+                    config.timeoutMs
                 )
             }
 
@@ -97,7 +99,8 @@ class TorHttpEngine(
                         .toJniHeaders(),
                     (data.body as OutgoingContent.ByteArrayContent).bytes(),
                     config.retryLimit,
-                    co.electriccoin.lightwallet.client.OhttpSender.MAX_SEALED_RESPONSE_BYTES
+                    co.electriccoin.lightwallet.client.OhttpSender.MAX_SEALED_RESPONSE_BYTES,
+                    config.timeoutMs
                 )
             }
 
