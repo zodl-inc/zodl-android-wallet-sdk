@@ -83,6 +83,44 @@ pub(crate) fn client_timeouts() -> Timeouts {
 /// callers waiting on it (a synchronizer's start and its `close()`) must not wait that long.
 pub(crate) const TOR_BOOTSTRAP_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// Why the FFI Tor client could not start ([`TorRuntime::create`]).
+#[derive(Debug)]
+#[non_exhaustive]
+pub(crate) enum TorStartError {
+    /// The async runtime could not be created.
+    Runtime(std::io::Error),
+    /// The bootstrap did not finish within [`TOR_BOOTSTRAP_TIMEOUT`].
+    BootstrapTimedOut(Duration),
+    /// The Tor client failed to start.
+    Client(zcash_client_backend::tor::Error),
+}
+
+impl std::fmt::Display for TorStartError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Runtime(e) => write!(f, "Tor runtime: {e}"),
+            Self::BootstrapTimedOut(after) => {
+                write!(
+                    f,
+                    "Tor bootstrap did not finish within {} s",
+                    after.as_secs()
+                )
+            }
+            Self::Client(e) => write!(f, "Tor client: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for TorStartError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Runtime(e) => Some(e),
+            Self::BootstrapTimedOut(_) => None,
+            Self::Client(e) => Some(e),
+        }
+    }
+}
+
 /// Why a lightwalletd connect over Tor failed.
 #[derive(Debug)]
 #[non_exhaustive]
@@ -102,10 +140,13 @@ pub(crate) enum TorConnectError {
     Engine(SlipstreamError),
     /// The Tor client could not connect.
     Client(zcash_client_backend::tor::Error),
-    /// The gateway path could not be prepared: its envelope verifiers, or the bootstrap of its
-    /// Tor client.
+    /// The engine's clients could not get the SDK's envelope verifiers
+    /// (`slipstream/envelope.rs`), without which they must not run.
     #[cfg(feature = "slipstream")]
-    Unavailable(anyhow::Error),
+    Envelope(crate::slipstream::envelope::HandOffError),
+    /// The lock of the gateway path's Tor client was poisoned by a panic.
+    #[cfg(feature = "slipstream")]
+    LockPoisoned,
 }
 
 impl TorConnectError {
@@ -122,6 +163,8 @@ impl TorConnectError {
     fn is_retryable(&self) -> bool {
         match self {
             Self::InvalidEndpoint(_) | Self::MissingRuntime => false,
+            #[cfg(feature = "slipstream")]
+            Self::Envelope(_) | Self::LockPoisoned => false,
             #[cfg(feature = "slipstream")]
             Self::RateLimited(_) => false,
             _ => true,
@@ -143,7 +186,9 @@ impl std::fmt::Display for TorConnectError {
             Self::Engine(e) => write!(f, "OHTTP-over-Tor connect: {e}"),
             Self::Client(e) => write!(f, "lightwalletd connect over Tor: {e}"),
             #[cfg(feature = "slipstream")]
-            Self::Unavailable(e) => write!(f, "{e:#}"),
+            Self::Envelope(e) => write!(f, "OHTTP envelope verifiers: {e}"),
+            #[cfg(feature = "slipstream")]
+            Self::LockPoisoned => write!(f, "OHTTP Tor client lock poisoned"),
         }
     }
 }
@@ -155,7 +200,7 @@ impl std::error::Error for TorConnectError {
             Self::RateLimited(e) | Self::Engine(e) => Some(e),
             Self::Client(e) => Some(e),
             #[cfg(feature = "slipstream")]
-            Self::Unavailable(e) => Some(e.as_ref()),
+            Self::Envelope(e) => Some(e),
             _ => None,
         }
     }
@@ -359,8 +404,8 @@ impl TorRuntime {
     pub(crate) fn create(
         tor_dir: &Path,
         client_trace_prefix: Option<String>,
-    ) -> anyhow::Result<Self> {
-        let runtime = PreferredRuntime::create()?;
+    ) -> Result<Self, TorStartError> {
+        let runtime = PreferredRuntime::create().map_err(TorStartError::Runtime)?;
         let client = runtime
             .block_on(async {
                 runtime
@@ -378,12 +423,8 @@ impl TorRuntime {
                     )
                     .await
             })
-            .map_err(|_| {
-                anyhow!(
-                    "Tor bootstrap did not finish within {} s",
-                    TOR_BOOTSTRAP_TIMEOUT.as_secs()
-                )
-            })??;
+            .map_err(|_| TorStartError::BootstrapTimedOut(TOR_BOOTSTRAP_TIMEOUT))?
+            .map_err(TorStartError::Client)?;
         Ok(Self {
             runtime,
             client,
@@ -408,11 +449,11 @@ impl TorRuntime {
 
     /// The engine `TorConn` for OHTTP-over-Tor, bootstrapping it on this runtime on first use.
     #[cfg(feature = "slipstream")]
-    fn ohttp_tor_conn(&self) -> anyhow::Result<TorConn> {
+    fn ohttp_tor_conn(&self) -> Result<TorConn, TorConnectError> {
         let mut slot = self
             .ohttp_tor
             .lock()
-            .map_err(|_| anyhow!("OHTTP Tor client lock poisoned"))?;
+            .map_err(|_| TorConnectError::LockPoisoned)?;
         if let Some(t) = slot.as_ref() {
             return Ok(t.clone());
         }
@@ -422,7 +463,7 @@ impl TorRuntime {
         let conn = self
             .runtime
             .block_on(async { TorConn::bootstrap(&tor_dir, true, client_trace_prefix).await })
-            .map_err(|e| anyhow!("OHTTP-over-Tor bootstrap: {e}"))?;
+            .map_err(TorConnectError::from_engine)?;
         *slot = Some(conn.clone());
         Ok(conn)
     }
@@ -525,12 +566,9 @@ impl TorRuntime {
             return Ok(());
         }
         let ep = Self::engine_endpoint(endpoint)?;
-        crate::slipstream::envelope::hand_off()
-            .map_err(|e| TorConnectError::Unavailable(e.into()))?;
+        crate::slipstream::envelope::hand_off().map_err(TorConnectError::Envelope)?;
         let started = Instant::now();
-        let tor = self
-            .ohttp_tor_conn()
-            .map_err(TorConnectError::Unavailable)?;
+        let tor = self.ohttp_tor_conn()?;
         let networks = crate::ohttp_config::installed_networks();
         if let Ok(mut p) = self.gateway_pool.lock() {
             p.register(&Self::pool_key(&ep));
@@ -564,11 +602,8 @@ impl TorRuntime {
         let ep = Self::engine_endpoint(endpoint)?;
         // The engine's clients read the version 2 envelope through the SDK's verifiers; never
         // without them (`slipstream/envelope.rs`).
-        crate::slipstream::envelope::hand_off()
-            .map_err(|e| TorConnectError::Unavailable(e.into()))?;
-        let tor = self
-            .ohttp_tor_conn()
-            .map_err(TorConnectError::Unavailable)?;
+        crate::slipstream::envelope::hand_off().map_err(TorConnectError::Envelope)?;
+        let tor = self.ohttp_tor_conn()?;
         let networks = crate::ohttp_config::installed_networks();
         let pooled = self
             .gateway_pool
@@ -607,11 +642,8 @@ impl TorRuntime {
         #[cfg(feature = "slipstream")]
         if Self::is_ohttp_gateway(&endpoint) {
             let ep = Self::engine_endpoint(&endpoint)?;
-            crate::slipstream::envelope::hand_off()
-                .map_err(|e| TorConnectError::Unavailable(e.into()))?;
-            let tor = self
-                .ohttp_tor_conn()
-                .map_err(TorConnectError::Unavailable)?;
+            crate::slipstream::envelope::hand_off().map_err(TorConnectError::Envelope)?;
+            let tor = self.ohttp_tor_conn()?;
             let networks = crate::ohttp_config::installed_networks();
             let shared = self.runtime.block_on(async {
                 self.runtime
@@ -709,8 +741,11 @@ impl TorRuntime {
         self.client.set_dormant(mode);
         // The gateway path's client too, once bootstrapped: it used to keep its background tasks
         // running while the app slept.
+        // `try_lock`: while that client bootstraps (`ohttp_tor_conn` holds the lock for up to the
+        // engine's bootstrap limit) it is skipped, as one that does not exist yet, so a dormant
+        // switch never waits for a bootstrap.
         #[cfg(feature = "slipstream")]
-        if let Ok(slot) = self.ohttp_tor.lock()
+        if let Ok(slot) = self.ohttp_tor.try_lock()
             && let Some(tor) = slot.as_ref()
         {
             tor.client().set_dormant(mode);

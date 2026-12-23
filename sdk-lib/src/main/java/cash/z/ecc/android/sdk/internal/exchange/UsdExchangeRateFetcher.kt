@@ -16,16 +16,29 @@ import kotlin.time.Clock
  * The deadline is enforced in the native call (an attempt gets what is left of it, at most
  * [ATTEMPT_DEADLINE_MS]): a blocking native call does not end when its coroutine is cancelled, so a
  * Kotlin-side timeout alone would not bound it.
+ *
+ * Starting Tor, when it has not started yet, comes first and is not counted in [OVERALL_DEADLINE_MS]:
+ * it cannot be interrupted, and it has a limit of its own (60 s per bootstrap). A failed start is
+ * reported at once, without the attempts.
  */
 internal class UsdExchangeRateFetcher(
     private val isolatedTorClient: LazyTorClient,
+    private val startTor: suspend () -> Unit = { isolatedTorClient.getOrCreate() },
     private val fetchRate: suspend (timeoutMs: Long) -> BigDecimal = { timeoutMs ->
         isolatedTorClient.getOrCreate().getExchangeRateUsd(timeoutMs)
     },
     private val nowMillis: () -> Long = System::currentTimeMillis,
 ) : Disposable {
-    @Suppress("TooGenericExceptionCaught")
+    @Suppress("TooGenericExceptionCaught", "ReturnCount")
     suspend operator fun invoke(): FetchFiatCurrencyResult {
+        try {
+            startTor()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Twig.error(e) { "[USD] Fetch failed: Tor did not start" }
+            return FetchFiatCurrencyResult.Error(e)
+        }
         val start = nowMillis()
         val left = { OVERALL_DEADLINE_MS - (nowMillis() - start) }
         var backoff = INITIAL_BACKOFF_MS

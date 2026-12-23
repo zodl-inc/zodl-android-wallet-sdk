@@ -18,6 +18,7 @@ class UsdExchangeRateFetcherTest {
     private fun TestScope.fetcher(fetch: suspend (Long) -> BigDecimal) =
         UsdExchangeRateFetcher(
             isolatedTorClient = LazyTorClient { error("no Tor client in this test") },
+            startTor = {},
             fetchRate = fetch,
             nowMillis = { currentTime }
         )
@@ -80,6 +81,7 @@ class UsdExchangeRateFetcherTest {
             val result =
                 UsdExchangeRateFetcher(
                     isolatedTorClient = LazyTorClient { error("no Tor client in this test") },
+                    startTor = {},
                     fetchRate = { timeoutMs ->
                         timeouts += timeoutMs
                         error("exchange unreachable")
@@ -92,6 +94,45 @@ class UsdExchangeRateFetcherTest {
 
             assertIs<FetchFiatCurrencyResult.Error>(result)
             assertEquals(listOf(UsdExchangeRateFetcher.ATTEMPT_DEADLINE_MS), timeouts)
+        }
+
+    @Test
+    fun starting_tor_is_not_counted_in_the_deadline() =
+        runTest {
+            val timeouts = mutableListOf<Long>()
+            val result =
+                UsdExchangeRateFetcher(
+                    isolatedTorClient = LazyTorClient { error("no Tor client in this test") },
+                    // A slow bootstrap.
+                    startTor = { delay(UsdExchangeRateFetcher.OVERALL_DEADLINE_MS - 1) },
+                    fetchRate = { timeoutMs ->
+                        timeouts += timeoutMs
+                        BigDecimal.ONE
+                    },
+                    nowMillis = { currentTime }
+                )()
+
+            assertIs<FetchFiatCurrencyResult.Success>(result)
+            assertEquals(listOf(UsdExchangeRateFetcher.ATTEMPT_DEADLINE_MS), timeouts)
+        }
+
+    @Test
+    fun a_failed_start_of_tor_is_reported_without_attempts() =
+        runTest {
+            var calls = 0
+            val result =
+                UsdExchangeRateFetcher(
+                    isolatedTorClient = LazyTorClient { error("no Tor client in this test") },
+                    startTor = { error("the network blocks Tor") },
+                    fetchRate = {
+                        calls++
+                        BigDecimal.ONE
+                    },
+                    nowMillis = { currentTime }
+                )()
+
+            assertIs<FetchFiatCurrencyResult.Error>(result)
+            assertEquals(0, calls)
         }
 
     @Test

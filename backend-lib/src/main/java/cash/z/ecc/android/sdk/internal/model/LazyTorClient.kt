@@ -26,6 +26,9 @@ class LazyTorClient(
     // Written under [mutex]; read without it by [ifCreated].
     @Volatile
     private var instance: TorClient? = null
+    // Set by [dispose] before it waits for [mutex], so that the calls of [getOrCreate] already
+    // waiting fail at once instead of each running [factory] (a bootstrap) before [dispose] gets it.
+    @Volatile
     private var disposed = false
 
     /**
@@ -52,10 +55,11 @@ class LazyTorClient(
         instance?.let { action(it) }
     }
 
-    override suspend fun dispose() =
+    override suspend fun dispose() {
+        disposed = true
         mutex.withLock {
             instance?.dispose()
             instance = null
-            disposed = true
         }
+    }
 }

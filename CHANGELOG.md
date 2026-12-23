@@ -33,7 +33,8 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is the value the SDK uses for its own downloads of the Sapling parameters.
 - `Synchronizer.exchangeRateUsd`: a failed fetch of the rate is now retried, up to 3 attempts within 60 s in all, so
   an error can take up to 60 s to be reported (before, the first failure was reported at once, and a stuck fetch had
-  no limit).
+  no limit). When Tor has not started yet, starting it comes first and is not counted in the 60 s; it has a limit of
+  its own (see below).
 - `OrchardMigrationSdk.new` with `NetworkPrivacyOptions.useTor`: the migration now uses an isolated handle of the
   same Tor client and Tor directory as the `Synchronizer`, instead of a client and directory of its own. Its streams
   still never share a circuit with the wallet's; they now share the Tor client's directory cache and guards. The

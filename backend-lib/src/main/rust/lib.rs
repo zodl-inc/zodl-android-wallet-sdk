@@ -5494,10 +5494,8 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_model_TorClient_isolatedC
     tor_runtime: jlong,
 ) -> jlong {
     let res = panic::catch_unwind(|| {
-        let tor_runtime =
-            ptr::with_exposed_provenance_mut::<crate::tor::TorRuntime>(tor_runtime as usize);
-        let tor_runtime =
-            unsafe { tor_runtime.as_mut() }.ok_or_else(|| anyhow!("A Tor runtime is required"))?;
+        // SAFETY: as for `connectToLightwalletd`.
+        let tor_runtime = unsafe { shared_tor_runtime(tor_runtime) }?;
 
         let isolated_client = tor_runtime.isolated_client();
 
@@ -5524,10 +5522,8 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_model_TorClient_setDorman
     mode: jint,
 ) {
     let res = panic::catch_unwind(|| {
-        let tor_runtime =
-            ptr::with_exposed_provenance_mut::<crate::tor::TorRuntime>(tor_runtime as usize);
-        let tor_runtime =
-            unsafe { tor_runtime.as_mut() }.ok_or_else(|| anyhow!("A Tor runtime is required"))?;
+        // SAFETY: as for `connectToLightwalletd`.
+        let tor_runtime = unsafe { shared_tor_runtime(tor_runtime) }?;
         let mode = parse_tor_dormant_mode(mode)?;
 
         tor_runtime.set_dormant(mode);
@@ -5654,10 +5650,8 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_model_TorClient_httpGet<'
     timeout_ms: jlong,
 ) -> jobject {
     let res = catch_unwind(&mut env, |env| {
-        let tor_runtime =
-            std::ptr::with_exposed_provenance_mut::<crate::tor::TorRuntime>(tor_runtime as usize);
-        let tor_runtime =
-            unsafe { tor_runtime.as_mut() }.ok_or_else(|| anyhow!("A Tor runtime is required"))?;
+        // SAFETY: as for `connectToLightwalletd`.
+        let tor_runtime = unsafe { shared_tor_runtime(tor_runtime) }?;
 
         let url = utils::java_string_to_rust(env, &url)?
             .try_into()
@@ -5726,10 +5720,8 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_model_TorClient_httpPost<
     timeout_ms: jlong,
 ) -> jobject {
     let res = catch_unwind(&mut env, |env| {
-        let tor_runtime =
-            std::ptr::with_exposed_provenance_mut::<crate::tor::TorRuntime>(tor_runtime as usize);
-        let tor_runtime =
-            unsafe { tor_runtime.as_mut() }.ok_or_else(|| anyhow!("A Tor runtime is required"))?;
+        // SAFETY: as for `connectToLightwalletd`.
+        let tor_runtime = unsafe { shared_tor_runtime(tor_runtime) }?;
 
         let url = utils::java_string_to_rust(env, &url)?
             .try_into()
@@ -5869,10 +5861,8 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_model_TorClient_httpPostS
         let started = std::time::Instant::now();
         // SAFETY: the Kotlin wrapper frees the signal only after this call has returned.
         let cancel = unsafe { cancel_signal(cancel) }?;
-        let tor_runtime =
-            std::ptr::with_exposed_provenance_mut::<crate::tor::TorRuntime>(tor_runtime as usize);
-        let tor_runtime =
-            unsafe { tor_runtime.as_mut() }.ok_or_else(|| anyhow!("A Tor runtime is required"))?;
+        // SAFETY: as for `connectToLightwalletd`.
+        let tor_runtime = unsafe { shared_tor_runtime(tor_runtime) }?;
 
         let url = utils::java_string_to_rust(env, &url)?
             .try_into()
@@ -6005,10 +5995,8 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_model_TorClient_getExchan
     timeout_ms: jlong,
 ) -> jobject {
     let res = catch_unwind(&mut env, |env| {
-        let tor_runtime =
-            std::ptr::with_exposed_provenance_mut::<crate::tor::TorRuntime>(tor_runtime as usize);
-        let tor_runtime =
-            unsafe { tor_runtime.as_mut() }.ok_or_else(|| anyhow!("A Tor runtime is required"))?;
+        // SAFETY: as for `connectToLightwalletd`.
+        let tor_runtime = unsafe { shared_tor_runtime(tor_runtime) }?;
 
         let exchanges = cryptex::Exchanges::builder(cryptex::exchanges::Gemini::unauthenticated())
             .with(cryptex::exchanges::Binance::unauthenticated())

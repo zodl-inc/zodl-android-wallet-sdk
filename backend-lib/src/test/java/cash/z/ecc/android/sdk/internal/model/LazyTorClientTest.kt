@@ -9,6 +9,8 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class LazyTorClientTest {
@@ -51,6 +53,33 @@ class LazyTorClientTest {
 
             bootstrap.complete(Unit)
             creating.await()
+        }
+
+    @Test
+    fun calls_waiting_when_dispose_starts_fail_without_creating() =
+        runTest {
+            val bootstrap = CompletableDeferred<Unit>()
+            var factoryCalls = 0
+            val lazyTorClient =
+                LazyTorClient {
+                    factoryCalls++
+                    bootstrap.await()
+                    error("the network blocks Tor")
+                }
+            val first = async { runCatching { lazyTorClient.getOrCreate() } }
+            runCurrent()
+            // A second use waits for the first bootstrap.
+            val second = async { runCatching { lazyTorClient.getOrCreate() } }
+            runCurrent()
+
+            val disposing = async { lazyTorClient.dispose() }
+            runCurrent()
+            bootstrap.complete(Unit)
+            disposing.await()
+
+            assertTrue(first.await().isFailure)
+            assertIs<IllegalStateException>(second.await().exceptionOrNull())
+            assertEquals(1, factoryCalls, "the waiting call does not bootstrap again")
         }
 
     @Test
