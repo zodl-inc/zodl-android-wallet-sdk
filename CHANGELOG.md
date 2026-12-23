@@ -26,6 +26,8 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   network that blocks Tor); the next use tries again. Before, it waited for as long as the network blocked Tor.
 
 ### Fixed
+- Voting: a round no longer takes an exclusive (`&mut`) borrow of the Tor runtime that other calls borrow at the
+  same time; it borrows it shared.
 - Over Tor, the Sapling parameters (50 MB) can now be downloaded on a slow circuit: the download had to finish within
   60 s, which a slow circuit does not reach, so creating a transaction that needs them failed there. It now has
   10 minutes.
