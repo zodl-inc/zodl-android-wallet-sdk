@@ -82,7 +82,7 @@ stage_lint() {
 
 stage_demoapp() {
     echo "==> [7/8] demo app release build (demo_app_release_build)"
-    "${GRADLE}" assembleRelease
+    "${GRADLE}" assembleRelease :backend-lib:verifyReleaseAar
 }
 
 stage_androidtest() {

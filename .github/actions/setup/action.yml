@@ -18,6 +18,10 @@ inputs:
     description: "Whether to restore and save the Rust build cache for jobs that compile Rust."
     required: false
     default: "false"
+  warm-gradle-cache:
+    description: "Whether to run the eager Gradle build and save the Gradle binary and dependency caches during setup. Set to false when the job's own tasks build what they need."
+    required: false
+    default: "true"
 runs:
   using: "composite"
   steps:
@@ -198,7 +202,7 @@ runs:
       run: |
         ./gradlew dependencies :sdk-lib:dependencies :demo-app:dependencies
     - name: Gradle Build
-      if: github.event.pull_request.head.sha == '' && (steps.gradle-binary-cache-restore.outputs.cache-hit != 'true' || steps.gradle-dependency-cache-restore.outputs.cache-hit != 'true' || (inputs.rust-cache == 'true' && steps.rust-cache.outputs.cache-hit != 'true') || steps.gradle-build-cache-restore.outputs.cache-hit != 'true')
+      if: inputs.warm-gradle-cache == 'true' && github.event.pull_request.head.sha == '' && (steps.gradle-binary-cache-restore.outputs.cache-hit != 'true' || steps.gradle-dependency-cache-restore.outputs.cache-hit != 'true' || (inputs.rust-cache == 'true' && steps.rust-cache.outputs.cache-hit != 'true') || steps.gradle-build-cache-restore.outputs.cache-hit != 'true')
       env:
         ORG_GRADLE_PROJECT_IS_MINIFY_APP_ENABLED: "false"
       shell: bash
@@ -208,7 +212,7 @@ runs:
 
     - name: Gradle Binary Cache Save
       id: gradle-binary-cache-save
-      if: github.event.pull_request.head.sha == '' && steps.gradle-binary-cache-restore.outputs.cache-hit != 'true'
+      if: inputs.warm-gradle-cache == 'true' && github.event.pull_request.head.sha == '' && steps.gradle-binary-cache-restore.outputs.cache-hit != 'true'
       uses: actions/cache/save@27d5ce7f107fe9357f9df03efb73ab90386fccae
       env:
         SEGMENT_DOWNLOAD_TIMEOUT_MINS: "3"
@@ -219,7 +223,7 @@ runs:
         key: steps.gradle-binary-cache-restore.key
     - name: Gradle Dependency Cache Save
       id: gradle-dependency-cache-save
-      if: github.event.pull_request.head.sha == '' && steps.gradle-dependency-cache-restore.outputs.cache-hit != 'true'
+      if: inputs.warm-gradle-cache == 'true' && github.event.pull_request.head.sha == '' && steps.gradle-dependency-cache-restore.outputs.cache-hit != 'true'
       uses: actions/cache/save@27d5ce7f107fe9357f9df03efb73ab90386fccae
       with:
         path: |

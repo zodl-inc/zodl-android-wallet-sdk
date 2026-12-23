@@ -7,6 +7,11 @@ Two types of artifacts can be published:
 
 Control of these modes of release is managed with a Gradle property `IS_SNAPSHOT`.
 
+Every publication to a remote repository, snapshot or release, first runs `:backend-lib:verifyReleaseAar`. It refuses
+the backend release AAR if any of the four supported ABIs is missing or a library has test-only JNI exports, so do not
+narrow `RUST_ANDROID_ABIS` when publishing. The check needs `python3` and the Android NDK. `publishToMavenLocal` does
+not run it.
+
 For both snapshot and release publishing, there are two ways to initiate deployment:
 1. Automatically
 2. Manually
