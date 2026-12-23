@@ -23,6 +23,9 @@ import java.math.BigDecimal
 class TorClient private constructor(
     private var nativeHandle: Long?,
     private val backend: Backend,
+    // Called once this handle's native runtime has been freed (a handle of [shared] gives its
+    // share of the root back here).
+    private val onFreed: (suspend () -> Unit)? = null,
 ) : Disposable {
     private val accessMutex = Mutex()
 
@@ -32,20 +35,29 @@ class TorClient private constructor(
     private var leaseCount = 0
     private var disposalPending = false
 
-    override suspend fun dispose() =
-        accessMutex.withLock {
-            if (leaseCount > 0) {
-                // A lease is still outstanding (e.g. a round-driver session mid multi-bundle
-                // run) -- freeing the runtime now would leave that caller's in-flight native call
-                // holding a dangling pointer. Defer the actual free to whichever lease release
-                // brings the count back to zero.
-                disposalPending = true
-                return@withLock
+    override suspend fun dispose() {
+        val freed =
+            accessMutex.withLock {
+                if (leaseCount > 0) {
+                    // A lease is still outstanding (e.g. a round-driver session mid multi-bundle
+                    // run) -- freeing the runtime now would leave that caller's in-flight native call
+                    // holding a dangling pointer. Defer the actual free to whichever lease release
+                    // brings the count back to zero.
+                    disposalPending = true
+                    return@withLock false
+                }
+                freeNativeLocked()
             }
-            withContext(Dispatchers.IO) {
-                nativeHandle?.let { freeTorRuntime(it) }
-                nativeHandle = null
-            }
+        if (freed) onFreed?.invoke()
+    }
+
+    /** Frees the native runtime under [accessMutex]; true if this call freed it. */
+    private suspend fun freeNativeLocked(): Boolean =
+        withContext(Dispatchers.IO) {
+            val handle = nativeHandle ?: return@withContext false
+            freeTorRuntime(handle)
+            nativeHandle = null
+            true
         }
 
     /**
@@ -64,15 +76,26 @@ class TorClient private constructor(
     suspend fun isolatedTorClient(): TorClient = accessMutex.withLock { isolatedTorClientInternal() }
 
     /**
+     * [isolatedTorClient], for a caller with a wallet [backend] of its own (the lightwalletd clients
+     * of the handle read and write that wallet), which calls [onFreed] once the handle is freed.
+     */
+    private suspend fun isolatedTorClient(
+        backend: Backend,
+        onFreed: suspend () -> Unit
+    ): TorClient = accessMutex.withLock { isolatedTorClientInternal(backend, onFreed) }
+
+    /**
      * The caller MUST acquire `accessMutex` before calling this function.
      *
      * @return a new isolated `TorClient` handle.
      */
-    private suspend fun isolatedTorClientInternal() =
-        withContext(Dispatchers.IO) {
-            checkNotNull(nativeHandle) { "TorClient is disposed" }
-            TorClient(isolatedClient(nativeHandle!!), backend)
-        }
+    private suspend fun isolatedTorClientInternal(
+        backend: Backend = this.backend,
+        onFreed: (suspend () -> Unit)? = null
+    ) = withContext(Dispatchers.IO) {
+        checkNotNull(nativeHandle) { "TorClient is disposed" }
+        TorClient(isolatedClient(nativeHandle!!), backend, onFreed)
+    }
 
     /**
      * Changes the client's current dormant mode, putting background tasks to sleep or waking
@@ -119,17 +142,15 @@ class TorClient private constructor(
     // Only ever invoked through TorRuntimeLease.release(), which is idempotent and already runs
     // under NonCancellable -- so each lease decrements exactly once, and the deferred free below
     // runs even when the releasing coroutine has been cancelled.
-    private suspend fun releaseRuntimeLease() =
-        accessMutex.withLock {
-            check(leaseCount > 0) { "TorRuntimeLease released without an outstanding lease" }
-            leaseCount--
-            if (leaseCount == 0 && disposalPending) {
-                withContext(Dispatchers.IO) {
-                    nativeHandle?.let { freeTorRuntime(it) }
-                    nativeHandle = null
-                }
+    private suspend fun releaseRuntimeLease() {
+        val freed =
+            accessMutex.withLock {
+                check(leaseCount > 0) { "TorRuntimeLease released without an outstanding lease" }
+                leaseCount--
+                leaseCount == 0 && disposalPending && freeNativeLocked()
             }
-        }
+        if (freed) onFreed?.invoke()
+    }
 
     /**
      * Makes an HTTP GET request over Tor.
@@ -345,6 +366,31 @@ class TorClient private constructor(
                 // (`gated_trace_prefix` in ohttp.rs, which createTorRuntime goes through).
                 TorClient(createTorRuntime(torDir.path, clientTracePrefix.takeIf { BuildConfig.DEBUG }), backend)
             }
+
+        private val sharedRoots = SharedRoots<TorClient, TorClient>(free = { it.dispose() })
+
+        /**
+         * An isolated handle of the one Tor client of [torDir] in this process, created by [new] on first
+         * use and freed when the last handle is disposed.
+         *
+         * Every component that needs Tor on the same directory (the synchronizer, a helper wallet's
+         * synchronizer, the migration) shares one arti client this way: one bootstrap, one directory
+         * cache, one set of guards and one state lock, where each used to start a client of its own. The
+         * handles are isolated from one another as [isolatedTorClient] handles are: their streams never
+         * share a circuit. [clientTracePrefix] is taken from the call that creates the client.
+         */
+        suspend fun shared(
+            torDir: File,
+            backend: Backend,
+            clientTracePrefix: String? = null
+        ): TorClient {
+            val key = withContext(Dispatchers.IO) { torDir.canonicalPath }
+            return sharedRoots.acquire(
+                key = key,
+                create = { new(torDir, backend, clientTracePrefix) },
+                isolate = { root, release -> root.isolatedTorClient(backend, release) }
+            )
+        }
 
         //
         // External Functions

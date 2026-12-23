@@ -1919,7 +1919,7 @@ interface Synchronizer {
                     val lazyTorClient =
                         LazyTorClient {
                             val torDir = Files.getTorDir(applicationContext)
-                            TorClient.new(torDir, backendDeferred.await().second.backend, ohttpClientTraceIdPrefix)
+                            TorClient.shared(torDir, backendDeferred.await().second.backend, ohttpClientTraceIdPrefix)
                         }
 
                     val fetchExchangeChangeUsd =

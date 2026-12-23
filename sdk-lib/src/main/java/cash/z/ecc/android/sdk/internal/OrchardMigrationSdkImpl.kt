@@ -104,7 +104,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
-import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.time.Clock
@@ -171,9 +170,10 @@ internal class OrchardMigrationSdkImpl(
 ) : OrchardMigrationSdk {
     /**
      * [NetworkPrivacyOptions.useTor] is a per-migration setting, independent of the app's global
-     * Tor toggle (`IsTorEnabledStorageProvider`) — this uses its own [TorClient], in its own
-     * on-disk directory ([migrationTorDir]), rather than sharing the main `Synchronizer`'s. Built
-     * lazily (a Tor runtime is nontrivial to spin up) and only if a broadcast actually asks for it.
+     * Tor toggle (`IsTorEnabledStorageProvider`). This takes an isolated handle of the process's one
+     * Tor client of the SDK's Tor directory ([TorClient.shared]): its streams never share a circuit
+     * with the wallet's, but it costs no second arti client (bootstrap, directory, guards, threads).
+     * Built lazily and only if a broadcast actually asks for it.
      */
     private val torClientLazy =
         SuspendingLazy<Unit, TorClient?> {
@@ -188,7 +188,7 @@ internal class OrchardMigrationSdkImpl(
                         saplingSpendFile = saplingParamTool.spendParamsFile,
                         zcashNetworkId = network.id,
                     )
-                TorClient.new(migrationTorDir(context), backend)
+                TorClient.shared(Files.getTorDir(context), backend)
             } catch (e: Exception) {
                 Twig.error(e) { "OrchardMigrationSdk: error instantiating migration Tor client" }
                 null
@@ -1722,9 +1722,6 @@ internal class OrchardMigrationSdkImpl(
     private suspend fun migrationTorClient(): TorClient? =
         if (torClientProvider != null) torClientProvider.invoke() else torClientLazy.getInstance(Unit)
 
-    private suspend fun migrationTorDir(context: Context): File =
-        File(Files.getZcashNoBackupSubdirectory(context), MIGRATION_TOR_SUBDIR)
-
     private companion object {
         // Shared across every OrchardMigrationSdkImpl instance (a fresh one is constructed per
         // call site — see the class doc), so the isSyncBlocked() background poll and any real
@@ -1777,11 +1774,6 @@ internal class OrchardMigrationSdkImpl(
          * forever, and with sync stopped the plan's scanned-tip-based expiry can never fire either.
          */
         const val READY_TO_BROADCAST_BLOCK_CAP_MULTIPLIER = 3L
-
-        // Separate from Files.TOR_SUBDIR (the main Synchronizer's shared Tor directory) — a
-        // distinct on-disk Tor client/circuit state for migration broadcasts, per NetworkPrivacyOptions.useTor
-        // being an independent, per-migration setting rather than the app's global Tor toggle.
-        const val MIGRATION_TOR_SUBDIR = "tor_migration"
     }
 }
 

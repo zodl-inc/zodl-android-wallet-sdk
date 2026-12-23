@@ -2535,9 +2535,13 @@ class SlipstreamSynchronizer internal constructor(
 
             /*
              * Tor is only needed for on-demand/background work, never on the cold-start critical
-             * path, so its creation (~1s) is deferred to first use via [LazyTorClient].
+             * path, so its creation (~1s) is deferred to first use via [LazyTorClient]. With Tor on,
+             * that first use is the prewarm the synchronizer starts in the background.
+             * One Tor client per Tor directory in the process (TorClient.shared): a helper wallet's
+             * synchronizer and the migration take isolated handles of the same client.
              */
-            val lazyTorClient = LazyTorClient { TorClient.new(Files.getTorDir(applicationContext), backend, ohttpClientTraceIdPrefix) }
+            val lazyTorClient =
+                LazyTorClient { TorClient.shared(Files.getTorDir(applicationContext), backend, ohttpClientTraceIdPrefix) }
             val exchangeRateFetcher =
                 if (isExchangeRateEnabled) {
                     UsdExchangeRateFetcher(
