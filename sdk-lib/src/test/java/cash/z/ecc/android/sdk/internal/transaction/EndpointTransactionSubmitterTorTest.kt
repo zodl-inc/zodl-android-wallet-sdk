@@ -66,6 +66,8 @@ class EndpointTransactionSubmitterTorTest {
             verify(client).getLatestBlockHeight(torMode)
             verify(client).submitTransaction(transaction.raw.byteArray, torMode)
             verify(client).fetchTransaction(transaction.txId.byteArray, torMode)
+            // The submission's group is released once it is done.
+            verify(client).closeGroup(torMode)
             verify(client).dispose()
             verifyNoMoreInteractions(client)
             verifyNoInteractions(regularFactory)
@@ -82,6 +84,7 @@ class EndpointTransactionSubmitterTorTest {
 
             assertTrue(assertIs<TransactionSubmitResult.Failure>(result).isTorFailure)
             verify(client).getLatestBlockHeight(torMode)
+            verify(client).closeGroup(torMode)
             verify(client).dispose()
             verifyNoMoreInteractions(client)
             verifyNoInteractions(regularFactory)

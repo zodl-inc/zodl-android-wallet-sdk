@@ -48,7 +48,7 @@ class MigrationTorRoutingTest {
 
             assertEquals(success, result)
             assertEquals(
-                listOf("getLatestBlockHeight", "submitTransaction", "dispose"),
+                listOf("getLatestBlockHeight", "submitTransaction", "closeGroup", "dispose"),
                 mockingDetails(client).invocations.map { it.method.name.substringBefore('-') }
             )
         }

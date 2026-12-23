@@ -23,6 +23,7 @@ import cash.z.ecc.android.sdk.internal.exchange.UsdExchangeRateFetcher
 import cash.z.ecc.android.sdk.internal.jni.RustBackend
 import cash.z.ecc.android.sdk.internal.model.LazyTorClient
 import cash.z.ecc.android.sdk.internal.model.TorClient
+import cash.z.ecc.android.sdk.internal.model.TorHttpConfig
 import cash.z.ecc.android.sdk.internal.model.TreeState
 import cash.z.ecc.android.sdk.internal.model.ext.toBlockHeight
 import cash.z.ecc.android.sdk.internal.storage.preference.EncryptedPreferenceProvider
@@ -1919,7 +1920,7 @@ interface Synchronizer {
                     val lazyTorClient =
                         LazyTorClient {
                             val torDir = Files.getTorDir(applicationContext)
-                            TorClient.new(torDir, backendDeferred.await().second.backend, ohttpClientTraceIdPrefix)
+                            TorClient.shared(torDir, backendDeferred.await().second.backend, ohttpClientTraceIdPrefix)
                         }
 
                     val fetchExchangeChangeUsd =
@@ -1986,6 +1987,8 @@ interface Synchronizer {
                                 engine {
                                     tor = isolatedTor
                                     retryLimit = 1
+                                    // The Sapling parameters (50 MB) are what this client fetches.
+                                    timeoutMs = TorHttpConfig.SAPLING_PARAMS_TIMEOUT_MS
                                 }
                             }
                         }
