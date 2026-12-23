@@ -18,7 +18,19 @@ use tonic::transport::{Channel, Uri};
 use tor_rtcompat::{PreferredRuntime, SleepProvider, SleepProviderExt, ToplevelBlockOn};
 
 #[cfg(feature = "slipstream")]
-use slipstream_core::{Endpoint as EngineEndpoint, connector::TorConn, grpc::LwdClient};
+use slipstream_core::{
+    Endpoint as EngineEndpoint,
+    connector::{ConnPurpose, TorConn},
+    grpc::LwdClient,
+};
+#[cfg(feature = "slipstream")]
+use std::collections::{HashSet, VecDeque};
+#[cfg(feature = "slipstream")]
+use std::time::Instant;
+#[cfg(feature = "slipstream")]
+use tor_rtcompat::SpawnExt;
+#[cfg(feature = "slipstream")]
+use zodl_ohttp_client::OhttpNetworks;
 
 use transparent::{
     address::{Script, TransparentAddress},
@@ -100,6 +112,106 @@ where
     Err(last)
 }
 
+/// Isolated gateway connections built ahead of use, handed out ONE per wallet identity.
+///
+/// A wallet-identifying call (a submission, a transaction fetch, an address or UTXO lookup) must
+/// never share a circuit with another identity, so each takes a connection of its own; building
+/// one (an isolated circuit, the relay TLS handshake and the gateway key fetch) is what makes it
+/// slow over Tor. The pool builds them in the background for the endpoints [`TorRuntime::prewarm`]
+/// was asked for, and hands each out once: a connection is never put back, so two identities never
+/// share one. A connection built under another OHTTP configuration, or older than
+/// [`IdentityPool::MAX_AGE`], is dropped instead of handed out.
+#[cfg(feature = "slipstream")]
+pub(crate) struct IdentityPool<C, N> {
+    ready: VecDeque<Pooled<C, N>>,
+    /// Connections being built, per endpoint.
+    building: std::collections::HashMap<String, usize>,
+    /// The endpoints the pool keeps connections for.
+    endpoints: HashSet<String>,
+}
+
+#[cfg(feature = "slipstream")]
+struct Pooled<C, N> {
+    key: String,
+    conn: C,
+    config: Arc<N>,
+    built: Instant,
+}
+
+#[cfg(feature = "slipstream")]
+impl<C, N> IdentityPool<C, N> {
+    /// Connections kept ready per endpoint.
+    pub(crate) const TARGET: usize = 2;
+    /// Below arti's 10 minute limit on a used circuit taking new streams.
+    pub(crate) const MAX_AGE: Duration = Duration::from_secs(9 * 60);
+
+    pub(crate) fn new() -> Self {
+        Self {
+            ready: VecDeque::new(),
+            building: Default::default(),
+            endpoints: HashSet::new(),
+        }
+    }
+
+    /// Keep connections ready for `key` from now on.
+    pub(crate) fn register(&mut self, key: &str) {
+        self.endpoints.insert(key.to_string());
+    }
+
+    /// A ready connection to `key` built under `config`, removed from the pool. Drops every
+    /// connection that is too old or was built under another configuration.
+    pub(crate) fn take(&mut self, key: &str, config: &Arc<N>, now: Instant) -> Option<C> {
+        self.ready.retain(|p| {
+            now.saturating_duration_since(p.built) < Self::MAX_AGE && Arc::ptr_eq(&p.config, config)
+        });
+        let i = self.ready.iter().position(|p| p.key == key)?;
+        self.ready.remove(i).map(|p| p.conn)
+    }
+
+    /// How many connections to `key` to start building now, counted as being built until
+    /// [`Self::built`] or [`Self::failed`]. Zero for an endpoint the pool does not keep.
+    pub(crate) fn reserve(&mut self, key: &str) -> usize {
+        if !self.endpoints.contains(key) {
+            return 0;
+        }
+        let ready = self.ready.iter().filter(|p| p.key == key).count();
+        let building = self.building.entry(key.to_string()).or_default();
+        let missing = Self::TARGET.saturating_sub(ready + *building);
+        *building += missing;
+        missing
+    }
+
+    /// One reserved connection is ready.
+    pub(crate) fn built(&mut self, key: &str, conn: C, config: Arc<N>, now: Instant) {
+        self.unreserve(key);
+        self.ready.push_back(Pooled {
+            key: key.to_string(),
+            conn,
+            config,
+            built: now,
+        });
+    }
+
+    /// One reserved connection could not be built.
+    pub(crate) fn failed(&mut self, key: &str) {
+        self.unreserve(key);
+    }
+
+    fn unreserve(&mut self, key: &str) {
+        if let Some(n) = self.building.get_mut(key) {
+            *n = n.saturating_sub(1);
+        }
+    }
+
+    #[cfg(test)]
+    fn ready_for(&self, key: &str) -> usize {
+        self.ready.iter().filter(|p| p.key == key).count()
+    }
+}
+
+#[cfg(feature = "slipstream")]
+type GatewayPool = Arc<Mutex<IdentityPool<LwdClient, OhttpNetworks>>>;
+
 /// Second arti client used ONLY for OHTTP-gateway endpoints, bootstrapped lazily on first use
 /// from the same `tor_dir` (it runs read-only on arti's state lock, which the primary
 /// `zcash_client_backend` client holds — acceptable: it still caches its own directory).
@@ -113,6 +225,9 @@ pub struct TorRuntime {
     tor_dir: PathBuf,
     #[cfg(feature = "slipstream")]
     ohttp_tor: SharedOhttpTor,
+    /// Shared by every handle of this client, as `ohttp_tor` is.
+    #[cfg(feature = "slipstream")]
+    gateway_pool: GatewayPool,
     #[cfg(feature = "slipstream")]
     client_trace_prefix: Option<String>,
 }
@@ -142,6 +257,8 @@ impl TorRuntime {
             tor_dir: tor_dir.to_path_buf(),
             #[cfg(feature = "slipstream")]
             ohttp_tor: Arc::new(Mutex::new(None)),
+            #[cfg(feature = "slipstream")]
+            gateway_pool: Arc::new(Mutex::new(IdentityPool::new())),
             #[cfg(feature = "slipstream")]
             client_trace_prefix,
         })
@@ -177,42 +294,210 @@ impl TorRuntime {
         Ok(conn)
     }
 
-    /// OHTTP gateway endpoint: HPKE-encapsulated RPCs whose relay leg is an isolated Tor stream.
+    /// The engine endpoint of a gateway URI.
     #[cfg(feature = "slipstream")]
-    fn connect_ohttp_over_tor(&self, endpoint: &Uri) -> anyhow::Result<LwdConn> {
+    fn engine_endpoint(endpoint: &Uri) -> anyhow::Result<EngineEndpoint> {
         let host = endpoint
             .host()
             .ok_or_else(|| anyhow!("lightwalletd endpoint without host"))?
             .to_string();
         let tls = endpoint.scheme_str() != Some("http");
-        let ep = EngineEndpoint {
+        Ok(EngineEndpoint {
             host,
             port: endpoint.port_u16().unwrap_or(if tls { 443 } else { 80 }),
             tls,
-        };
-        // The engine's clients read the version 2 envelope through the SDK's verifiers; never
-        // without them (`slipstream/envelope.rs`).
-        crate::slipstream::envelope::hand_off()?;
-        let tor = self.ohttp_tor_conn()?;
-        tracing::info!(gateway = %ep.host, "FFI Tor client: connecting via OHTTP over Tor");
-        let networks = crate::ohttp_config::installed_networks();
-        // `connect_isolated` draws a fresh isolated circuit on every call.
-        let conn = self.runtime.block_on(with_bounded_retry(
-            &self.runtime,
+        })
+    }
+
+    #[cfg(feature = "slipstream")]
+    fn pool_key(ep: &EngineEndpoint) -> String {
+        format!("{}:{}", ep.host, ep.port)
+    }
+
+    /// One isolated OHTTP-over-Tor connection to `ep`, bounded: at most [`CONNECT_ATTEMPTS`]
+    /// attempts of [`GATEWAY_CONNECT_TIMEOUT`], each on a fresh isolated circuit
+    /// (`connect_isolated` draws one on every call).
+    #[cfg(feature = "slipstream")]
+    async fn connect_isolated_bounded(
+        runtime: &PreferredRuntime,
+        tor: &TorConn,
+        networks: &OhttpNetworks,
+        ep: &EngineEndpoint,
+    ) -> anyhow::Result<LwdClient> {
+        with_bounded_retry(
+            runtime,
             CONNECT_ATTEMPTS,
             GATEWAY_CONNECT_TIMEOUT,
             "OHTTP-over-Tor connect",
             |_| async {
-                tor.connect_isolated(&networks, &ep)
+                tor.connect_isolated(networks, ep)
                     .await
                     .map_err(|e| anyhow!("OHTTP-over-Tor connect: {e}"))
             },
-        ))?;
+        )
+        .await
+    }
+
+    /// Builds, in the background, the connections the pool is missing for `ep`.
+    #[cfg(feature = "slipstream")]
+    fn refill_pool(&self, tor: &TorConn, networks: &Arc<OhttpNetworks>, ep: &EngineEndpoint) {
+        let key = Self::pool_key(ep);
+        let missing = self
+            .gateway_pool
+            .lock()
+            .map(|mut p| p.reserve(&key))
+            .unwrap_or(0);
+        for _ in 0..missing {
+            let (runtime, tor, networks, ep, pool, task_key) = (
+                self.runtime.clone(),
+                tor.clone(),
+                Arc::clone(networks),
+                ep.clone(),
+                Arc::clone(&self.gateway_pool),
+                key.clone(),
+            );
+            let task = async move {
+                let started = Instant::now();
+                let res = Self::connect_isolated_bounded(&runtime, &tor, &networks, &ep).await;
+                let Ok(mut pool) = pool.lock() else { return };
+                match res {
+                    Ok(conn) => {
+                        tracing::info!(
+                            ms = started.elapsed().as_millis() as u64,
+                            "tor identity pool: connection ready"
+                        );
+                        pool.built(&task_key, conn, networks, Instant::now());
+                    }
+                    Err(error) => {
+                        tracing::info!(%error, "tor identity pool: connection failed");
+                        pool.failed(&task_key);
+                    }
+                }
+            };
+            if self.runtime.spawn(task).is_err()
+                && let Ok(mut p) = self.gateway_pool.lock()
+            {
+                p.failed(&key);
+            }
+        }
+    }
+
+    /// Prepares Tor for `endpoint` ahead of the first call: bootstraps the client the gateway
+    /// path uses, and starts building the identity pool's connections and the shared connection
+    /// of non-identifying calls in the background. Blocks for the bootstrap only. Does nothing for
+    /// a host that is not an OHTTP gateway (the plain-host client was bootstrapped with this one).
+    #[cfg(feature = "slipstream")]
+    pub(crate) fn prewarm(&self, endpoint: &Uri) -> anyhow::Result<()> {
+        if !Self::is_ohttp_gateway(endpoint) {
+            return Ok(());
+        }
+        let ep = Self::engine_endpoint(endpoint)?;
+        crate::slipstream::envelope::hand_off()?;
+        let started = Instant::now();
+        let tor = self.ohttp_tor_conn()?;
+        let networks = crate::ohttp_config::installed_networks();
+        if let Ok(mut p) = self.gateway_pool.lock() {
+            p.register(&Self::pool_key(&ep));
+        }
+        self.refill_pool(&tor, &networks, &ep);
+        let (tor2, networks2, ep2) = (tor.clone(), Arc::clone(&networks), ep.clone());
+        let shared = async move {
+            if let Err(error) = slipstream_core::connector::connect_via(
+                &networks2,
+                &ep2,
+                Some(&tor2),
+                ConnPurpose::SyncShared,
+            )
+            .await
+            {
+                tracing::info!(%error, "tor prewarm: shared connection failed");
+            }
+        };
+        let _ = self.runtime.spawn(shared);
+        tracing::info!(
+            bootstrap_ms = started.elapsed().as_millis() as u64,
+            "tor prewarm: gateway client ready, connections building"
+        );
+        Ok(())
+    }
+
+    /// OHTTP gateway endpoint: HPKE-encapsulated RPCs whose relay leg is an isolated Tor stream,
+    /// from the identity pool when it has one ready.
+    #[cfg(feature = "slipstream")]
+    fn connect_ohttp_over_tor(&self, endpoint: &Uri) -> anyhow::Result<LwdConn> {
+        let ep = Self::engine_endpoint(endpoint)?;
+        // The engine's clients read the version 2 envelope through the SDK's verifiers; never
+        // without them (`slipstream/envelope.rs`).
+        crate::slipstream::envelope::hand_off()?;
+        let tor = self.ohttp_tor_conn()?;
+        let networks = crate::ohttp_config::installed_networks();
+        let pooled = self
+            .gateway_pool
+            .lock()
+            .ok()
+            .and_then(|mut p| p.take(&Self::pool_key(&ep), &networks, Instant::now()));
+        let hit = pooled.is_some();
+        let conn = match pooled {
+            Some(conn) => conn,
+            None => self.runtime.block_on(Self::connect_isolated_bounded(
+                &self.runtime,
+                &tor,
+                &networks,
+                &ep,
+            ))?,
+        };
+        tracing::info!(gateway = %ep.host, pool_hit = hit, "FFI Tor client: connecting via OHTTP over Tor");
+        self.refill_pool(&tor, &networks, &ep);
         Ok(LwdConn {
             runtime: self.runtime.clone(),
             _client: TorHandle::Engine(tor),
             conn: LwdClientKind::Engine(conn),
         })
+    }
+
+    /// A connection for NON-identifying calls (server info and probes, tips read for no wallet):
+    /// for an OHTTP gateway, the one shared connection to it on the default circuit (the engine's
+    /// `SyncShared`, renewed after 10 minutes), which every handle of this client reuses. Never
+    /// use it for a call that names a transaction, an address or anything else of the wallet.
+    /// Falls back to an isolated connection if the shared one cannot be opened. Other hosts get
+    /// [`Self::connect_to_lightwalletd`].
+    pub(crate) fn connect_to_lightwalletd_shared(&self, endpoint: Uri) -> anyhow::Result<LwdConn> {
+        #[cfg(feature = "slipstream")]
+        if Self::is_ohttp_gateway(&endpoint) {
+            let ep = Self::engine_endpoint(&endpoint)?;
+            crate::slipstream::envelope::hand_off()?;
+            let tor = self.ohttp_tor_conn()?;
+            let networks = crate::ohttp_config::installed_networks();
+            let shared = self.runtime.block_on(async {
+                self.runtime
+                    .timeout(
+                        GATEWAY_CONNECT_TIMEOUT,
+                        slipstream_core::connector::connect_via(
+                            &networks,
+                            &ep,
+                            Some(&tor),
+                            ConnPurpose::SyncShared,
+                        ),
+                    )
+                    .await
+            });
+            return match shared {
+                Ok(Ok(conn)) => Ok(LwdConn {
+                    runtime: self.runtime.clone(),
+                    _client: TorHandle::Engine(tor),
+                    conn: LwdClientKind::Engine(conn),
+                }),
+                other => {
+                    tracing::info!(
+                        ok = other.is_ok(),
+                        "shared Tor connection unavailable, using an isolated one"
+                    );
+                    tor.forget_shared(&ep);
+                    self.connect_ohttp_over_tor(&endpoint)
+                }
+            };
+        }
+        self.connect_to_lightwalletd(endpoint)
     }
 
     pub(crate) fn runtime(&self) -> &PreferredRuntime {
@@ -242,6 +527,8 @@ impl TorRuntime {
             tor_dir: self.tor_dir.clone(),
             #[cfg(feature = "slipstream")]
             ohttp_tor: Arc::clone(&self.ohttp_tor),
+            #[cfg(feature = "slipstream")]
+            gateway_pool: Arc::clone(&self.gateway_pool),
             #[cfg(feature = "slipstream")]
             client_trace_prefix: self.client_trace_prefix.clone(),
         }
@@ -577,6 +864,80 @@ mod tests {
         ));
         assert_eq!(res.unwrap(), 1);
         assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[cfg(feature = "slipstream")]
+    mod pool {
+        use super::super::IdentityPool;
+        use std::sync::Arc;
+        use std::time::{Duration, Instant};
+
+        type Pool = IdentityPool<u32, String>;
+
+        fn filled(key: &str, cfg: &Arc<String>, now: Instant) -> Pool {
+            let mut p = Pool::new();
+            p.register(key);
+            let n = p.reserve(key);
+            for i in 0..n {
+                p.built(key, i as u32, Arc::clone(cfg), now);
+            }
+            p
+        }
+
+        #[test]
+        fn each_connection_is_handed_out_once() {
+            let cfg = Arc::new("c".to_string());
+            let now = Instant::now();
+            let mut p = filled("gw:443", &cfg, now);
+            assert_eq!(p.ready_for("gw:443"), Pool::TARGET);
+            let a = p.take("gw:443", &cfg, now).unwrap();
+            let b = p.take("gw:443", &cfg, now).unwrap();
+            assert_ne!(a, b, "two identities never get the same connection");
+            assert!(p.take("gw:443", &cfg, now).is_none());
+        }
+
+        #[test]
+        fn only_registered_endpoints_are_built_and_never_beyond_the_target() {
+            let mut p = Pool::new();
+            assert_eq!(p.reserve("other:443"), 0);
+            p.register("gw:443");
+            assert_eq!(p.reserve("gw:443"), Pool::TARGET);
+            // Already being built: nothing more.
+            assert_eq!(p.reserve("gw:443"), 0);
+            p.failed("gw:443");
+            assert_eq!(p.reserve("gw:443"), 1);
+        }
+
+        #[test]
+        fn old_connections_are_dropped() {
+            let cfg = Arc::new("c".to_string());
+            let then = Instant::now();
+            let mut p = filled("gw:443", &cfg, then);
+            let later = then + Pool::MAX_AGE + Duration::from_secs(1);
+            assert!(p.take("gw:443", &cfg, later).is_none());
+            assert_eq!(p.ready_for("gw:443"), 0);
+            assert_eq!(p.reserve("gw:443"), Pool::TARGET);
+        }
+
+        #[test]
+        fn a_new_configuration_drops_the_old_connections() {
+            let old = Arc::new("old".to_string());
+            let new = Arc::new("old".to_string());
+            let now = Instant::now();
+            let mut p = filled("gw:443", &old, now);
+            // Equal contents, another configuration object: not reused.
+            assert!(p.take("gw:443", &new, now).is_none());
+            assert_eq!(p.ready_for("gw:443"), 0);
+        }
+
+        #[test]
+        fn endpoints_do_not_mix() {
+            let cfg = Arc::new("c".to_string());
+            let now = Instant::now();
+            let mut p = filled("a:443", &cfg, now);
+            assert!(p.take("b:443", &cfg, now).is_none());
+            assert_eq!(p.ready_for("a:443"), Pool::TARGET);
+        }
     }
 
     #[test]

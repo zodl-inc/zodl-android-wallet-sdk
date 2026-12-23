@@ -347,6 +347,41 @@ class TorClient private constructor(
             }
         }
 
+    /**
+     * Prepares Tor for the lightwalletd server at [endpoint] ahead of the first call: for an OHTTP
+     * gateway it bootstraps the client the gateway path uses, and starts building, in the background,
+     * the isolated connections that wallet-identifying calls ([createWalletClient]) take one each and
+     * the shared connection of [createSharedWalletClient]. Returns once the bootstrap is done.
+     */
+    suspend fun prewarm(endpoint: String) =
+        accessMutex.withLock {
+            withContext(Dispatchers.IO) {
+                checkNotNull(nativeHandle) { "TorClient is disposed" }
+                prewarm(nativeHandle!!, endpoint)
+            }
+        }
+
+    /**
+     * Connects to the lightwalletd server at [endpoint] for calls that identify nothing of the
+     * wallet (server info, consensus and endpoint probes): for an OHTTP gateway, the one connection
+     * on the default circuit that all of them share. Never use it for a call that names a
+     * transaction, an address or an account; [createWalletClient] is for those.
+     */
+    suspend fun createSharedWalletClient(endpoint: String): PartialTorWalletClient =
+        accessMutex.withLock {
+            withContext(Dispatchers.IO) {
+                checkNotNull(nativeHandle) { "TorClient is disposed" }
+                TorWalletClient.new(
+                    nativeHandle =
+                        connectToLightwalletdShared(
+                            nativeHandle = nativeHandle!!,
+                            endpoint = endpoint
+                        ),
+                    backend = backend
+                )
+            }
+        }
+
     companion object {
         /** No caller-supplied deadline for [httpGet] / [httpPost] (the previous behavior). */
         const val NO_TIMEOUT_MS = 0L
@@ -507,6 +542,20 @@ class TorClient private constructor(
         @JvmStatic
         @Throws(RuntimeException::class)
         private external fun connectToLightwalletd(nativeHandle: Long, endpoint: String): Long
+
+        /**
+         * @throws RuntimeException as a common indicator of the operation failure
+         */
+        @JvmStatic
+        @Throws(RuntimeException::class)
+        private external fun connectToLightwalletdShared(nativeHandle: Long, endpoint: String): Long
+
+        /**
+         * @throws RuntimeException as a common indicator of the operation failure
+         */
+        @JvmStatic
+        @Throws(RuntimeException::class)
+        private external fun prewarm(nativeHandle: Long, endpoint: String)
     }
 }
 

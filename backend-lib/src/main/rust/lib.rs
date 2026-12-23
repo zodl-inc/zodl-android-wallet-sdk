@@ -6072,6 +6072,63 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_model_TorClient_connectTo
     unwrap_exc_or(&mut env, res, -1)
 }
 
+/// Connects to the lightwalletd server at the given endpoint for NON-identifying calls only
+/// (server info, probes): for an OHTTP gateway, the one shared connection on the default circuit
+/// (`TorRuntime::connect_to_lightwalletd_shared`).
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_model_TorClient_connectToLightwalletdShared<
+    'local,
+>(
+    mut env: JNIEnv<'local>,
+    _: JClass<'local>,
+    tor_runtime: jlong,
+    endpoint: JString<'local>,
+) -> jlong {
+    let res = catch_unwind(&mut env, |env| {
+        let tor_runtime =
+            ptr::with_exposed_provenance_mut::<crate::tor::TorRuntime>(tor_runtime as usize);
+        let tor_runtime =
+            unsafe { tor_runtime.as_mut() }.ok_or_else(|| anyhow!("A Tor runtime is required"))?;
+
+        let endpoint = utils::java_string_to_rust(env, &endpoint)?;
+        let lwd_conn = tor_runtime.connect_to_lightwalletd_shared(
+            endpoint
+                .try_into()
+                .map_err(|e| anyhow!("Invalid lightwalletd endpoint: {e}"))?,
+        )?;
+
+        Ok(Box::into_raw(Box::new(lwd_conn)).expose_provenance() as jlong)
+    });
+    unwrap_exc_or(&mut env, res, -1)
+}
+
+/// Prepares Tor for the lightwalletd server at the given endpoint ahead of the first call
+/// (`TorRuntime::prewarm`). Blocks for the Tor bootstrap only; the connections are built in the
+/// background. Without the `slipstream` feature there is nothing to prepare.
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_model_TorClient_prewarm<'local>(
+    mut env: JNIEnv<'local>,
+    _: JClass<'local>,
+    tor_runtime: jlong,
+    endpoint: JString<'local>,
+) {
+    let res = catch_unwind(&mut env, |env| {
+        let tor_runtime =
+            ptr::with_exposed_provenance_mut::<crate::tor::TorRuntime>(tor_runtime as usize);
+        let tor_runtime =
+            unsafe { tor_runtime.as_mut() }.ok_or_else(|| anyhow!("A Tor runtime is required"))?;
+        let endpoint: tonic::transport::Uri = utils::java_string_to_rust(env, &endpoint)?
+            .try_into()
+            .map_err(|e| anyhow!("Invalid lightwalletd endpoint: {e}"))?;
+        #[cfg(feature = "slipstream")]
+        tor_runtime.prewarm(&endpoint)?;
+        #[cfg(not(feature = "slipstream"))]
+        let _ = (tor_runtime, endpoint);
+        Ok(())
+    });
+    unwrap_exc_or(&mut env, res, ())
+}
+
 /// Frees a lightwalletd connection.
 #[unsafe(no_mangle)]
 pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_model_TorWalletClient_freeLightwalletdConnection<

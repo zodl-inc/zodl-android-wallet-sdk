@@ -597,6 +597,7 @@ class SlipstreamSynchronizer internal constructor(
                     )
                 }
             }
+        if (sdkFlags.isTorEnabled) prewarmTor()
         val inputs = prepareInputs
         if (inputs == null) {
             engine.startPolling()
@@ -1840,6 +1841,31 @@ class SlipstreamSynchronizer internal constructor(
             is Response.Success -> response.result != null
             is Response.Failure -> false
         }
+
+    /**
+     * With Tor on, bootstraps the SDK's Tor client in the background as soon as the synchronizer
+     * starts, and has it build the connections of the first wallet-identifying calls (each on its
+     * own isolated circuit) and the shared one of server probes to [defaultEndpoint]. Without it the
+     * first submission or lookup paid the bootstrap and the connect itself. Best effort: a failure is
+     * logged and every call still connects on its own.
+     */
+    @Suppress("TooGenericExceptionCaught")
+    private fun prewarmTor() {
+        scope.launch {
+            try {
+                val handle = lazyTorClient.getOrCreate().isolatedTorClient()
+                try {
+                    handle.prewarm("https://${defaultEndpoint.host}:${defaultEndpoint.port}")
+                } finally {
+                    withContext(NonCancellable) { handle.dispose() }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Twig.warn(e) { "Slipstream Tor prewarm failed" }
+            }
+        }
+    }
 
     /**
      * Launches [block] on [scope], guarded against escaping exceptions: a [CancellationException]
