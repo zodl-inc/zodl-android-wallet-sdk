@@ -83,6 +83,10 @@ const JNI_MIGRATION_PROGRESS: &str =
     "cash/z/ecc/android/sdk/internal/model/migration/JniMigrationProgress";
 const JNI_ATTENTION_REASON: &str =
     "cash/z/ecc/android/sdk/internal/model/migration/JniAttentionReason";
+/// The JVM descriptor of the `JniAttentionReason$InvalidTransfer` constructor, which takes the
+/// transfer id as a `Long`. A mismatch with the Kotlin class is a `NoSuchMethodError` at runtime
+/// only, so a test pins this against the Kotlin declaration.
+const INVALID_TRANSFER_CONSTRUCTOR: &str = "(J)V";
 const JNI_MIGRATION_STATE: &str =
     "cash/z/ecc/android/sdk/internal/model/migration/JniMigrationState";
 const JNI_NOTE_SPLIT_PROPOSAL: &str =
@@ -799,11 +803,11 @@ fn derive_migration_state<'a>(
                     .map(|(r, tid)| (r.as_str(), tid.as_deref()))
                 {
                     Some(("invalid_transfer", tid)) => {
-                        let j_tid = env.new_string(tid.unwrap_or(""))?;
+                        let id = parse_stored_transfer_id(tid)?;
                         env.new_object(
                             format!("{JNI_ATTENTION_REASON}$InvalidTransfer"),
-                            "(Ljava/lang/String;)V",
-                            &[JValue::Object(&j_tid)],
+                            INVALID_TRANSFER_CONSTRUCTOR,
+                            &[JValue::Long(encode_transfer_id(id))],
                         )?
                     }
                     _ => env.new_object(
@@ -880,6 +884,52 @@ fn decode_transfer_id(id: jlong) -> anyhow::Result<MigrationTransferId> {
     let idx =
         u32::try_from(id).map_err(|_| anyhow!("Transfer id {} is outside the u32 range", id))?;
     Ok(MigrationTransferId::new(idx))
+}
+
+/// Why the `transfer_id` of an `"invalid_transfer"` invalidation row is not a transfer id.
+///
+/// [`recordTransferResultNative`](Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_recordTransferResultNative)
+/// always writes the id with that reason, so either case means the row is corrupt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+enum StoredTransferIdError {
+    /// The row has no transfer id.
+    Missing,
+    /// The stored text is not a decimal `u32`.
+    Unparseable(std::num::ParseIntError),
+}
+
+impl std::fmt::Display for StoredTransferIdError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            StoredTransferIdError::Missing => {
+                f.write_str("The recorded invalid migration transfer has no transfer id")
+            }
+            StoredTransferIdError::Unparseable(_) => {
+                f.write_str("The recorded invalid migration transfer has a malformed transfer id")
+            }
+        }
+    }
+}
+
+impl std::error::Error for StoredTransferIdError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            StoredTransferIdError::Missing => None,
+            StoredTransferIdError::Unparseable(e) => Some(e),
+        }
+    }
+}
+
+/// Reads back the transfer id that [`record_invalidation`] stored as decimal text.
+fn parse_stored_transfer_id(
+    stored: Option<&str>,
+) -> Result<MigrationTransferId, StoredTransferIdError> {
+    stored
+        .ok_or(StoredTransferIdError::Missing)?
+        .parse::<u32>()
+        .map(MigrationTransferId::new)
+        .map_err(StoredTransferIdError::Unparseable)
 }
 
 /// Decodes the `proposalHandle` field Kotlin echoes back into a cache lookup key, rejecting a
@@ -6624,11 +6674,11 @@ mod advance_step_peek_tests {
 //
 // The JNI portion of the flow — `derive_migration_state` constructing Java
 // objects (`JniAttentionReason$InvalidTransfer` / `$TransferExpired`) — cannot
-// be driven from a pure `cargo test` run (no JVM).  It is compile-verified:
-// the function signature change (extra `&Connection` + `&[u8]` params) ensures
-// incorrect callers fail at compile time, and the `env.new_object(...)` calls
-// carry the right constructor signatures in string literals that are checked at
-// JNI call time during device/emulator tests.
+// be driven from a pure `cargo test` run (no JVM).  The compiler checks its
+// callers, but not the constructor signatures its `env.new_object(...)` calls
+// carry as strings.  `$InvalidTransfer`'s is pinned below against the Kotlin
+// declaration; the others are only checked at JNI call time, on a device or
+// emulator.
 #[cfg(test)]
 mod record_transfer_result_tests {
     use super::*;
@@ -6854,6 +6904,77 @@ mod record_transfer_result_tests {
             reason_a, "invalid_transfer",
             "account A's reason must be unchanged"
         );
+    }
+
+    /// The JVM descriptor of the constructor that `class` declares in the Kotlin `source`.
+    fn kotlin_constructor_descriptor(source: &str, class: &str) -> String {
+        let (_, declaration) = source
+            .split_once(&format!("class {class}("))
+            .expect("the class is declared with a primary constructor");
+        let (parameters, _) = declaration
+            .split_once(')')
+            .expect("the parameter list is closed");
+        let types: String = parameters
+            .split(',')
+            .map(str::trim)
+            .filter(|parameter| !parameter.is_empty())
+            .map(|parameter| {
+                let (_, kotlin_type) = parameter.split_once(':').expect("a typed parameter");
+                match kotlin_type.trim() {
+                    "Long" => "J",
+                    "String" => "Ljava/lang/String;",
+                    other => panic!("no JVM descriptor mapped for Kotlin type {other}"),
+                }
+            })
+            .collect();
+        format!("({types})V")
+    }
+
+    #[test]
+    fn invalid_transfer_constructor_matches_kotlin_declaration() {
+        let models = include_str!(
+            "../java/cash/z/ecc/android/sdk/internal/model/migration/JniMigrationModels.kt"
+        );
+        assert_eq!(
+            INVALID_TRANSFER_CONSTRUCTOR,
+            kotlin_constructor_descriptor(models, "InvalidTransfer")
+        );
+    }
+
+    #[test]
+    fn recorded_invalid_transfer_id_reads_back_as_the_same_id() {
+        let conn = Connection::open_in_memory().unwrap();
+        for (raw, expected) in [(0, 0), (7, 7), (u32::MAX, 4_294_967_295)] {
+            let id = MigrationTransferId::new(raw);
+            let stored = u32::from(id).to_string();
+            record_invalidation(&conn, ACCOUNT, "invalid_transfer", Some(&stored)).unwrap();
+
+            let (_, tid) = read_invalidation(&conn, ACCOUNT).unwrap().unwrap();
+            let read_back = parse_stored_transfer_id(tid.as_deref()).unwrap();
+            assert_eq!(read_back, id);
+            assert_eq!(encode_transfer_id(read_back), expected);
+        }
+    }
+
+    #[test]
+    fn missing_stored_transfer_id_is_an_error() {
+        assert_eq!(
+            parse_stored_transfer_id(None),
+            Err(StoredTransferIdError::Missing)
+        );
+    }
+
+    #[test]
+    fn malformed_stored_transfer_id_is_an_error() {
+        for stored in ["", "abc", "-1", "4294967296"] {
+            assert!(
+                matches!(
+                    parse_stored_transfer_id(Some(stored)),
+                    Err(StoredTransferIdError::Unparseable(_))
+                ),
+                "{stored:?} must not parse as a transfer id"
+            );
+        }
     }
 
     /// tag=4 (AwaitingReevaluation) — the differential this task closes: a genuinely-unknown
