@@ -223,9 +223,7 @@ pub(super) fn session_from_handle(handle: jlong) -> anyhow::Result<Arc<RoundSess
 /// `tor_runtime` must be a live pointer previously returned by
 /// `TorClient_createTorRuntime` and not yet freed by `TorClient_freeTorRuntime`
 /// for the whole duration the caller uses the returned reference.
-pub(super) unsafe fn resolve_tor_runtime<'a>(
-    tor_runtime: jlong,
-) -> anyhow::Result<&'a TorRuntime> {
+pub(super) unsafe fn resolve_tor_runtime<'a>(tor_runtime: jlong) -> anyhow::Result<&'a TorRuntime> {
     let ptr = std::ptr::with_exposed_provenance::<TorRuntime>(tor_runtime as usize);
     unsafe { ptr.as_ref() }.ok_or_else(|| anyhow!("A Tor runtime is required"))
 }
