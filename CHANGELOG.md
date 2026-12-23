@@ -7,6 +7,45 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- `SdkSynchronizer.estimateBirthdayHeight` returned a height far too low, for many dates the Sapling activation
+  height, so a wallet restored by date scanned years of blocks it did not need. No funds were missed. This affects
+  testnet since 6.0.0 and mainnet since 8.0.0, the first release with a mainnet checkpoint past NU7. The function now
+  returns the height of the last bundled checkpoint that is not after the given date, found from the times stored in
+  the checkpoints. A date less than an hour from a checkpoint's time no longer gives the Sapling activation height
+  either, which could happen in every release that has the function.
+
+## [9.1.0] - 2026-12-22
+
+### Added
+- `OrchardMigrationSdk.proposeImmediateMigration(source, destination)`: proposes an immediate send-max move of the
+  account's funds to its own Ironwood receiver, from Orchard or, newly, from Sapling. The Sapling proposal is one
+  transaction; create it with the account's seed, like an ordinary send. Other implementations keep compiling; by
+  default only Orchard to Ironwood is supported.
+- `OrchardMigrationSdk.proposeImmediateMigration(source, destination, requireTor)`: with `requireTor = true`, the
+  transaction created from the proposal is sent only over Tor, even with Tor disabled globally, including automatic
+  retries and after restarts. Sapling parameters downloaded to create it, or to prove its PCZT with
+  `addProofsToPczt`, are fetched over Tor too. If Tor cannot be
+  set up or used, the download or submission fails; there is no direct fallback. If creating such a transaction is
+  interrupted, retries of transactions without a submit plan may also require Tor for up to 24 hours. Other
+  implementations keep compiling; by default `requireTor = true` throws `UnsupportedOperationException`.
+- `Synchronizer.hasPendingMigration(accountUuid)`: whether the account has a migration transaction, created or
+  broadcast by this installation, that is neither mined nor expired. The flow fails when that cannot be determined;
+  other implementations keep compiling and by default always fail with `UnsupportedOperationException`.
+
+### Changed
+- `TransactionEncoderException` has a new subclass, `ImmediateMigrationUnsupportedPoolsException`: exhaustive `when`
+  stops compiling until the new case is handled.
+
+### Fixed
+- `OrchardMigrationSdk`: with `NetworkPrivacyOptions.useTor`, a migration transaction is no longer sent directly when
+  the migration's Tor client fails to start. Nothing is sent, and the attempt returns
+  `TransferResult.NetworkError(retryable = true, isTorFailure = true)`.
+- Backend AAR packaging: a clean build could produce an AAR with missing native libraries, and a build that reused
+  earlier outputs could include test-only JNI exports.
+
+## [9.0.0] - 2026-12-18
+
 ### Added
 - `Zip317.marginalFee(network, targetHeight)` and `Zip317.minimumFee(network, targetHeight)`: the ZIP 317 marginal
   and minimum fee for a transaction expected to be mined at `targetHeight` on `network`, from librustzcash. For a
@@ -523,12 +562,6 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `LedgerSigningProgress.AwaitingReviewOnDevice` is reported only for the transaction review. From Zcash app 3.11.x
   the device also waits for the user to check another account of the device that an output pays, mid-stream, and that
   wait no longer reports the review.
-- `SdkSynchronizer.estimateBirthdayHeight` returned a height far too low, for many dates the Sapling activation
-  height, so a wallet restored by date scanned years of blocks it did not need. No funds were missed. This affects
-  testnet since 6.0.0 and mainnet since 8.0.0, the first release with a mainnet checkpoint past NU7. The function now
-  returns the height of the last bundled checkpoint that is not after the given date, found from the times stored in
-  the checkpoints. A date less than an hour from a checkpoint's time no longer gives the Sapling activation height
-  either, which could happen in every release that has the function.
 
 ## [8.3.0] - 2026-12-08
 

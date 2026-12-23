@@ -20,7 +20,6 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import org.mockito.Mockito.mock
 import org.mockito.Mockito.mockingDetails
-import org.mockito.Mockito.verifyNoInteractions
 import org.mockito.Mockito.`when`
 import java.io.File
 import java.io.IOException
@@ -155,7 +154,14 @@ class SlipstreamBroadcasterTest {
 
             assertSame(failure, thrown)
             assertEquals(0, fixture.creationsDiscardingTheOvk().size)
-            verifyNoInteractions(fixture.planStore)
+            // Only the migration marks are read; nothing is recorded in the store.
+            assertEquals(
+                emptyList(),
+                mockingDetails(fixture.planStore)
+                    .invocations
+                    .map { it.method.name }
+                    .filterNot { it == "getMigrationMarks" }
+            )
         }
 
     @Test

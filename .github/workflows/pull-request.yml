@@ -731,7 +731,7 @@ jobs:
         # arti/hpke for 4 ABIs, release profile). Warm-cache runs complete in <30 min.
         timeout-minutes: 120
         run: |
-          make build-release
+          make build-release-verified
       - name: Rust compilation cache statistics
         if: ${{ always() && env.RUSTC_WRAPPER == 'sccache' }}
         timeout-minutes: 1

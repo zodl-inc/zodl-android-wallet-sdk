@@ -34,8 +34,11 @@ import cash.z.ecc.android.sdk.internal.storage.preference.PreferenceHolder
 import cash.z.ecc.android.sdk.internal.storage.preference.api.PreferenceProvider
 import cash.z.ecc.android.sdk.internal.storage.preference.keys.EncryptedPreferenceKeys
 import cash.z.ecc.android.sdk.internal.storage.preference.model.entry.PreferenceKey
+import cash.z.ecc.android.sdk.internal.transaction.MigrationTransactionMarks
+import cash.z.ecc.android.sdk.internal.transaction.PendingSubmitPlanStore
 import cash.z.ecc.android.sdk.model.AccountUuid
 import cash.z.ecc.android.sdk.model.FirstClassByteArray
+import cash.z.ecc.android.sdk.model.Proposal
 import cash.z.ecc.android.sdk.model.TransactionSubmitResult
 import cash.z.ecc.android.sdk.model.UnifiedSpendingKey
 import cash.z.ecc.android.sdk.model.ZcashNetwork
@@ -1220,6 +1223,82 @@ class OrchardMigrationSdkImplTest {
             assertEquals(2, fakeBackend.recordTransferResultCallCount, "both outcomes must be recorded")
         }
 
+    @Test
+    fun a_broadcast_asking_for_tor_that_fails_to_start_is_a_tor_failure_and_sends_nothing() =
+        runBlocking {
+            val backend =
+                FakeTypesafeMigrationBackend(
+                    dueTransferResult =
+                        JniDueTransferResult(
+                            status = 1,
+                            awaitingProofTransferId = null,
+                            prepared = preparedTransfer()
+                        ),
+                    rawTransaction = rawTransaction(ConsensusBranchId.NU6_3.id),
+                )
+            val sdk =
+                OrchardMigrationSdkImpl(
+                    context = fakeAndroidContext(),
+                    network = ZcashNetwork.Testnet,
+                    alias = "OrchardMigrationSdkImplTest",
+                    account = AccountUuid.new(ByteArray(16) { it.toByte() }),
+                    migrationBackend = backend,
+                    defaultSubmitEndpoint = LightWalletEndpoint("localhost", 9067, true),
+                    chainTipEstimator = FixedChainTipEstimator(POST_NU7_TIP),
+                    preferenceProviderHolder = FakePreferenceHolder(FakePreferenceProvider()),
+                    torClientProvider = { null },
+                )
+
+            val outcome = sdk.executeNextPendingTransfer(NetworkPrivacyOptions(useTor = true), useEstimatedTip = false)
+
+            assertEquals(
+                TransferAttemptOutcome.Executed(TransferResult.NetworkError(retryable = true, isTorFailure = true)),
+                outcome
+            )
+            assertEquals(1, backend.lastResultTag, "recorded as a retryable network failure")
+        }
+
+    @Test
+    fun a_recorded_tor_requirement_outlasts_a_restart_and_a_call_not_asking_for_tor() =
+        runBlocking {
+            val preferences = FakePreferenceProvider()
+            val prepared = preparedTransfer()
+            val proposal = Proposal.fromByteArray(byteArrayOf(0x10, 0x03))
+            val marks =
+                MigrationTransactionMarks(
+                    preferences,
+                    PendingSubmitPlanStore.namespaceFor(ZcashNetwork.Testnet.id, "OrchardMigrationSdkImplTest")
+                )
+            marks.markProposal(proposal, requireTor = true)
+            marks.markTransactionsOf(proposal, listOf(FirstClassByteArray(prepared.txid)))
+            var sentOverTor: Boolean? = null
+            val sdk =
+                OrchardMigrationSdkImpl(
+                    context = fakeAndroidContext(),
+                    network = ZcashNetwork.Testnet,
+                    alias = "OrchardMigrationSdkImplTest",
+                    account = AccountUuid.new(ByteArray(16) { it.toByte() }),
+                    migrationBackend =
+                        FakeTypesafeMigrationBackend(
+                            dueTransferResult =
+                                JniDueTransferResult(status = 1, awaitingProofTransferId = null, prepared = prepared),
+                            rawTransaction = rawTransaction(ConsensusBranchId.NU6_3.id),
+                        ),
+                    defaultSubmitEndpoint = LightWalletEndpoint("localhost", 9067, true),
+                    chainTipEstimator = FixedChainTipEstimator(POST_NU7_TIP),
+                    preferenceProviderHolder = FakePreferenceHolder(preferences),
+                    broadcaster =
+                        MigrationTransactionBroadcaster { _, txId, useTor, _ ->
+                            sentOverTor = useTor
+                            TransactionSubmitResult.Success(FirstClassByteArray(txId))
+                        },
+                )
+
+            sdk.executeNextPendingTransfer(NetworkPrivacyOptions(useTor = false), useEstimatedTip = false)
+
+            assertEquals(true, sentOverTor)
+        }
+
     private fun sdkWith(
         account: AccountUuid,
         fakeBackend: FakeTypesafeMigrationBackend,
@@ -1922,6 +2001,12 @@ class OrchardMigrationSdkImplTest {
             lastAccount = account
             return proposeImmediateSendMaxResult
         }
+
+        override suspend fun proposeImmediateSaplingSendMax(
+            dbDataPath: String,
+            network: ZcashNetwork,
+            account: AccountUuid
+        ): ByteArray = error("Unused")
 
         override suspend fun signAndStoreMigrationSchedule(
             dbDataPath: String,
