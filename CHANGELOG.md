@@ -8,6 +8,10 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- `OrchardMigrationSdk.getMigrationState` and `getMigrationStateUnreconciled` no longer throw
+  `NoSuchMethodError` once a migration transfer has been recorded as invalid. They now return
+  `MigrationState.RequiresAttention` with `AttentionReason.InvalidTransfer`, which carries the id of that
+  transfer. No change at call sites.
 - `SdkSynchronizer.estimateBirthdayHeight` returned a height far too low, for many dates the Sapling activation
   height, so a wallet restored by date scanned years of blocks it did not need. No funds were missed. This affects
   testnet since 6.0.0 and mainnet since 8.0.0, the first release with a mainnet checkpoint past NU7. The function now
