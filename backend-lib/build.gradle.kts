@@ -1,3 +1,4 @@
+import com.android.build.api.artifact.SingleArtifact
 import com.google.protobuf.gradle.id
 import com.google.protobuf.gradle.proto
 import org.gradle.api.GradleException
@@ -231,25 +232,69 @@ cargo {
 // As a workaround to the Gradle (starting from v7.4.1) and Rust Android Gradle plugin (starting from v0.9.3)
 // incompatibility issue we need to add rust jni directory manually. See
 // https://github.com/mozilla/rust-android-gradle/issues/118
+// Note: inside `matching`, a plain `name` resolves to the project name, so always use `it.name`.
 project.afterEvaluate {
+    // The Rust Android plugin only copies the ABIs requested by the current invocation, so remove
+    // earlier outputs (e.g. test fixture builds of other ABIs) to keep them out of the package.
+    val cleanRustJniLibs =
+        tasks.register<Delete>("cleanRustJniLibs") {
+            delete(layout.buildDirectory.dir("rustJniLibs/android"))
+        }
     tasks
         .matching {
-            name.contains("^merge.+JniLibFolders$".toRegex())
+            it.name.matches("^merge.+JniLibFolders$".toRegex())
         }
         .configureEach {
-            dependsOn("cargoBuild", "cargoBuildArm64", "cargoBuildX86", "cargoBuildX86_64")
-            // Fix for mergeDebugJniLibFolders UP-TO-DATE
-            inputs.dir(layout.buildDirectory.dir("rustJniLibs/android").get().asFile)
+            // Only the aggregate task: the per-ABI tasks depend on the requested ABIs.
+            dependsOn("cargoBuild")
+            // Fix for mergeDebugJniLibFolders UP-TO-DATE. Unlike `inputs.dir`, `inputs.files`
+            // accepts a directory that does not exist, e.g. with `-x cargoBuild`.
+            inputs
+                .files(layout.buildDirectory.dir("rustJniLibs/android"))
+                .withPropertyName("rustJniLibs")
+                .withPathSensitivity(PathSensitivity.RELATIVE)
         }
     tasks
         .matching {
-            name.startsWith("cargoBuild")
+            it.name.matches("^cargoBuild.+".toRegex())
+        }
+        .configureEach {
+            dependsOn(cleanRustJniLibs)
+        }
+    tasks
+        .matching {
+            it.name.startsWith("cargoBuild")
         }
         .configureEach {
             inputs.property("androidTestNativeFixtures", enableAndroidTestNativeFixtures)
             inputs.property("slipstreamEnabled", isSlipstreamEnabled)
             inputs.property("ohttpTraceEnabled", isOhttpTraceEnabled)
         }
+}
+
+// Every remote publish task depends on this, see zcash-sdk.publishing-conventions.
+androidComponents {
+    onVariants(selector().withName("release")) { variant ->
+        val releaseAar = variant.artifacts.get(SingleArtifact.AAR)
+        val ndkDirectory = sdkComponents.ndkDirectory
+        val verifier = rootProject.file("scripts/verify-release-aar.py")
+
+        tasks.register<Exec>("verifyReleaseAar") {
+            inputs.file(releaseAar)
+            // Resolved on execution, so that no other task requires the NDK to be installed.
+            doFirst {
+                val prebuilt = ndkDirectory.get().asFile.resolve("toolchains/llvm/prebuilt")
+                val readelf =
+                    prebuilt
+                        .listFiles()
+                        .orEmpty()
+                        .map { it.resolve("bin/llvm-readelf") }
+                        .singleOrNull { it.isFile }
+                        ?: throw GradleException("Expected one llvm-readelf under $prebuilt")
+                commandLine("python3", "-I", "-B", verifier, "--readelf", readelf, releaseAar.get().asFile)
+            }
+        }
+    }
 }
 
 protobuf {

@@ -64,6 +64,8 @@ import cash.z.ecc.android.sdk.internal.transaction.SdkBroadcaster
 import cash.z.ecc.android.sdk.internal.transaction.SubmitPlanExecutor
 import cash.z.ecc.android.sdk.internal.transaction.TransactionEncoder
 import cash.z.ecc.android.sdk.internal.transaction.TransactionEncoderImpl
+import cash.z.ecc.android.sdk.internal.transaction.engineMigrationTransactionIds
+import cash.z.ecc.android.sdk.internal.transaction.pendingMigrationFlow
 import cash.z.ecc.android.sdk.internal.transaction.walletTipForSubmission
 import cash.z.ecc.android.sdk.internal.validateTPQSources
 import cash.z.ecc.android.sdk.ledger.LedgerAccountBinding
@@ -149,6 +151,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
@@ -199,7 +202,8 @@ class SdkSynchronizer private constructor(
     private val walletClientFactory: WalletClientFactory,
     private val defaultSubmitEndpoint: LightWalletEndpoint,
     private val pendingSubmitPlanStore: PendingSubmitPlanStore,
-    private val sdkFlags: SdkFlags
+    private val sdkFlags: SdkFlags,
+    torWalletClientFactory: WalletClientFactory?
 ) : CloseableSynchronizer {
     companion object {
         private sealed class InstanceState {
@@ -244,7 +248,8 @@ class SdkSynchronizer private constructor(
             defaultSubmitEndpoint: LightWalletEndpoint,
             pendingSubmitPlanStore: PendingSubmitPlanStore,
             sdkFlags: SdkFlags,
-            onCriticalErrorHandler: ((Throwable?) -> Boolean)? = null
+            onCriticalErrorHandler: ((Throwable?) -> Boolean)? = null,
+            torWalletClientFactory: WalletClientFactory? = null
         ): CloseableSynchronizer {
             val synchronizerKey = SynchronizerKey(zcashNetwork, alias)
             return mutex.withLock {
@@ -265,7 +270,8 @@ class SdkSynchronizer private constructor(
                     walletClientFactory = walletClientFactory,
                     defaultSubmitEndpoint = defaultSubmitEndpoint,
                     pendingSubmitPlanStore = pendingSubmitPlanStore,
-                    sdkFlags = sdkFlags
+                    sdkFlags = sdkFlags,
+                    torWalletClientFactory = torWalletClientFactory
                 ).apply {
                     this.onCriticalErrorHandler = onCriticalErrorHandler
                     instances[synchronizerKey] = InstanceState.Active
@@ -376,8 +382,10 @@ class SdkSynchronizer private constructor(
             transactionSubmitter =
                 EndpointTransactionSubmitter(
                     walletClientFactory = walletClientFactory,
+                    torWalletClientFactory = torWalletClientFactory,
                     sdkFlags = sdkFlags,
                     network = network,
+                    requiresTor = pendingSubmitPlanStore.migrationMarks::requiresTor,
                     walletTip = { walletTipForSubmission(backend) }
                 ),
             pendingSubmitPlanStore = pendingSubmitPlanStore
@@ -705,6 +713,16 @@ class SdkSynchronizer private constructor(
             allAccountTransactions
                 .map { TransactionOverview.new(it, latestBlockHeight) }
                 .map { it.checkAndFillInTime(storage) }
+        }
+
+    override fun hasPendingMigration(accountUuid: AccountUuid): Flow<Boolean> =
+        flow {
+            val dbDataPath = getWalletDbPathForVoting()
+            emitAll(
+                pendingMigrationFlow(getTransactions(accountUuid), pendingSubmitPlanStore.migrationMarks) {
+                    engineMigrationTransactionIds(dbDataPath, network, accountUuid)
+                }
+            )
         }
 
     override suspend fun getSingleUseTransparentAddress(accountUuid: AccountUuid): SingleUseTransparentAddress =
@@ -1876,8 +1894,11 @@ internal object DefaultSynchronizerFactory {
     internal fun defaultEncoder(
         backend: TypesafeBackend,
         saplingParamFetcher: SaplingParamFetcher,
-        repository: DerivedDataRepository
-    ): TransactionEncoder = TransactionEncoderImpl(backend, saplingParamFetcher, repository)
+        repository: DerivedDataRepository,
+        requiresTor: suspend (Proposal) -> Boolean,
+        pcztRequiresTor: suspend (Pczt) -> Boolean
+    ): TransactionEncoder =
+        TransactionEncoderImpl(backend, saplingParamFetcher, repository, requiresTor, pcztRequiresTor)
 
     fun defaultDownloader(
         walletClient: CombinedWalletClient,

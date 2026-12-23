@@ -60,6 +60,20 @@ class SdkBroadcasterTest {
         }
 
     @Test
+    fun created_transactions_inherit_the_tor_requirement_of_their_proposal() =
+        runBlocking {
+            val encodedTransaction = encodedTransaction(1)
+            val txManager = FakeOutboundTransactionManager(proposedTransactions = listOf(encodedTransaction))
+            val pendingSubmitPlanStore = PendingSubmitPlanStore()
+            val broadcaster = SdkBroadcaster(txManager, FakeTransactionSubmitter(), pendingSubmitPlanStore)
+            pendingSubmitPlanStore.migrationMarks.markProposal(fakeProposal(), requireTor = true)
+
+            broadcaster.createProposedTransactions(fakeProposal(), fakeAccount(), fakeSeed())
+
+            assertTrue(pendingSubmitPlanStore.migrationMarks.requiresTor(encodedTransaction.txId))
+        }
+
+    @Test
     fun create_proposed_transactions_forwards_the_ovk_policy() =
         runBlocking {
             val txManager = FakeOutboundTransactionManager(proposedTransactions = listOf(encodedTransaction(2)))

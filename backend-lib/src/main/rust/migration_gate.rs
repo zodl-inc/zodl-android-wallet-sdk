@@ -50,7 +50,7 @@ pub(crate) const WRONG_BRANCH_CODE: i32 = 1;
 pub(crate) const EXPIRED_CODE: i32 = 2;
 
 /// The expiry height a transaction carries when it never expires (ZIP 203).
-const NO_EXPIRY: BlockHeight = BlockHeight::from_u32(0);
+pub(crate) const NO_EXPIRY: BlockHeight = BlockHeight::from_u32(0);
 
 impl Submittability {
     pub(crate) fn code(self) -> i32 {

@@ -58,6 +58,22 @@ class TransactionEncoderImplCreateTest {
         }
 
     @Test
+    fun requiresTorForTheSaplingParametersOnlyWhenTheProposalDoes() =
+        runBlocking {
+            listOf(false, true).forEach { isTorRequired ->
+                val backend = mock(TypesafeBackend::class.java)
+                `when`(backend.proposalRequiresSaplingProofs(proposal)).thenReturn(true)
+                `when`(backend.createProposedTransactions(proposal, account, seed)).thenReturn(emptyList())
+                val fetcher = mock(SaplingParamFetcher::class.java)
+
+                encoder(backend, fetcher) { isTorRequired }.createProposedTransactions(proposal, account, seed)
+
+                val download = mockingDetails(fetcher).invocations.single { it.method.name == "forceDownload" }
+                assertEquals(isTorRequired, download.arguments[0])
+            }
+        }
+
+    @Test
     fun forwardsTheOvkPolicy() =
         runBlocking {
             OvkPolicy.entries.forEach { policy ->
@@ -75,12 +91,14 @@ class TransactionEncoderImplCreateTest {
 
     private fun encoder(
         backend: TypesafeBackend,
-        fetcher: SaplingParamFetcher
+        fetcher: SaplingParamFetcher,
+        requiresTor: suspend (Proposal) -> Boolean = { false }
     ): TransactionEncoderImpl =
         TransactionEncoderImpl(
             backend = backend,
             saplingParamFetcher = fetcher,
-            repository = mock(DerivedDataRepository::class.java)
+            repository = mock(DerivedDataRepository::class.java),
+            requiresTor = requiresTor
         )
 
     private companion object {

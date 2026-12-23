@@ -1286,7 +1286,49 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_
         let account = crate::account_id_from_jni(env, account_uuid)?;
         let proposal =
             crate::migration_engine::propose_immediate_send_max(&network, &mut wallet, account)
+                .map_err(crate::migration_engine::ImmediateSweepError::into_anyhow)
                 .inspect_err(|e| crate::throw_if_proposal_rejection(env, e))?;
+        Ok(crate::utils::rust_bytes_to_java(
+            env,
+            zcash_client_backend::proto::proposal::Proposal::from_standard_proposal(&proposal)
+                .encode_to_vec()
+                .as_ref(),
+        )?
+        .into_raw())
+    });
+    unwrap_exc_or(&mut env, res, ptr::null_mut())
+}
+
+/// IMMEDIATE mode's Sapling to Ironwood proposal entry point: the counterpart of
+/// `proposeImmediateSendMaxNative` with the same parameters and the same encoding of the returned
+/// proposal, sweeping every spendable Sapling note (and nothing else) into the account's own
+/// internal Ironwood receiver (`migration_engine::propose_immediate_sapling_send_max`). Like the
+/// Orchard sweep, it never reads or writes the persisted `MigrationState`.
+///
+/// Fails before NU6.3 is active and for an account without Sapling spending authority. A sweep
+/// over the ZIP 273 relay size or a ZIP 218 shielded action limit is thrown as the
+/// `transaction_too_large` `ProposalRejectedException` (see `crate::throw_if_proposal_rejection`);
+/// every other failure is the generic `RuntimeException`.
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_proposeImmediateSaplingSendMaxNative<
+    'local,
+>(
+    mut env: JNIEnv<'local>,
+    _: JClass<'local>,
+    db_data: JString<'local>,
+    network_id: jint,
+    account_uuid: JByteArray<'local>,
+) -> jbyteArray {
+    let res = catch_unwind(&mut env, |env| {
+        let (network, mut wallet, _store_conn) = open(system_rng(), env, db_data, network_id)?;
+        let account = crate::account_id_from_jni(env, account_uuid)?;
+        let proposal = crate::migration_engine::propose_immediate_sapling_send_max(
+            &network,
+            &mut wallet,
+            account,
+        )
+        .map_err(crate::migration_engine::ImmediateSweepError::into_anyhow)
+        .inspect_err(|e| crate::throw_if_proposal_rejection(env, e))?;
         Ok(crate::utils::rust_bytes_to_java(
             env,
             zcash_client_backend::proto::proposal::Proposal::from_standard_proposal(&proposal)
@@ -3806,6 +3848,105 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_
         Ok(long_array(env, &out)?)
     });
     unwrap_exc_or(&mut env, res, std::ptr::null_mut())
+}
+
+/// Why the unmined sendable transactions of an account could not be listed. `E` is the wallet database's error type.
+///
+/// The JNI layer throws only the top-level message, so each message carries the underlying error's text, and that
+/// error is not also exposed as the source.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+enum UnminedSendableError<E> {
+    /// The migration engine's tables could not be read.
+    #[error(transparent)]
+    TableRead(#[from] rusqlite::Error),
+    /// The wallet database could not tell whether this transaction is mined.
+    #[error("Error reading tx height for {0:?}: {1:?}")]
+    MinedHeightLookup(zcash_protocol::TxId, E),
+    /// The wallet database could not read the height it has fully scanned to.
+    #[error("fully scanned height lookup failed: {0}")]
+    ScanHeightLookup(E),
+}
+
+/// The ids of this account's migration transactions that may be on the network and are neither
+/// mined nor expired:
+/// - every `broadcast` one, from any run: cancelling or replacing a run does not take a sent transaction back;
+/// - every `proved` one of a run that has not ended, because a send can reach the network before its result is
+///   recorded. A `proved` id therefore says nothing about whether a send was attempted; the caller narrows these to
+///   the transactions it marked before sending. Those of an ended run are left out, so that a send that failed does
+///   not block the next run.
+///
+/// A transaction counts as expired only once the wallet has fully scanned its expiry height (the last height it can
+/// be mined at) without finding it, so an unscanned range never hides one that is still valid.
+///
+/// Queries the engine's tables directly: its public API reads one whole run at a time, with every stored PCZT. One
+/// statement, so the rows are a consistent snapshot.
+fn unmined_sendable_txids<E>(
+    conn: &Connection,
+    account: AccountUuid,
+    fully_scanned: Option<BlockHeight>,
+    mut is_mined: impl FnMut(zcash_protocol::TxId) -> Result<bool, E>,
+) -> Result<Vec<zcash_protocol::TxId>, UnminedSendableError<E>> {
+    let mut statement = conn.prepare(
+        "SELECT t.txid, t.expiry_height
+         FROM orchard_ironwood_migration_transactions t
+         JOIN orchard_ironwood_migrations m ON m.id = t.migration_id
+         JOIN accounts a ON a.id = m.account_id
+         WHERE a.uuid = ?1
+           AND (t.state = 'broadcast'
+                OR (t.state = 'proved'
+                    AND m.status NOT IN ('complete', 'failed', 'superseded', 'cancelled')))",
+    )?;
+    let rows = statement
+        .query_map([account.expose_uuid().as_bytes()], |row| {
+            let txid = zcash_protocol::TxId::from_bytes(row.get(0)?);
+            Ok((txid, BlockHeight::from_u32(row.get(1)?)))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut txids = Vec::new();
+    for (txid, expiry) in rows {
+        let is_expired = expiry != crate::migration_gate::NO_EXPIRY
+            && fully_scanned.is_some_and(|scanned| scanned >= expiry);
+        if !is_expired
+            && !is_mined(txid).map_err(|e| UnminedSendableError::MinedHeightLookup(txid, e))?
+        {
+            txids.push(txid);
+        }
+    }
+    Ok(txids)
+}
+
+/// [`unmined_sendable_txids`] of this account; empty when it never migrated. Reads only: unlike [`read_reconciled`],
+/// nothing is persisted.
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_unminedSendableTxIdsNative<
+    'local,
+>(
+    mut env: JNIEnv<'local>,
+    _: JClass<'local>,
+    db_data: JString<'local>,
+    network_id: jint,
+    account_uuid: JByteArray<'local>,
+) -> jobjectArray {
+    let res = catch_unwind(&mut env, |env| {
+        let (_network, wallet, store_conn) = open(system_rng(), env, db_data, network_id)?;
+        let account = crate::account_id_from_jni(env, account_uuid)?;
+        // Read before the rows: a scan advancing in between then only keeps more of them listed.
+        let fully_scanned = wallet
+            .block_fully_scanned()
+            .map_err(UnminedSendableError::ScanHeightLookup)?
+            .map(|metadata| metadata.block_height());
+        let txids = unmined_sendable_txids(&store_conn, account, fully_scanned, |txid| {
+            wallet.get_tx_height(txid).map(|height| height.is_some())
+        })?;
+        Ok(
+            crate::utils::rust_vec_to_java(env, txids, "[B", |env, txid| {
+                crate::utils::rust_bytes_to_java(env, txid.as_ref())
+            })?
+            .into_raw(),
+        )
+    });
+    unwrap_exc_or(&mut env, res, ptr::null_mut())
 }
 
 #[unsafe(no_mangle)]
@@ -7051,6 +7192,273 @@ mod preparation_schedule_entries_tests {
         assert_eq!((entries[0].layer, entries[0].index), (0, 0));
         assert_eq!(entries[0].broadcast_height, BlockHeight::from_u32(500));
         assert!(entries[0].depends_on.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod unmined_sendable_txids_tests {
+    use super::*;
+    use secrecy::SecretVec;
+    use std::convert::Infallible;
+    use std::io;
+    use zcash_client_backend::data_api::chain::ChainState;
+    use zcash_client_backend::data_api::{AccountBirthday, WalletWrite};
+    use zcash_pool_migration::engine::MigrationStatus;
+    use zcash_primitives::block::BlockHash;
+    use zcash_protocol::TxId;
+
+    /// A testnet height past NU5 activation.
+    const BIRTHDAY: u32 = 2_000_000;
+    const EXPIRY: u32 = BIRTHDAY + 80;
+
+    /// A real wallet database with two accounts, removed when dropped.
+    struct TwoAccounts {
+        path: std::path::PathBuf,
+        wallet: Wallet,
+        store_conn: Connection,
+        first: AccountUuid,
+        second: AccountUuid,
+    }
+
+    impl Drop for TwoAccounts {
+        fn drop(&mut self) {
+            for suffix in ["", "-wal", "-shm", "-journal"] {
+                let mut path = self.path.clone().into_os_string();
+                path.push(suffix);
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+
+    impl TwoAccounts {
+        fn new(name: &str) -> Self {
+            let network = Network::TestNetwork;
+            let path = std::env::temp_dir().join(format!(
+                "migration_unmined_{name}_{}.sqlite3",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_file(&path);
+            let (first, second) = {
+                let mut db = zcash_client_sqlite::WalletDb::for_path(
+                    &path,
+                    network,
+                    SystemClock,
+                    system_rng(),
+                )
+                .expect("the wallet database opens");
+                zcash_client_sqlite::wallet::init::init_wallet_db(&mut db, None)
+                    .expect("the wallet schema initializes");
+                let birthday = AccountBirthday::from_parts(
+                    ChainState::empty(BlockHeight::from_u32(BIRTHDAY - 1), BlockHash([0; 32])),
+                    None,
+                );
+                let mut create = |name: &str, seed: u8| {
+                    db.create_account(name, &SecretVec::new(vec![seed; 32]), &birthday, None)
+                        .expect("the account is created")
+                        .0
+                };
+                (create("first", 0x51), create("second", 0x52))
+            };
+            let (wallet, store_conn) =
+                open_at(system_rng(), &path, network).expect("the wallet opens for migration");
+            TwoAccounts {
+                path,
+                wallet,
+                store_conn,
+                first,
+                second,
+            }
+        }
+
+        fn backend(&mut self, account: AccountUuid) -> Backend<'_, Wallet> {
+            Backend::new(
+                &self.wallet,
+                account,
+                &mut self.store_conn,
+                Network::TestNetwork,
+            )
+            .expect("the migration store opens")
+        }
+
+        /// Persists a run through the engine's own store, as the app's entry points do.
+        fn store(
+            &mut self,
+            account: AccountUuid,
+            status: MigrationStatus,
+            rows: Vec<MigrationTransaction>,
+        ) {
+            let state = super::next_due_transfer_tests::make_state(status, rows);
+            self.backend(account)
+                .replace_migration(&state)
+                .expect("the run is stored");
+        }
+
+        /// The listed ids by their first byte, sorted.
+        fn listed(
+            &self,
+            account: AccountUuid,
+            fully_scanned: Option<u32>,
+            mined: &[u8],
+        ) -> Vec<u8> {
+            let mut ids: Vec<u8> = unmined_sendable_txids(
+                &self.store_conn,
+                account,
+                fully_scanned.map(BlockHeight::from_u32),
+                |txid| Ok::<_, Infallible>(mined.contains(&txid.as_ref()[0])),
+            )
+            .expect("readable tables")
+            .into_iter()
+            .map(|txid| txid.as_ref()[0])
+            .collect();
+            ids.sort_unstable();
+            ids
+        }
+    }
+
+    fn row(id: u8, state: MigrationTxState, expiry: u32) -> MigrationTransaction {
+        MigrationTransaction::from_parts(
+            MigrationTransferId::new(id.into()),
+            MigrationTxKind::Transfer { crossing: 0 },
+            dummy_built(TxId::from_bytes([id; 32])),
+            vec![],
+            BlockHeight::from_u32(BIRTHDAY + 40),
+            BlockHeight::from_u32(expiry),
+            None,
+            state,
+            None,
+            None,
+            vec![[id; 32]],
+            None,
+            None,
+        )
+        .expect("a built state carries a built transaction")
+    }
+
+    fn broadcast(id: u8, expiry: u32) -> MigrationTransaction {
+        let txid = TxId::from_bytes([id; 32]);
+        row(id, MigrationTxState::Broadcast { txid }, expiry)
+    }
+
+    fn proved(id: u8) -> MigrationTransaction {
+        row(id, MigrationTxState::Proved, EXPIRY)
+    }
+
+    #[test]
+    fn a_live_run_lists_what_may_have_been_sent_for_its_own_account_only() {
+        let mut db = TwoAccounts::new("live");
+        let (first, second) = (db.first, db.second);
+        assert!(db.listed(first, None, &[]).is_empty());
+
+        let mined = MigrationTxState::Mined {
+            txid: TxId::from_bytes([5; 32]),
+            height: BlockHeight::from_u32(BIRTHDAY + 50),
+        };
+        db.store(
+            first,
+            MigrationStatus::InProgress,
+            vec![
+                broadcast(1, EXPIRY),
+                proved(2),
+                row(3, MigrationTxState::AwaitingSignature, EXPIRY),
+                row(4, MigrationTxState::Signed, EXPIRY),
+                row(5, mined, EXPIRY),
+            ],
+        );
+        db.store(
+            second,
+            MigrationStatus::InProgress,
+            vec![broadcast(9, EXPIRY)],
+        );
+
+        assert_eq!(db.listed(first, None, &[]), vec![1, 2]);
+        assert_eq!(db.listed(second, None, &[]), vec![9]);
+    }
+
+    #[test]
+    fn a_transaction_is_listed_until_mined_or_its_expiry_height_is_fully_scanned() {
+        let mut db = TwoAccounts::new("expiry");
+        let first = db.first;
+        db.store(
+            first,
+            MigrationStatus::InProgress,
+            vec![broadcast(1, EXPIRY), broadcast(2, 0)],
+        );
+
+        assert_eq!(db.listed(first, Some(EXPIRY - 1), &[]), vec![1, 2]);
+        assert_eq!(db.listed(first, Some(EXPIRY), &[]), vec![2]);
+        assert_eq!(db.listed(first, None, &[1]), vec![2]);
+    }
+
+    #[test]
+    fn a_cancelled_run_keeps_its_broadcast_transactions_beside_the_next_run() {
+        let mut db = TwoAccounts::new("cancelled");
+        let first = db.first;
+        db.store(
+            first,
+            MigrationStatus::InProgress,
+            vec![broadcast(1, EXPIRY), proved(2)],
+        );
+        db.backend(first)
+            .cancel_migration()
+            .expect("the run is cancelled");
+
+        assert_eq!(db.listed(first, None, &[]), vec![1]);
+        assert!(db.listed(first, Some(EXPIRY), &[]).is_empty());
+
+        db.store(first, MigrationStatus::InProgress, vec![proved(3)]);
+
+        assert_eq!(db.listed(first, None, &[]), vec![1, 3]);
+    }
+
+    #[test]
+    fn every_ended_status_drops_proved_transactions_and_keeps_broadcast_ones() {
+        for (name, status) in [
+            ("complete", MigrationStatus::Complete),
+            ("failed", MigrationStatus::Failed),
+            ("superseded", MigrationStatus::Superseded),
+        ] {
+            let mut db = TwoAccounts::new(name);
+            let first = db.first;
+            db.store(first, status, vec![broadcast(1, EXPIRY), proved(2)]);
+
+            assert_eq!(db.listed(first, None, &[]), vec![1], "{name}");
+        }
+    }
+
+    #[test]
+    fn a_failed_read_is_an_error_rather_than_an_empty_list() {
+        let account = AccountUuid::from_uuid(uuid::Uuid::nil());
+        let no_tables = Connection::open_in_memory().expect("in-memory db");
+        let unread =
+            unmined_sendable_txids(&no_tables, account, None, |_| Ok::<_, Infallible>(false));
+        assert!(matches!(unread, Err(UnminedSendableError::TableRead(_))));
+
+        let mut db = TwoAccounts::new("errors");
+        let first = db.first;
+        db.store(
+            first,
+            MigrationStatus::InProgress,
+            vec![broadcast(1, EXPIRY)],
+        );
+
+        let lookup = |_| Err(io::Error::other("locked"));
+        let error = unmined_sendable_txids(&db.store_conn, first, None, lookup)
+            .expect_err("the lookup fails");
+        let UnminedSendableError::MinedHeightLookup(txid, cause) = &error else {
+            panic!("unexpected error: {error:?}");
+        };
+        assert_eq!(*txid, TxId::from_bytes([1; 32]));
+        assert_eq!(cause.to_string(), "locked");
+        assert_eq!(
+            error.to_string(),
+            format!("Error reading tx height for {txid:?}: {cause:?}")
+        );
+
+        let scan = UnminedSendableError::ScanHeightLookup(io::Error::other("locked"));
+        assert_eq!(
+            scan.to_string(),
+            "fully scanned height lookup failed: locked"
+        );
     }
 }
 
