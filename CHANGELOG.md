@@ -35,6 +35,7 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - `TransactionEncoderException` has a new subclass, `ImmediateMigrationUnsupportedPoolsException`: exhaustive `when`
   stops compiling until the new case is handled.
+- `Synchronizer` declares `isChainTipFresh`: any implementer or test fake must now provide it.
 
 ### Fixed
 - `OrchardMigrationSdk`: with `NetworkPrivacyOptions.useTor`, a migration transaction is no longer sent directly when
