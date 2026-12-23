@@ -302,11 +302,17 @@ class TorClient private constructor(
         }
     }
 
-    suspend fun getExchangeRateUsd(): BigDecimal =
+    /**
+     * The ZEC/USD rate, from several exchanges over Tor. [timeoutMs] bounds the whole call inside the
+     * native code (`<= 0`: only the client's own per-phase timeouts).
+     *
+     * @throws TorHttpTimeoutException if [timeoutMs] elapsed
+     */
+    suspend fun getExchangeRateUsd(timeoutMs: Long = NO_TIMEOUT_MS): BigDecimal =
         accessMutex.withLock {
             withContext(Dispatchers.IO) {
                 checkNotNull(nativeHandle) { "TorClient is disposed" }
-                getExchangeRateUsd(nativeHandle!!)
+                getExchangeRateUsd(nativeHandle!!, timeoutMs)
             }
         }
 
@@ -534,7 +540,10 @@ class TorClient private constructor(
          */
         @JvmStatic
         @Throws(RuntimeException::class)
-        private external fun getExchangeRateUsd(nativeHandle: Long): BigDecimal
+        private external fun getExchangeRateUsd(
+            nativeHandle: Long,
+            timeoutMs: Long
+        ): BigDecimal
 
         /**
          * @throws RuntimeException as a common indicator of the operation failure

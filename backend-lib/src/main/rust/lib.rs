@@ -6002,6 +6002,7 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_model_TorClient_getExchan
     mut env: JNIEnv<'local>,
     _: JClass<'local>,
     tor_runtime: jlong,
+    timeout_ms: jlong,
 ) -> jobject {
     let res = catch_unwind(&mut env, |env| {
         let tor_runtime =
@@ -6017,12 +6018,18 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_model_TorClient_getExchan
             .with(cryptex::exchanges::Mexc::unauthenticated())
             .build();
 
-        let rate = tor_runtime.runtime().block_on(async {
-            tor_runtime
-                .client()
-                .get_latest_zec_to_usd_rate(&mut system_rng(), &exchanges)
-                .await
-        })?;
+        // `timeout_ms` bounds the whole call (`<= 0`: only the client's own timeouts), as for
+        // `httpGet`: the caller cannot interrupt a blocked JNI call any other way.
+        let runtime = tor_runtime.runtime();
+        let rate = runtime
+            .block_on(crate::tor_http::with_deadline(
+                runtime,
+                timeout_ms,
+                tor_runtime
+                    .client()
+                    .get_latest_zec_to_usd_rate(&mut system_rng(), &exchanges),
+            ))
+            .map_err(|e| throw_tor_http_error(env, e))?;
 
         let mantissa = env.byte_array_from_slice(&rate.mantissa().to_be_bytes())?;
         let unscaled_val =
