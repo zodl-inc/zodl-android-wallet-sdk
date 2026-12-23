@@ -224,7 +224,7 @@ class CombinedWalletClientImpl private constructor(
                 }
 
                 ServiceMode.UniqueTor -> {
-                    createTorWalletClient().use { block(it) }
+                    createTorWalletClient(shared = false).use { block(it) }
                 }
 
                 ServiceMode.DefaultTor,
@@ -243,10 +243,18 @@ class CombinedWalletClientImpl private constructor(
         withContext(Dispatchers.Default) { cache.remove(serviceMode) }
 
     private suspend fun getOrCreate(serviceMode: ServiceMode) =
-        withContext(Dispatchers.Default) { cache.getOrPut(serviceMode) { createTorWalletClient() } }
+        withContext(Dispatchers.Default) {
+            cache.getOrPut(serviceMode) { createTorWalletClient(shared = serviceMode == ServiceMode.DefaultTor) }
+        }
 
+    /**
+     * Privacy class, by mode: [ServiceMode.DefaultTor] is for calls that identify nothing of the wallet
+     * (server info, probes) and uses the one connection they all share ([TorClient.createSharedWalletClient]);
+     * [ServiceMode.Group] and [ServiceMode.UniqueTor] are wallet-identifying and get an isolated connection of
+     * their own ([TorClient.createWalletClient]), one per group or per call.
+     */
     @Suppress("TooGenericExceptionCaught", "ThrowsCount")
-    private suspend fun createTorWalletClient(): PartialTorWalletClient {
+    private suspend fun createTorWalletClient(shared: Boolean): PartialTorWalletClient {
         val tor =
             try {
                 isolatedTorClient?.getOrCreate()
@@ -256,8 +264,9 @@ class CombinedWalletClientImpl private constructor(
                 throw UninitializedTorClientException(e)
             } ?: throw UninitializedTorClientException(NullPointerException("torClient is null"))
 
+        val url = "https://${endpoint.host}:${endpoint.port}"
         return try {
-            tor.createWalletClient("https://${endpoint.host}:${endpoint.port}")
+            if (shared) tor.createSharedWalletClient(url) else tor.createWalletClient(url)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

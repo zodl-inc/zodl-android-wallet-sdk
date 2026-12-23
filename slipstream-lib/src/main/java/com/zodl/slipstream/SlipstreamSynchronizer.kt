@@ -1532,8 +1532,8 @@ class SlipstreamSynchronizer internal constructor(
      * Behavior-preserving beats silently-fixed - see `KOTLIN_ROSETTA.md` section 4.8.
      */
     override suspend fun validateConsensusBranch(): ConsensusMatchType {
-        val serviceMode =
-            sdkFlags ifTor ServiceMode.Group("SlipstreamSynchronizer.validateConsensusBranch")
+        // Identifies nothing of the wallet: the shared connection of non-identifying calls.
+        val serviceMode = sdkFlags ifTor ServiceMode.DefaultTor
         val serverBranchId =
             runCatchingCancellable {
                 (walletClient.getServerInfo(serviceMode) as? Response.Success)?.result?.consensusBranchId
@@ -1568,8 +1568,8 @@ class SlipstreamSynchronizer internal constructor(
     ): ServerValidation {
         val client = walletClientFactory.create(endpoint)
         try {
-            val serviceMode =
-                sdkFlags ifTor ServiceMode.Group("SlipstreamSynchronizer.validateServerEndpoint(${endpoint.host}:${endpoint.port})")
+            // Identifies nothing of the wallet: the shared connection of non-identifying calls.
+            val serviceMode = sdkFlags ifTor ServiceMode.DefaultTor
             val remoteInfo =
                 when (val response = client.getServerInfo(serviceMode)) {
                     is Response.Success -> response.result

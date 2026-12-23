@@ -147,7 +147,8 @@ sealed interface ServiceMode {
     data object Direct : ServiceMode
 
     /**
-     * Default Tor connection is used, lives for the lifetime of the CombinedWalletClient.
+     * Default Tor connection is used: for calls that identify nothing of the wallet (server info,
+     * probes) only. Over an OHTTP gateway it is the one connection all such calls of the process share.
      */
     data object DefaultTor : ServiceMode
 
