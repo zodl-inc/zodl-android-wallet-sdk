@@ -26,7 +26,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
-@Suppress("TooManyFunctions")
+@Suppress("TooManyFunctions", "LongParameterList")
 class CombinedWalletClientImpl private constructor(
     private val lightWalletClient: LightWalletClient,
     private val isolatedTorClient: LazyTorClient?,
