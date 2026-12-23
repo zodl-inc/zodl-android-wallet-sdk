@@ -1301,10 +1301,12 @@ interface OrchardMigrationSdk {
          * there is no independent way for this factory to discover it (wallet/endpoint persistence
          * is an app-layer concern, not an SDK one).
          *
-         * [NetworkPrivacyOptions.useTor] uses its own dedicated [cash.z.ecc.android.sdk.internal.model.TorClient]
-         * (own on-disk directory, separate from the main `Synchronizer`'s), built lazily on first
-         * use — this is a genuinely per-migration setting, independent of the app's global Tor
-         * toggle.
+         * [NetworkPrivacyOptions.useTor] is a genuinely per-migration setting, independent of the
+         * app's global Tor toggle. With it, broadcasts go over an isolated handle of the process's one
+         * Tor client of the SDK's Tor directory, the one the main `Synchronizer` uses too
+         * ([cash.z.ecc.android.sdk.internal.model.TorClient.shared]), taken lazily on first use: its
+         * streams never share a circuit with the wallet's, but they share the client's directory
+         * cache and guards. Earlier versions had a client and a directory of their own for it.
          *
          * [account] is the wallet account this instance operates on — whichever account the
          * migration flow is actually running for (the app resolves this, e.g. from the currently

@@ -19,14 +19,14 @@ use tor_rtcompat::{PreferredRuntime, SleepProvider, SleepProviderExt, ToplevelBl
 
 #[cfg(feature = "slipstream")]
 use slipstream_core::{
-    Endpoint as EngineEndpoint,
+    Endpoint as EngineEndpoint, SlipstreamError,
     connector::{ConnPurpose, TorConn},
     grpc::LwdClient,
 };
 #[cfg(feature = "slipstream")]
 use std::collections::{HashSet, VecDeque};
 #[cfg(feature = "slipstream")]
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 #[cfg(feature = "slipstream")]
 use tor_rtcompat::SpawnExt;
 #[cfg(feature = "slipstream")]
@@ -78,38 +78,134 @@ pub(crate) fn client_timeouts() -> Timeouts {
         .with_response_body(TOR_RESPONSE_BODY_TIMEOUT)
 }
 
-/// Runs `attempt` up to `attempts` times, each bounded by `per_attempt`, until one succeeds. The
-/// closure gets the attempt number (from 1) and must open a fresh circuit each time. Returns the
-/// last error. The total is bounded by `attempts * per_attempt`.
+/// Bootstrap deadline of the FFI Tor client ([`TorRuntime::create`]), as the engine has for its
+/// own. Arti retries a directory bootstrap for a long time when the network blocks Tor, and the
+/// callers waiting on it (a synchronizer's start and its `close()`) must not wait that long.
+pub(crate) const TOR_BOOTSTRAP_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Why a lightwalletd connect over Tor failed.
+#[derive(Debug)]
+#[non_exhaustive]
+pub(crate) enum TorConnectError {
+    /// The endpoint is not a usable lightwalletd URI.
+    InvalidEndpoint(String),
+    /// The handle has no Tor runtime behind it.
+    MissingRuntime,
+    /// An attempt did not finish within its deadline.
+    TimedOut { what: &'static str, after: Duration },
+    /// The engine asks the caller to back off (it returns this at once, without retrying): the
+    /// connect is not tried again at once either.
+    #[cfg(feature = "slipstream")]
+    RateLimited(SlipstreamError),
+    /// The engine's connect failed.
+    #[cfg(feature = "slipstream")]
+    Engine(SlipstreamError),
+    /// The Tor client could not connect.
+    Client(zcash_client_backend::tor::Error),
+    /// The gateway path could not be prepared: its envelope verifiers, or the bootstrap of its
+    /// Tor client.
+    #[cfg(feature = "slipstream")]
+    Unavailable(anyhow::Error),
+}
+
+impl TorConnectError {
+    /// The error of an engine connect, keeping a rate limit apart.
+    #[cfg(feature = "slipstream")]
+    fn from_engine(e: SlipstreamError) -> Self {
+        match e {
+            e @ SlipstreamError::RateLimited(_) => Self::RateLimited(e),
+            e => Self::Engine(e),
+        }
+    }
+
+    /// Whether another attempt on a fresh circuit can help.
+    fn is_retryable(&self) -> bool {
+        match self {
+            Self::InvalidEndpoint(_) | Self::MissingRuntime => false,
+            #[cfg(feature = "slipstream")]
+            Self::RateLimited(_) => false,
+            _ => true,
+        }
+    }
+}
+
+impl std::fmt::Display for TorConnectError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidEndpoint(e) => write!(f, "invalid lightwalletd endpoint: {e}"),
+            Self::MissingRuntime => write!(f, "a Tor runtime is required"),
+            Self::TimedOut { what, after } => {
+                write!(f, "{what}: attempt timed out after {} s", after.as_secs())
+            }
+            #[cfg(feature = "slipstream")]
+            Self::RateLimited(e) => write!(f, "OHTTP-over-Tor connect: {e}"),
+            #[cfg(feature = "slipstream")]
+            Self::Engine(e) => write!(f, "OHTTP-over-Tor connect: {e}"),
+            Self::Client(e) => write!(f, "lightwalletd connect over Tor: {e}"),
+            #[cfg(feature = "slipstream")]
+            Self::Unavailable(e) => write!(f, "{e:#}"),
+        }
+    }
+}
+
+impl std::error::Error for TorConnectError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            #[cfg(feature = "slipstream")]
+            Self::RateLimited(e) | Self::Engine(e) => Some(e),
+            Self::Client(e) => Some(e),
+            #[cfg(feature = "slipstream")]
+            Self::Unavailable(e) => Some(e.as_ref()),
+            _ => None,
+        }
+    }
+}
+
+/// Runs `attempt` up to `attempts` times, each bounded by `per_attempt`, until one succeeds or
+/// fails in a way another attempt cannot help ([`TorConnectError::is_retryable`]). The closure gets
+/// the attempt number (from 1) and must open a fresh circuit each time. Returns the last error.
+/// The total is bounded by `attempts * per_attempt`.
 pub(crate) async fn with_bounded_retry<R, T, F, Fut>(
     runtime: &R,
     attempts: u32,
     per_attempt: Duration,
-    what: &str,
+    what: &'static str,
     mut attempt: F,
-) -> anyhow::Result<T>
+) -> Result<T, TorConnectError>
 where
     R: SleepProvider,
     F: FnMut(u32) -> Fut,
-    Fut: Future<Output = anyhow::Result<T>>,
+    Fut: Future<Output = Result<T, TorConnectError>>,
 {
-    let mut last = anyhow!("{what}: no attempt made");
-    for n in 1..=attempts.max(1) {
-        match runtime.timeout(per_attempt, attempt(n)).await {
+    let attempts = attempts.max(1);
+    let mut n = 1;
+    loop {
+        let last = match runtime.timeout(per_attempt, attempt(n)).await {
             Ok(Ok(v)) => return Ok(v),
-            Ok(Err(e)) => last = e,
-            Err(_) => {
-                last = anyhow!(
-                    "{what}: attempt timed out after {} s",
-                    per_attempt.as_secs()
-                )
-            }
+            Ok(Err(e)) => e,
+            Err(_) => TorConnectError::TimedOut {
+                what,
+                after: per_attempt,
+            },
+        };
+        if n >= attempts || !last.is_retryable() {
+            return Err(last);
         }
-        if n < attempts {
-            tracing::info!(attempt = n, error = %last, "{what}: retrying on a fresh circuit");
-        }
+        tracing::info!(attempt = n, error = %last, "{what}: retrying on a fresh circuit");
+        n += 1;
     }
-    Err(last)
+}
+
+/// A lightwalletd endpoint URI from the host's string.
+pub(crate) fn parse_endpoint(endpoint: String) -> Result<Uri, TorConnectError> {
+    Uri::try_from(endpoint).map_err(|e| TorConnectError::InvalidEndpoint(e.to_string()))
+}
+
+/// Milliseconds of `d` for a log field, saturated: no elapsed time this process measures comes
+/// near `u64::MAX` ms, but the conversion must not truncate if one did.
+#[cfg(feature = "slipstream")]
+fn millis(d: Duration) -> u64 {
+    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
 }
 
 /// Isolated gateway connections built ahead of use, handed out ONE per wallet identity.
@@ -120,7 +216,7 @@ where
 /// slow over Tor. The pool builds them in the background for the endpoints [`TorRuntime::prewarm`]
 /// was asked for, and hands each out once: a connection is never put back, so two identities never
 /// share one. A connection built under another OHTTP configuration, or older than
-/// [`IdentityPool::MAX_AGE`], is dropped instead of handed out.
+/// [`IdentityPool::MAX_AGE`] by either clock of its [`Stamp`], is dropped instead of handed out.
 #[cfg(feature = "slipstream")]
 pub(crate) struct IdentityPool<C, N> {
     ready: VecDeque<Pooled<C, N>>,
@@ -135,7 +231,34 @@ struct Pooled<C, N> {
     key: String,
     conn: C,
     config: Arc<N>,
-    built: Instant,
+    built: Stamp,
+}
+
+/// A point in time on both clocks. `Instant` does not advance while an Android device sleeps,
+/// so a connection opened hours ago could still look fresh by it alone; the wall clock does (the
+/// engine's sender pool checks both for the same reason).
+#[cfg(feature = "slipstream")]
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Stamp {
+    mono: Instant,
+    wall: SystemTime,
+}
+
+#[cfg(feature = "slipstream")]
+impl Stamp {
+    pub(crate) fn now() -> Self {
+        Self {
+            mono: Instant::now(),
+            wall: SystemTime::now(),
+        }
+    }
+
+    /// Whether at least `age` passed from `self` to `now` on either clock. A wall clock that went
+    /// back counts as expired: the age is then unknown.
+    fn older_than(&self, now: &Stamp, age: Duration) -> bool {
+        now.mono.saturating_duration_since(self.mono) >= age
+            || !matches!(now.wall.duration_since(self.wall), Ok(d) if d < age)
+    }
 }
 
 #[cfg(feature = "slipstream")]
@@ -160,10 +283,9 @@ impl<C, N> IdentityPool<C, N> {
 
     /// A ready connection to `key` built under `config`, removed from the pool. Drops every
     /// connection that is too old or was built under another configuration.
-    pub(crate) fn take(&mut self, key: &str, config: &Arc<N>, now: Instant) -> Option<C> {
-        self.ready.retain(|p| {
-            now.saturating_duration_since(p.built) < Self::MAX_AGE && Arc::ptr_eq(&p.config, config)
-        });
+    pub(crate) fn take(&mut self, key: &str, config: &Arc<N>, now: Stamp) -> Option<C> {
+        self.ready
+            .retain(|p| !p.built.older_than(&now, Self::MAX_AGE) && Arc::ptr_eq(&p.config, config));
         let i = self.ready.iter().position(|p| p.key == key)?;
         self.ready.remove(i).map(|p| p.conn)
     }
@@ -182,7 +304,7 @@ impl<C, N> IdentityPool<C, N> {
     }
 
     /// One reserved connection is ready.
-    pub(crate) fn built(&mut self, key: &str, conn: C, config: Arc<N>, now: Instant) {
+    pub(crate) fn built(&mut self, key: &str, conn: C, config: Arc<N>, now: Stamp) {
         self.unreserve(key);
         self.ready.push_back(Pooled {
             key: key.to_string(),
@@ -239,18 +361,29 @@ impl TorRuntime {
         client_trace_prefix: Option<String>,
     ) -> anyhow::Result<Self> {
         let runtime = PreferredRuntime::create()?;
-        let client = runtime.block_on(async {
-            Client::create_with_timeouts(
-                tor_dir,
-                // Android apps are run in sandboxes, so we ca rely on them for enforcing
-                // that only the app can access its Tor data.
-                |permissions: &mut fs_mistrust::MistrustBuilder| {
-                    permissions.dangerously_trust_everyone();
-                },
-                client_timeouts(),
-            )
-            .await
-        })?;
+        let client = runtime
+            .block_on(async {
+                runtime
+                    .timeout(
+                        TOR_BOOTSTRAP_TIMEOUT,
+                        Client::create_with_timeouts(
+                            tor_dir,
+                            // Android apps are run in sandboxes, so we ca rely on them for enforcing
+                            // that only the app can access its Tor data.
+                            |permissions: &mut fs_mistrust::MistrustBuilder| {
+                                permissions.dangerously_trust_everyone();
+                            },
+                            client_timeouts(),
+                        ),
+                    )
+                    .await
+            })
+            .map_err(|_| {
+                anyhow!(
+                    "Tor bootstrap did not finish within {} s",
+                    TOR_BOOTSTRAP_TIMEOUT.as_secs()
+                )
+            })??;
         Ok(Self {
             runtime,
             client,
@@ -296,10 +429,10 @@ impl TorRuntime {
 
     /// The engine endpoint of a gateway URI.
     #[cfg(feature = "slipstream")]
-    fn engine_endpoint(endpoint: &Uri) -> anyhow::Result<EngineEndpoint> {
+    fn engine_endpoint(endpoint: &Uri) -> Result<EngineEndpoint, TorConnectError> {
         let host = endpoint
             .host()
-            .ok_or_else(|| anyhow!("lightwalletd endpoint without host"))?
+            .ok_or_else(|| TorConnectError::InvalidEndpoint("no host".into()))?
             .to_string();
         let tls = endpoint.scheme_str() != Some("http");
         Ok(EngineEndpoint {
@@ -323,7 +456,7 @@ impl TorRuntime {
         tor: &TorConn,
         networks: &OhttpNetworks,
         ep: &EngineEndpoint,
-    ) -> anyhow::Result<LwdClient> {
+    ) -> Result<LwdClient, TorConnectError> {
         with_bounded_retry(
             runtime,
             CONNECT_ATTEMPTS,
@@ -332,7 +465,7 @@ impl TorRuntime {
             |_| async {
                 tor.connect_isolated(networks, ep)
                     .await
-                    .map_err(|e| anyhow!("OHTTP-over-Tor connect: {e}"))
+                    .map_err(TorConnectError::from_engine)
             },
         )
         .await
@@ -363,10 +496,10 @@ impl TorRuntime {
                 match res {
                     Ok(conn) => {
                         tracing::info!(
-                            ms = started.elapsed().as_millis() as u64,
+                            ms = millis(started.elapsed()),
                             "tor identity pool: connection ready"
                         );
-                        pool.built(&task_key, conn, networks, Instant::now());
+                        pool.built(&task_key, conn, networks, Stamp::now());
                     }
                     Err(error) => {
                         tracing::info!(%error, "tor identity pool: connection failed");
@@ -387,14 +520,17 @@ impl TorRuntime {
     /// of non-identifying calls in the background. Blocks for the bootstrap only. Does nothing for
     /// a host that is not an OHTTP gateway (the plain-host client was bootstrapped with this one).
     #[cfg(feature = "slipstream")]
-    pub(crate) fn prewarm(&self, endpoint: &Uri) -> anyhow::Result<()> {
+    pub(crate) fn prewarm(&self, endpoint: &Uri) -> Result<(), TorConnectError> {
         if !Self::is_ohttp_gateway(endpoint) {
             return Ok(());
         }
         let ep = Self::engine_endpoint(endpoint)?;
-        crate::slipstream::envelope::hand_off()?;
+        crate::slipstream::envelope::hand_off()
+            .map_err(|e| TorConnectError::Unavailable(e.into()))?;
         let started = Instant::now();
-        let tor = self.ohttp_tor_conn()?;
+        let tor = self
+            .ohttp_tor_conn()
+            .map_err(TorConnectError::Unavailable)?;
         let networks = crate::ohttp_config::installed_networks();
         if let Ok(mut p) = self.gateway_pool.lock() {
             p.register(&Self::pool_key(&ep));
@@ -415,7 +551,7 @@ impl TorRuntime {
         };
         let _ = self.runtime.spawn(shared);
         tracing::info!(
-            bootstrap_ms = started.elapsed().as_millis() as u64,
+            bootstrap_ms = millis(started.elapsed()),
             "tor prewarm: gateway client ready, connections building"
         );
         Ok(())
@@ -424,18 +560,21 @@ impl TorRuntime {
     /// OHTTP gateway endpoint: HPKE-encapsulated RPCs whose relay leg is an isolated Tor stream,
     /// from the identity pool when it has one ready.
     #[cfg(feature = "slipstream")]
-    fn connect_ohttp_over_tor(&self, endpoint: &Uri) -> anyhow::Result<LwdConn> {
+    fn connect_ohttp_over_tor(&self, endpoint: &Uri) -> Result<LwdConn, TorConnectError> {
         let ep = Self::engine_endpoint(endpoint)?;
         // The engine's clients read the version 2 envelope through the SDK's verifiers; never
         // without them (`slipstream/envelope.rs`).
-        crate::slipstream::envelope::hand_off()?;
-        let tor = self.ohttp_tor_conn()?;
+        crate::slipstream::envelope::hand_off()
+            .map_err(|e| TorConnectError::Unavailable(e.into()))?;
+        let tor = self
+            .ohttp_tor_conn()
+            .map_err(TorConnectError::Unavailable)?;
         let networks = crate::ohttp_config::installed_networks();
         let pooled = self
             .gateway_pool
             .lock()
             .ok()
-            .and_then(|mut p| p.take(&Self::pool_key(&ep), &networks, Instant::now()));
+            .and_then(|mut p| p.take(&Self::pool_key(&ep), &networks, Stamp::now()));
         let hit = pooled.is_some();
         let conn = match pooled {
             Some(conn) => conn,
@@ -461,12 +600,18 @@ impl TorRuntime {
     /// use it for a call that names a transaction, an address or anything else of the wallet.
     /// Falls back to an isolated connection if the shared one cannot be opened. Other hosts get
     /// [`Self::connect_to_lightwalletd`].
-    pub(crate) fn connect_to_lightwalletd_shared(&self, endpoint: Uri) -> anyhow::Result<LwdConn> {
+    pub(crate) fn connect_to_lightwalletd_shared(
+        &self,
+        endpoint: Uri,
+    ) -> Result<LwdConn, TorConnectError> {
         #[cfg(feature = "slipstream")]
         if Self::is_ohttp_gateway(&endpoint) {
             let ep = Self::engine_endpoint(&endpoint)?;
-            crate::slipstream::envelope::hand_off()?;
-            let tor = self.ohttp_tor_conn()?;
+            crate::slipstream::envelope::hand_off()
+                .map_err(|e| TorConnectError::Unavailable(e.into()))?;
+            let tor = self
+                .ohttp_tor_conn()
+                .map_err(TorConnectError::Unavailable)?;
             let networks = crate::ohttp_config::installed_networks();
             let shared = self.runtime.block_on(async {
                 self.runtime
@@ -498,6 +643,25 @@ impl TorRuntime {
             };
         }
         self.connect_to_lightwalletd(endpoint)
+    }
+
+    /// Drops the shared connection of [`Self::connect_to_lightwalletd_shared`] to `endpoint` after
+    /// a call on it failed, so the next one opens a fresh connection instead of getting the broken
+    /// one back. Nothing to do for a host that is not an OHTTP gateway (no shared connection), or
+    /// before the gateway path's client exists.
+    pub(crate) fn forget_shared(&self, endpoint: &Uri) -> Result<(), TorConnectError> {
+        #[cfg(feature = "slipstream")]
+        if Self::is_ohttp_gateway(endpoint) {
+            let ep = Self::engine_endpoint(endpoint)?;
+            if let Ok(slot) = self.ohttp_tor.lock()
+                && let Some(tor) = slot.as_ref()
+            {
+                tor.forget_shared(&ep);
+            }
+        }
+        #[cfg(not(feature = "slipstream"))]
+        let _ = endpoint;
+        Ok(())
     }
 
     pub(crate) fn runtime(&self) -> &PreferredRuntime {
@@ -556,7 +720,10 @@ impl TorRuntime {
     /// Connects to the lightwalletd server at the given endpoint.
     ///
     /// Each connection returned by this method is isolated from any other Tor usage.
-    pub(crate) fn connect_to_lightwalletd(&self, endpoint: Uri) -> anyhow::Result<LwdConn> {
+    pub(crate) fn connect_to_lightwalletd(
+        &self,
+        endpoint: Uri,
+    ) -> Result<LwdConn, TorConnectError> {
         // OHTTP gateways refuse plain gRPC (426) and must not learn the client IP anyway: route
         // them through the engine's OHTTP-over-Tor connector instead of a direct Tor stream.
         #[cfg(feature = "slipstream")]
@@ -587,7 +754,8 @@ impl TorRuntime {
                 async move {
                     let conn = client
                         .connect_to_lightwalletd(endpoint, allow_onion_services)
-                        .await?;
+                        .await
+                        .map_err(TorConnectError::Client)?;
                     Ok((client, conn))
                 }
             },
@@ -823,7 +991,10 @@ mod tests {
                 calls.fetch_add(1, Ordering::SeqCst);
                 async move {
                     if n == 1 {
-                        Err(anyhow!("bad circuit"))
+                        Err(TorConnectError::TimedOut {
+                            what: "t",
+                            after: Duration::ZERO,
+                        })
                     } else {
                         Ok(n)
                     }
@@ -839,7 +1010,7 @@ mod tests {
         let rt = runtime();
         let calls = AtomicU32::new(0);
         let started = std::time::Instant::now();
-        let res: anyhow::Result<()> = rt.block_on(with_bounded_retry(
+        let res: Result<(), TorConnectError> = rt.block_on(with_bounded_retry(
             &rt,
             CONNECT_ATTEMPTS,
             Duration::from_millis(200),
@@ -850,7 +1021,10 @@ mod tests {
             },
         ));
         let took = started.elapsed();
-        assert!(res.unwrap_err().to_string().contains("timed out"));
+        assert!(matches!(
+            res.unwrap_err(),
+            TorConnectError::TimedOut { what: "t", .. }
+        ));
         assert_eq!(calls.load(Ordering::SeqCst), CONNECT_ATTEMPTS);
         assert!(took >= Duration::from_millis(400), "{took:?}");
         assert!(took < Duration::from_secs(3), "{took:?}");
@@ -874,15 +1048,60 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 
+    #[test]
+    fn an_error_another_attempt_cannot_help_is_not_retried() {
+        let rt = runtime();
+        let calls = AtomicU32::new(0);
+        let res: Result<(), TorConnectError> = rt.block_on(with_bounded_retry(
+            &rt,
+            CONNECT_ATTEMPTS,
+            Duration::from_secs(5),
+            "t",
+            |_| {
+                calls.fetch_add(1, Ordering::SeqCst);
+                async { Err(TorConnectError::InvalidEndpoint("no host".into())) }
+            },
+        ));
+        assert!(matches!(res, Err(TorConnectError::InvalidEndpoint(_))));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[cfg(feature = "slipstream")]
+    #[test]
+    fn a_rate_limit_is_kept_apart_and_not_retried_at_once() {
+        let rt = runtime();
+        let calls = AtomicU32::new(0);
+        let res: Result<(), TorConnectError> = rt.block_on(with_bounded_retry(
+            &rt,
+            CONNECT_ATTEMPTS,
+            Duration::from_secs(5),
+            "t",
+            |_| {
+                calls.fetch_add(1, Ordering::SeqCst);
+                async {
+                    Err(TorConnectError::from_engine(SlipstreamError::RateLimited(
+                        "back off".into(),
+                    )))
+                }
+            },
+        ));
+        assert!(matches!(res, Err(TorConnectError::RateLimited(_))));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(matches!(
+            TorConnectError::from_engine(SlipstreamError::Transport("x".into())),
+            TorConnectError::Engine(_)
+        ));
+    }
+
     #[cfg(feature = "slipstream")]
     mod pool {
-        use super::super::IdentityPool;
+        use super::super::{IdentityPool, Stamp};
         use std::sync::Arc;
-        use std::time::{Duration, Instant};
+        use std::time::Duration;
 
         type Pool = IdentityPool<u32, String>;
 
-        fn filled(key: &str, cfg: &Arc<String>, now: Instant) -> Pool {
+        fn filled(key: &str, cfg: &Arc<String>, now: Stamp) -> Pool {
             let mut p = Pool::new();
             p.register(key);
             let n = p.reserve(key);
@@ -895,7 +1114,7 @@ mod tests {
         #[test]
         fn each_connection_is_handed_out_once() {
             let cfg = Arc::new("c".to_string());
-            let now = Instant::now();
+            let now = Stamp::now();
             let mut p = filled("gw:443", &cfg, now);
             assert_eq!(p.ready_for("gw:443"), Pool::TARGET);
             let a = p.take("gw:443", &cfg, now).unwrap();
@@ -919,19 +1138,48 @@ mod tests {
         #[test]
         fn old_connections_are_dropped() {
             let cfg = Arc::new("c".to_string());
-            let then = Instant::now();
+            let then = Stamp::now();
             let mut p = filled("gw:443", &cfg, then);
-            let later = then + Pool::MAX_AGE + Duration::from_secs(1);
+            let later = Stamp {
+                mono: then.mono + Pool::MAX_AGE + Duration::from_secs(1),
+                wall: then.wall + Pool::MAX_AGE + Duration::from_secs(1),
+            };
             assert!(p.take("gw:443", &cfg, later).is_none());
             assert_eq!(p.ready_for("gw:443"), 0);
             assert_eq!(p.reserve("gw:443"), Pool::TARGET);
         }
 
         #[test]
+        fn a_connection_is_old_once_the_wall_clock_says_so() {
+            // The device slept: the monotonic clock barely moved, the wall clock did.
+            let cfg = Arc::new("c".to_string());
+            let then = Stamp::now();
+            let mut p = filled("gw:443", &cfg, then);
+            let after_sleep = Stamp {
+                mono: then.mono + Duration::from_secs(1),
+                wall: then.wall + Pool::MAX_AGE,
+            };
+            assert!(p.take("gw:443", &cfg, after_sleep).is_none());
+            assert_eq!(p.ready_for("gw:443"), 0);
+        }
+
+        #[test]
+        fn a_wall_clock_set_back_drops_the_connections() {
+            let cfg = Arc::new("c".to_string());
+            let then = Stamp::now();
+            let mut p = filled("gw:443", &cfg, then);
+            let set_back = Stamp {
+                mono: then.mono,
+                wall: then.wall - Duration::from_secs(60),
+            };
+            assert!(p.take("gw:443", &cfg, set_back).is_none());
+        }
+
+        #[test]
         fn a_new_configuration_drops_the_old_connections() {
             let old = Arc::new("old".to_string());
             let new = Arc::new("old".to_string());
-            let now = Instant::now();
+            let now = Stamp::now();
             let mut p = filled("gw:443", &old, now);
             // Equal contents, another configuration object: not reused.
             assert!(p.take("gw:443", &new, now).is_none());
@@ -941,7 +1189,7 @@ mod tests {
         #[test]
         fn endpoints_do_not_mix() {
             let cfg = Arc::new("c".to_string());
-            let now = Instant::now();
+            let now = Stamp::now();
             let mut p = filled("a:443", &cfg, now);
             assert!(p.take("b:443", &cfg, now).is_none());
             assert_eq!(p.ready_for("a:443"), Pool::TARGET);

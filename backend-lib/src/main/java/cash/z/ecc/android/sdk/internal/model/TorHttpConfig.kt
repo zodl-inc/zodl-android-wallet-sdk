@@ -25,5 +25,11 @@ class TorHttpConfig : HttpClientEngineConfig() {
     companion object {
         /** The default [timeoutMs]. */
         const val DEFAULT_TIMEOUT_MS: Long = 60_000L
+
+        /**
+         * The [timeoutMs] of a client that downloads the Sapling parameters (50 MB): one file, its
+         * retry included. [DEFAULT_TIMEOUT_MS] is too short for that on a slow circuit.
+         */
+        const val SAPLING_PARAMS_TIMEOUT_MS: Long = 10 * 60 * 1000L
     }
 }

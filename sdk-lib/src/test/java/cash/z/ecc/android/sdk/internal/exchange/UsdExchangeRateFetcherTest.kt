@@ -72,6 +72,29 @@ class UsdExchangeRateFetcherTest {
         }
 
     @Test
+    fun no_attempt_starts_once_the_deadline_has_passed() =
+        runTest {
+            // A wall clock that jumps past the whole deadline during the first backoff (the device
+            // slept): the next attempt must not run, since `<= 0` would mean no deadline at all.
+            val timeouts = mutableListOf<Long>()
+            val result =
+                UsdExchangeRateFetcher(
+                    isolatedTorClient = LazyTorClient { error("no Tor client in this test") },
+                    fetchRate = { timeoutMs ->
+                        timeouts += timeoutMs
+                        error("exchange unreachable")
+                    },
+                    // The attempt fails at once (virtual time 0); any later reading is past the deadline.
+                    nowMillis = {
+                        if (currentTime == 0L) 0L else currentTime + UsdExchangeRateFetcher.OVERALL_DEADLINE_MS
+                    }
+                )()
+
+            assertIs<FetchFiatCurrencyResult.Error>(result)
+            assertEquals(listOf(UsdExchangeRateFetcher.ATTEMPT_DEADLINE_MS), timeouts)
+        }
+
+    @Test
     fun a_success_returns_at_once() =
         runTest {
             var calls = 0

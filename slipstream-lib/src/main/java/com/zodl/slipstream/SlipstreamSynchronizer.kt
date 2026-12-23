@@ -45,6 +45,7 @@ import cash.z.ecc.android.sdk.internal.model.LazyTorClient
 import cash.z.ecc.android.sdk.internal.model.TorClient
 import cash.z.ecc.android.sdk.internal.model.TorDormantMode
 import cash.z.ecc.android.sdk.internal.model.TorHttp
+import cash.z.ecc.android.sdk.internal.model.TorHttpConfig
 import cash.z.ecc.android.sdk.internal.model.TreeState
 import cash.z.ecc.android.sdk.internal.requireNotMainWalletAlias
 import cash.z.ecc.android.sdk.internal.storage.preference.EncryptedPreferenceProvider
@@ -2594,7 +2595,7 @@ class SlipstreamSynchronizer internal constructor(
                         tor = isolatedTor
                         retryLimit = 1
                         // The Sapling parameters (50 MB) are what this client fetches.
-                        timeoutMs = SAPLING_PARAMS_TOR_TIMEOUT_MS
+                        timeoutMs = TorHttpConfig.SAPLING_PARAMS_TIMEOUT_MS
                     }
                 }
             }
@@ -2960,8 +2961,5 @@ class SlipstreamSynchronizer internal constructor(
         const val FULL_ENGINE_MEMORY: Float = 1f
 
         private const val ENGINE_TOR_SUBDIR = "slipstream_tor"
-
-        /** Overall deadline of one Sapling parameters download over Tor (each file, its retry included). */
-        private const val SAPLING_PARAMS_TOR_TIMEOUT_MS = 10 * 60 * 1000L
     }
 }

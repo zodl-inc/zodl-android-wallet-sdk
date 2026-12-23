@@ -36,7 +36,9 @@ class CombinedWalletClientImplTorCacheTest {
         val id: Long,
         val shared: Boolean,
         private val gate: CompletableDeferred<Unit>? = null,
-        private val fail: Boolean = false
+        private val fail: Boolean = false,
+        // As TorWalletClient does: a failed native call is returned, not thrown.
+        private val failResponse: Boolean = false
     ) : PartialTorWalletClient {
         var calls = 0
         var disposed = false
@@ -45,6 +47,7 @@ class CombinedWalletClientImplTorCacheTest {
             calls++
             gate?.await()
             if (fail) error("broken circuit")
+            if (failResponse) return Response.Failure.OverTor(cause = IllegalStateException("broken circuit"))
             return Response.Success(BlockHeightUnsafe(id))
         }
 
@@ -115,6 +118,9 @@ class CombinedWalletClientImplTorCacheTest {
         val created = mutableListOf<FakeTor>()
         var gate: CompletableDeferred<Unit>? = null
         var failNext = false
+        var failResponseNext = false
+        var connectGate: CompletableDeferred<Unit>? = null
+        var forgets = 0
         val direct = DirectClient()
 
         fun client(endpoint: LightWalletEndpoint) =
@@ -122,9 +128,11 @@ class CombinedWalletClientImplTorCacheTest {
                 endpoint = endpoint,
                 lightWalletClient = direct,
                 torWalletClientFactory = { shared ->
-                    FakeTor(created.size.toLong() + 1, shared, gate, failNext).also { created += it }
+                    connectGate?.await()
+                    FakeTor(created.size.toLong() + 1, shared, gate, failNext, failResponseNext).also { created += it }
                 },
-                nowMillis = { now }
+                nowMillis = { now },
+                forgetSharedConnection = { forgets++ }
             )
     }
 
@@ -243,6 +251,53 @@ class CombinedWalletClientImplTorCacheTest {
 
             assertTrue(f.created.single().disposed)
             assertEquals(0, c.cachedTorClients())
+        }
+
+    @Test
+    fun a_failed_tor_call_drops_its_client_and_the_shared_connection() =
+        runTest {
+            val f = Fixture()
+            f.failResponseNext = true
+            val c = f.client(endpoint)
+
+            assertIs<Response.Failure.OverTor<BlockHeightUnsafe>>(c.getLatestBlockHeight(ServiceMode.DefaultTor))
+            assertTrue(f.created.single().disposed)
+            assertEquals(0, c.cachedTorClients())
+            assertEquals(1, f.forgets, "the native shared connection is dropped too")
+
+            // The next check gets a new connection.
+            f.failResponseNext = false
+            assertIs<Response.Success<BlockHeightUnsafe>>(c.getLatestBlockHeight(ServiceMode.DefaultTor))
+            assertEquals(2, f.created.size)
+
+            // A group has no shared connection to drop.
+            f.failResponseNext = true
+            assertIs<Response.Failure.OverTor<BlockHeightUnsafe>>(c.getLatestBlockHeight(ServiceMode.Group("g")))
+            assertTrue(f.created.last().disposed)
+            assertEquals(1, f.forgets)
+        }
+
+    @Test
+    fun a_connect_that_ends_after_dispose_is_disposed_too() =
+        runTest {
+            val f = Fixture()
+            val connect = CompletableDeferred<Unit>()
+            f.connectGate = connect
+            val c = f.client(endpoint)
+
+            val call = async { c.getLatestBlockHeight(ServiceMode.Group("submit-a")) }
+            runCurrent()
+            c.dispose()
+
+            connect.complete(Unit)
+            assertIs<Response.Failure.OverTor<BlockHeightUnsafe>>(call.await())
+            assertTrue(f.created.single().disposed, "the late client is not left behind")
+            assertEquals(0, c.cachedTorClients())
+            assertEquals(0, f.created.single().calls)
+
+            // Nothing connects any more.
+            assertIs<Response.Failure.OverTor<BlockHeightUnsafe>>(c.getLatestBlockHeight(ServiceMode.DefaultTor))
+            assertEquals(1, f.created.size)
         }
 
     @Test

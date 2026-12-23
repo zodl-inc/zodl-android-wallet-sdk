@@ -26,6 +26,8 @@ class TorClient private constructor(
     // Called once this handle's native runtime has been freed (a handle of [shared] gives its
     // share of the root back here).
     private val onFreed: (suspend () -> Unit)? = null,
+    // Frees the native runtime; replaced only by the tests, which have no native library.
+    private val freeNative: (Long) -> Unit = { freeTorRuntime(it) },
 ) : Disposable {
     private val accessMutex = Mutex()
 
@@ -55,7 +57,7 @@ class TorClient private constructor(
     private suspend fun freeNativeLocked(): Boolean =
         withContext(Dispatchers.IO) {
             val handle = nativeHandle ?: return@withContext false
-            freeTorRuntime(handle)
+            freeNative(handle)
             nativeHandle = null
             true
         }
@@ -138,6 +140,25 @@ class TorClient private constructor(
             leaseCount++
             TorRuntimeLease(handle, ::releaseRuntimeLease)
         }
+
+    /**
+     * Runs [block] on this client's native handle under a runtime lease instead of [accessMutex]. For
+     * the lightwalletd connects: a connect waits on the network (a stuck circuit, a bootstrap), and
+     * holding the mutex across it made every other connect of this handle wait for it, a submission's
+     * included, even one that the identity pool could serve at once. The lease keeps [dispose] from
+     * freeing the runtime under the call, as for [leaseRuntime]; the native connects of one runtime
+     * may run at the same time.
+     *
+     * @throws IllegalStateException if this client is disposed or being disposed
+     */
+    internal suspend fun <T> withConnectLease(block: suspend (handle: Long) -> T): T {
+        val lease = leaseRuntime()
+        try {
+            return block(lease.handle)
+        } finally {
+            lease.release()
+        }
+    }
 
     // Only ever invoked through TorRuntimeLease.release(), which is idempotent and already runs
     // under NonCancellable -- so each lease decrements exactly once, and the deferred free below
@@ -339,15 +360,10 @@ class TorClient private constructor(
      * not isolated from each other; use `createIsolatedWalletClient()` if you need this.
      */
     suspend fun createWalletClient(endpoint: String): PartialTorWalletClient =
-        accessMutex.withLock {
+        withConnectLease { handle ->
             withContext(Dispatchers.IO) {
-                checkNotNull(nativeHandle) { "TorClient is disposed" }
                 TorWalletClient.new(
-                    nativeHandle =
-                        connectToLightwalletd(
-                            nativeHandle = nativeHandle!!,
-                            endpoint = endpoint
-                        ),
+                    nativeHandle = connectToLightwalletd(nativeHandle = handle, endpoint = endpoint),
                     backend = backend
                 )
             }
@@ -374,18 +390,22 @@ class TorClient private constructor(
      * transaction, an address or an account; [createWalletClient] is for those.
      */
     suspend fun createSharedWalletClient(endpoint: String): PartialTorWalletClient =
-        accessMutex.withLock {
+        withConnectLease { handle ->
             withContext(Dispatchers.IO) {
-                checkNotNull(nativeHandle) { "TorClient is disposed" }
                 TorWalletClient.new(
-                    nativeHandle =
-                        connectToLightwalletdShared(
-                            nativeHandle = nativeHandle!!,
-                            endpoint = endpoint
-                        ),
+                    nativeHandle = connectToLightwalletdShared(nativeHandle = handle, endpoint = endpoint),
                     backend = backend
                 )
             }
+        }
+
+    /**
+     * Drops the shared connection of [createSharedWalletClient] to [endpoint] after a call on it
+     * failed, so the next one opens a fresh connection instead of getting the broken one back.
+     */
+    suspend fun forgetSharedWalletClient(endpoint: String) =
+        withConnectLease { handle ->
+            withContext(Dispatchers.IO) { forgetShared(handle, endpoint) }
         }
 
     companion object {
@@ -409,6 +429,13 @@ class TorClient private constructor(
             }
 
         private val sharedRoots = SharedRoots<TorClient, TorClient>(free = { it.dispose() })
+
+        /** For the tests: a client on a fake [handle], freed through [free] instead of the native library. */
+        internal fun forTests(
+            handle: Long,
+            backend: Backend,
+            free: (Long) -> Unit
+        ) = TorClient(handle, backend, onFreed = null, freeNative = free)
 
         /**
          * An isolated handle of the one Tor client of [torDir] in this process, created by [new] on first
@@ -565,6 +592,13 @@ class TorClient private constructor(
         @JvmStatic
         @Throws(RuntimeException::class)
         private external fun prewarm(nativeHandle: Long, endpoint: String)
+
+        /**
+         * @throws RuntimeException as a common indicator of the operation failure
+         */
+        @JvmStatic
+        @Throws(RuntimeException::class)
+        private external fun forgetShared(nativeHandle: Long, endpoint: String)
     }
 }
 

@@ -37,8 +37,11 @@ internal class UsdExchangeRateFetcher(
                 delay(backoff)
                 backoff *= 2
             }
-            attempt++
             val remaining = left()
+            // The delay can overrun the deadline (or the device sleep through it: this is wall time),
+            // and the native call reads `<= 0` as "no deadline": no attempt then.
+            if (remaining <= 0) break
+            attempt++
             try {
                 Twig.info { "[USD] Fetch start (attempt $attempt)" }
                 val rate = fetchRate(minOf(ATTEMPT_DEADLINE_MS, remaining))
