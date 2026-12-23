@@ -543,6 +543,14 @@ impl TorRuntime {
     /// See the [`ffi::TorDormantMode`] documentation for more details.
     pub(crate) fn set_dormant(&self, mode: DormantMode) {
         self.client.set_dormant(mode);
+        // The gateway path's client too, once bootstrapped: it used to keep its background tasks
+        // running while the app slept.
+        #[cfg(feature = "slipstream")]
+        if let Ok(slot) = self.ohttp_tor.lock()
+            && let Some(tor) = slot.as_ref()
+        {
+            tor.client().set_dormant(mode);
+        }
     }
 
     /// Connects to the lightwalletd server at the given endpoint.
