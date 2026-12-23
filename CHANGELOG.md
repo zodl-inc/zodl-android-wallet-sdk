@@ -17,6 +17,13 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   intervals of the stop (120 s at the 75 s block spacing), and `false` again after a restart that follows a longer
   stop, until the new run fetches the tip. With the lightwalletd processor it turns `true` on the first fetch of
   the latest block height and stays `true`.
+
+### Changed
+- `Synchronizer` declares `isChainTipFresh`: any implementer or test fake must now provide it.
+
+## [9.1.0] - 2026-12-22
+
+### Added
 - `OrchardMigrationSdk.proposeImmediateMigration(source, destination)`: proposes an immediate send-max move of the
   account's funds to its own Ironwood receiver, from Orchard or, newly, from Sapling. The Sapling proposal is one
   transaction; create it with the account's seed, like an ordinary send. Other implementations keep compiling; by
@@ -35,12 +42,13 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - `TransactionEncoderException` has a new subclass, `ImmediateMigrationUnsupportedPoolsException`: exhaustive `when`
   stops compiling until the new case is handled.
-- `Synchronizer` declares `isChainTipFresh`: any implementer or test fake must now provide it.
 
 ### Fixed
 - `OrchardMigrationSdk`: with `NetworkPrivacyOptions.useTor`, a migration transaction is no longer sent directly when
   the migration's Tor client fails to start. Nothing is sent, and the attempt returns
   `TransferResult.NetworkError(retryable = true, isTorFailure = true)`.
+- Backend AAR packaging: a clean build could produce an AAR with missing native libraries, and a build that reused
+  earlier outputs could include test-only JNI exports.
 
 ## [9.0.0] - 2026-12-18
 
