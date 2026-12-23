@@ -21,6 +21,18 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - `Synchronizer` declares `isChainTipFresh`: any implementer or test fake must now provide it.
 
+### Fixed
+- `OrchardMigrationSdk.getMigrationState` and `getMigrationStateUnreconciled` no longer throw
+  `NoSuchMethodError` once a migration transfer has been recorded as invalid. They now return
+  `MigrationState.RequiresAttention` with `AttentionReason.InvalidTransfer`, which carries the id of that
+  transfer. No change at call sites.
+- `SdkSynchronizer.estimateBirthdayHeight` returned a height far too low, for many dates the Sapling activation
+  height, so a wallet restored by date scanned years of blocks it did not need. No funds were missed. This affects
+  testnet since 6.0.0 and mainnet since 8.0.0, the first release with a mainnet checkpoint past NU7. The function now
+  returns the height of the last bundled checkpoint that is not after the given date, found from the times stored in
+  the checkpoints. A date less than an hour from a checkpoint's time no longer gives the Sapling activation height
+  either, which could happen in every release that has the function.
+
 ## [9.1.0] - 2026-12-22
 
 ### Added
