@@ -5,9 +5,17 @@
 //! behaviour. Its failures are
 //! classified by [`crate::proposal_error`], as every other proposal's are.
 //!
+//! A unified address whose only receiver is post-quantum is proposed as upstream proposes it:
+//! after NU8 as a version 7 transaction, and before NU8 refused by the input selector as a
+//! recipient with no receiver this wallet can pay
+//! ([`ProposalRejection::UnsupportedAddress`]).
+//!
 //! The selection itself is upstream's [`propose_send_max_transfer`]: it selects every spendable
 //! note in the chosen pools and computes the ZIP 317 fee internally, so the payment is exactly
-//! the selected value minus that fee and no change is left behind.
+//! the selected value minus that fee and no change is left behind. It also refuses a proposal
+//! whose transaction would not fit in a block or, from NU7, exceeds a ZIP 218 shielded action
+//! limit (zcash/librustzcash#3715, #3737), which [`crate::proposal_error`] reports as
+//! [`ProposalRejection::TransactionTooLarge`].
 
 use std::fmt;
 
@@ -20,7 +28,7 @@ use zcash_client_backend::{
         },
     },
     fees::StandardFeeRule,
-    proposal::Proposal,
+    proposal::{MaxTransactionSize, Proposal},
 };
 use zcash_protocol::{ShieldedPool, consensus::Parameters, memo::MemoBytes};
 
@@ -125,16 +133,16 @@ where
         request.mode,
         send_max_confirmations_policy(),
         &LockedInputPolicy::Exclude,
+        MaxTransactionSize::default(),
         None,
     )
     .map_err(classify)?;
 
-    // `propose_transfer` rejects a proposal whose transaction would not fit in a block, but
-    // `propose_send_max_transfer` does not yet, so without this a send-max that spends too many
-    // notes would only fail once its transaction is built. `check_within` makes that consensus
-    // check first, as `propose_transfer` does, and then holds the proposal to the request's
-    // bound.
-    size_bound::check_within(&proposal, params, &request.bound)?;
+    // Upstream has checked the proposal against consensus, so only a stricter bound the caller
+    // asks for is left to check.
+    if request.bound != TransactionSizeBound::CONSENSUS {
+        size_bound::check_within(&proposal, params, &request.bound)?;
+    }
 
     Ok(proposal)
 }

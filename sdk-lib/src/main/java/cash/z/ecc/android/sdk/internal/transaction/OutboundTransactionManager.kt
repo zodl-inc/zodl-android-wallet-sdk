@@ -3,6 +3,7 @@ package cash.z.ecc.android.sdk.internal.transaction
 import cash.z.ecc.android.sdk.internal.model.EncodedTransaction
 import cash.z.ecc.android.sdk.model.Account
 import cash.z.ecc.android.sdk.model.AccountUuid
+import cash.z.ecc.android.sdk.model.FirstClassByteArray
 import cash.z.ecc.android.sdk.model.MemoContent
 import cash.z.ecc.android.sdk.model.OvkPolicy
 import cash.z.ecc.android.sdk.model.Pczt
@@ -10,7 +11,6 @@ import cash.z.ecc.android.sdk.model.Proposal
 import cash.z.ecc.android.sdk.model.RecipientAddress
 import cash.z.ecc.android.sdk.model.TransactionSizeBound
 import cash.z.ecc.android.sdk.model.TransactionSubmitResult
-import cash.z.ecc.android.sdk.model.UnifiedSpendingKey
 import cash.z.ecc.android.sdk.model.Zatoshi
 
 /**
@@ -101,15 +101,16 @@ internal interface OutboundTransactionManager {
      * Creates the transactions in the given proposal.
      *
      * @param proposal the proposal for which to create transactions.
-     * @param usk the unified spending key associated with the account for which the
-     *            proposal was created.
+     * @param account the account for which the proposal was created.
+     * @param seed the seed [account] was derived from.
      * @param ovkPolicy the outgoing viewing key to encrypt the outputs to.
      *
      * @return the successfully encoded transactions or an exception
      */
     suspend fun createProposedTransactions(
         proposal: Proposal,
-        usk: UnifiedSpendingKey,
+        account: Account,
+        seed: FirstClassByteArray,
         ovkPolicy: OvkPolicy = OvkPolicy.Sender,
         sizeBound: TransactionSizeBound = TransactionSizeBound.CONSENSUS
     ): List<EncodedTransaction>

@@ -5,6 +5,7 @@ import cash.z.ecc.android.sdk.internal.LedgerBackend
 import cash.z.ecc.android.sdk.internal.SdkDispatchers
 import cash.z.ecc.android.sdk.internal.model.ledger.JniLedgerAppVersion
 import cash.z.ecc.android.sdk.internal.model.ledger.JniLedgerPolicy
+import cash.z.ecc.android.sdk.internal.model.ledger.JniLedgerSiblingAccount
 import cash.z.ecc.android.sdk.internal.model.ledger.JniLedgerSignStep
 import cash.z.ecc.android.sdk.internal.model.ledger.JniLedgerUfvkStep
 import kotlinx.coroutines.withContext
@@ -41,6 +42,11 @@ class LedgerRustBackend private constructor() : LedgerBackend {
         networkId: Int,
         ufvk: String
     ): String = expectedUnifiedAddressNative(networkId, ufvk)
+
+    override fun expectedTransparentAddress(
+        networkId: Int,
+        ufvk: String
+    ): String = expectedTransparentAddressNative(networkId, ufvk)
 
     override fun unifiedAddressApdu(
         networkId: Int,
@@ -97,7 +103,8 @@ class LedgerRustBackend private constructor() : LedgerBackend {
         pczt: ByteArray,
         deviceIdentity: String,
         zip32AccountIndex: Long,
-        firmwareVersionReply: ByteArray
+        firmwareVersionReply: ByteArray,
+        siblingAccounts: Array<JniLedgerSiblingAccount>
     ): Long =
         withContext(SdkDispatchers.DATABASE_IO) {
             signSessionNewNative(
@@ -107,7 +114,8 @@ class LedgerRustBackend private constructor() : LedgerBackend {
                 pczt = pczt,
                 deviceIdentity = deviceIdentity,
                 zip32AccountIndex = zip32AccountIndex,
-                firmwareVersionReply = firmwareVersionReply
+                firmwareVersionReply = firmwareVersionReply,
+                siblingAccounts = siblingAccounts
             )
         }
 
@@ -173,6 +181,12 @@ class LedgerRustBackend private constructor() : LedgerBackend {
 
         @JvmStatic
         private external fun expectedUnifiedAddressNative(
+            networkId: Int,
+            ufvk: String
+        ): String
+
+        @JvmStatic
+        private external fun expectedTransparentAddressNative(
             networkId: Int,
             ufvk: String
         ): String
@@ -248,7 +262,8 @@ class LedgerRustBackend private constructor() : LedgerBackend {
             pczt: ByteArray,
             deviceIdentity: String,
             zip32AccountIndex: Long,
-            firmwareVersionReply: ByteArray
+            firmwareVersionReply: ByteArray,
+            siblingAccounts: Array<JniLedgerSiblingAccount>
         ): Long
 
         @JvmStatic

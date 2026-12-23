@@ -6,6 +6,7 @@ import cash.z.ecc.android.sdk.ext.masked
 import cash.z.ecc.android.sdk.internal.SaplingParamFetcher
 import cash.z.ecc.android.sdk.internal.Twig
 import cash.z.ecc.android.sdk.internal.TypesafeBackend
+import cash.z.ecc.android.sdk.internal.ext.asSeedSpendException
 import cash.z.ecc.android.sdk.internal.ext.toProposalException
 import cash.z.ecc.android.sdk.internal.jni.ProposalAnchorNotFoundException
 import cash.z.ecc.android.sdk.internal.model.EncodedTransaction
@@ -13,13 +14,13 @@ import cash.z.ecc.android.sdk.internal.repository.DerivedDataRepository
 import cash.z.ecc.android.sdk.model.Account
 import cash.z.ecc.android.sdk.model.AccountUuid
 import cash.z.ecc.android.sdk.model.BlockHeight
+import cash.z.ecc.android.sdk.model.FirstClassByteArray
 import cash.z.ecc.android.sdk.model.MemoContent
 import cash.z.ecc.android.sdk.model.OvkPolicy
 import cash.z.ecc.android.sdk.model.Pczt
 import cash.z.ecc.android.sdk.model.Proposal
 import cash.z.ecc.android.sdk.model.RecipientAddress
 import cash.z.ecc.android.sdk.model.TransactionSizeBound
-import cash.z.ecc.android.sdk.model.UnifiedSpendingKey
 import cash.z.ecc.android.sdk.model.Zatoshi
 import kotlin.coroutines.cancellation.CancellationException
 
@@ -36,7 +37,9 @@ import kotlin.coroutines.cancellation.CancellationException
 internal class TransactionEncoderImpl(
     private val backend: TypesafeBackend,
     private val saplingParamFetcher: SaplingParamFetcher,
-    private val repository: DerivedDataRepository
+    private val repository: DerivedDataRepository,
+    private val requiresTor: suspend (Proposal) -> Boolean = { false },
+    private val pcztRequiresTor: suspend (Pczt) -> Boolean = { false }
 ) : TransactionEncoder {
     /**
      * Creates a proposal for transferring from a valid ZIP-321 Payment URI string
@@ -56,6 +59,7 @@ internal class TransactionEncoderImpl(
         TransactionEncoderException.ProposalSyncRequiredException::class,
         TransactionEncoderException.ProposalRecipientCannotReceiveMemoException::class,
         TransactionEncoderException.ProposalUnsupportedRecipientException::class,
+        TransactionEncoderException.ProposalInvalidAmountException::class,
         TransactionEncoderException.ProposalFromUriException::class
     )
     override suspend fun proposeTransferFromUri(
@@ -85,6 +89,7 @@ internal class TransactionEncoderImpl(
 
     @Throws(
         TransactionEncoderException.InsufficientFundsException::class,
+        TransactionEncoderException.ProposalTooLargeException::class,
         TransactionEncoderException.ProposalFromParametersException::class
     )
     override suspend fun proposeOrchardToIronwoodMigration(account: Account): Proposal {
@@ -108,6 +113,7 @@ internal class TransactionEncoderImpl(
         TransactionEncoderException.ProposalSyncRequiredException::class,
         TransactionEncoderException.ProposalRecipientCannotReceiveMemoException::class,
         TransactionEncoderException.ProposalUnsupportedRecipientException::class,
+        TransactionEncoderException.ProposalInvalidAmountException::class,
         TransactionEncoderException.ProposalFromParametersException::class
     )
     override suspend fun proposeTransfer(
@@ -169,6 +175,7 @@ internal class TransactionEncoderImpl(
         TransactionEncoderException.ProposalSyncRequiredException::class,
         TransactionEncoderException.ProposalRecipientCannotReceiveMemoException::class,
         TransactionEncoderException.ProposalUnsupportedRecipientException::class,
+        TransactionEncoderException.ProposalInvalidAmountException::class,
         TransactionEncoderException.ProposalFromParametersException::class
     )
     override suspend fun proposeSendMax(
@@ -196,16 +203,22 @@ internal class TransactionEncoderImpl(
 
     /**
      * The Sapling parameters (about 50 MB) are fetched only when [proposal] needs Sapling proofs: a
-     * proposal without Sapling spends or outputs builds without them.
+     * proposal without Sapling spends or outputs builds without them. For a proposal that [requiresTor] they are
+     * fetched over Tor only.
      */
     @Throws(
         TransactionEncoderException.AnchorNotFoundException::class,
+        TransactionEncoderException.SeedMismatchException::class,
+        TransactionEncoderException.AccountNotSeedDerivedException::class,
+        TransactionEncoderException.TPQSpendingKeyUnavailableException::class,
+        TransactionEncoderException.TPQSigningFailedException::class,
         TransactionEncoderException.TransactionNotCreatedException::class,
         TransactionEncoderException.TransactionNotFoundException::class,
     )
     override suspend fun createProposedTransactions(
         proposal: Proposal,
-        usk: UnifiedSpendingKey,
+        account: Account,
+        seed: FirstClassByteArray,
         ovkPolicy: OvkPolicy,
         sizeBound: TransactionSizeBound
     ): List<EncodedTransaction> {
@@ -216,10 +229,10 @@ internal class TransactionEncoderImpl(
         val transactionIds =
             runCatching {
                 if (backend.proposalRequiresSaplingProofs(proposal)) {
-                    saplingParamFetcher.forceDownload()
+                    saplingParamFetcher.forceDownload(requireTor = requiresTor(proposal))
                     Twig.debug { "params exist! attempting to send..." }
                 }
-                backend.createProposedTransactions(proposal, usk, ovkPolicy, sizeBound)
+                backend.createProposedTransactions(proposal, account, seed, ovkPolicy, sizeBound)
             }.onFailure {
                 Twig.error(it) { "Caught exception while creating transaction." }
             }.onSuccess { result ->
@@ -227,6 +240,7 @@ internal class TransactionEncoderImpl(
             }.getOrElse {
                 if (it is CancellationException) throw it
                 throw it.asAnchorNotFoundException()
+                    ?: it.asSeedSpendException()
                     ?: TransactionEncoderException.TransactionNotCreatedException(it)
             }
 
@@ -295,7 +309,8 @@ internal class TransactionEncoderImpl(
             // if (backend.pcztRequiresSaplingProofs(pczt)) {
             //     saplingParamTool.ensureParams(saplingParamTool.properties.paramsDirectory)
             // }
-            saplingParamFetcher.forceDownload()
+            // For a PCZT of a transaction that requires Tor the parameters are fetched over Tor only.
+            saplingParamFetcher.forceDownload(requireTor = pcztRequiresTor(pczt))
             Twig.debug { "params exist! attempting to send..." }
             backend.addProofsToPczt(pczt = pczt)
         }.onSuccess {

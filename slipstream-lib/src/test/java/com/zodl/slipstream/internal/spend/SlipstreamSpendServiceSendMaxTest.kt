@@ -2,6 +2,7 @@ package com.zodl.slipstream.internal.spend
 
 import cash.z.ecc.android.sdk.exception.TransactionEncoderException
 import cash.z.ecc.android.sdk.exception.proposalTooLargeReason
+import cash.z.ecc.android.sdk.fixture.AccountFixture
 import cash.z.ecc.android.sdk.internal.Backend
 import cash.z.ecc.android.sdk.internal.jni.ProposalInsufficientFundsException
 import cash.z.ecc.android.sdk.internal.jni.ProposalRejectedException
@@ -14,7 +15,6 @@ import cash.z.ecc.android.sdk.model.Proposal
 import cash.z.ecc.android.sdk.model.RecipientAddress
 import cash.z.ecc.android.sdk.model.SdkFlags
 import cash.z.ecc.android.sdk.model.TransactionSizeBound
-import cash.z.ecc.android.sdk.model.UnifiedSpendingKey
 import cash.z.ecc.android.sdk.model.Zatoshi
 import cash.z.ecc.android.sdk.model.ZcashNetwork
 import co.electriccoin.lightwallet.client.CombinedWalletClient
@@ -198,11 +198,13 @@ class SlipstreamSpendServiceSendMaxTest {
     fun sendingAnOrchardOnlyProposalNeverFetchesTheSaplingParameters() =
         runBlocking<Unit> {
             val send = Send(requiresSapling = false)
-            `when`(send.backend.createProposedTransactions(send.proposalUnsafe, send.uskBytes))
+            `when`(send.backendCreation())
                 .thenReturn(emptyList())
             var ensured = 0
 
-            service(send.backend) { ensured++ }.createProposedTransactions(send.proposal, send.usk).toList()
+            service(send.backend) { ensured++ }
+                .createProposedTransactions(send.proposal, send.account, send.seed)
+                .toList()
 
             assertEquals(0, ensured)
         }
@@ -212,12 +214,14 @@ class SlipstreamSpendServiceSendMaxTest {
         runBlocking<Unit> {
             val send = Send(requiresSapling = true)
             val steps = mutableListOf<String>()
-            `when`(send.backend.createProposedTransactions(send.proposalUnsafe, send.uskBytes)).thenAnswer {
+            `when`(send.backendCreation()).thenAnswer {
                 steps += "create"
                 emptyList<ByteArray>()
             }
 
-            service(send.backend) { steps += "ensure" }.createProposedTransactions(send.proposal, send.usk).toList()
+            service(send.backend) { steps += "ensure" }
+                .createProposedTransactions(send.proposal, send.account, send.seed)
+                .toList()
 
             assertEquals(listOf("ensure", "create"), steps)
         }
@@ -229,11 +233,11 @@ class SlipstreamSpendServiceSendMaxTest {
             val reason = ProposalRejectedException(ProposalRejectedException.TRANSACTION_TOO_LARGE)
             val failure =
                 RuntimeException("Error while creating transactions: too large").apply { addSuppressed(reason) }
-            `when`(send.backend.createProposedTransactions(send.proposalUnsafe, send.uskBytes)).thenThrow(failure)
+            `when`(send.backendCreation()).thenThrow(failure)
 
             val exception =
                 assertFailsWith<RuntimeException> {
-                    service(send.backend).createProposedTransactions(send.proposal, send.usk).toList()
+                    service(send.backend).createProposedTransactions(send.proposal, send.account, send.seed).toList()
                 }
 
             assertSame(failure, exception)
@@ -248,14 +252,23 @@ class SlipstreamSpendServiceSendMaxTest {
 
             val thrown =
                 assertFailsWith<IOException> {
-                    service(send.backend) { throw failure }.createProposedTransactions(send.proposal, send.usk).toList()
+                    service(send.backend) { throw failure }
+                        .createProposedTransactions(send.proposal, send.account, send.seed)
+                        .toList()
                 }
 
             assertEquals(failure.message, thrown.message)
-            verify(send.backend, never()).createProposedTransactions(send.proposalUnsafe, send.uskBytes)
+            verify(send.backend, never()).createProposedTransactions(
+                send.proposalUnsafe,
+                send.accountUuid,
+                send.seedBytes
+            )
         }
 
-    /** A proposal paying [FEE], whose Sapling proofs the backend [requiresSapling], and the key to send it with. */
+    /**
+     * A proposal paying [FEE], whose Sapling proofs the backend [requiresSapling], and the account and seed to send it
+     * with.
+     */
     private class Send(
         requiresSapling: Boolean
     ) {
@@ -266,13 +279,18 @@ class SlipstreamSpendServiceSendMaxTest {
                 `when`(it.toByteArray()).thenReturn(byteArrayOf(4, 2))
             }
         val proposal: Proposal = Proposal.fromUnsafe(proposalUnsafe)
-        val uskBytes = byteArrayOf(1, 2, 3)
-        val usk: UnifiedSpendingKey =
-            mock(UnifiedSpendingKey::class.java).also { `when`(it.copyBytes()).thenReturn(uskBytes) }
+        val account: Account = AccountFixture.new()
+        val accountUuid: ByteArray = account.accountUuid.value
+        val seedBytes = byteArrayOf(1, 2, 3)
+        val seed = FirstClassByteArray(seedBytes.copyOf())
 
         init {
             runBlocking { `when`(backend.proposalRequiresSaplingProofs(proposalUnsafe)).thenReturn(requiresSapling) }
         }
+
+        /** The backend's creation of [proposal]'s transactions for [account] with [seed], to stub. */
+        suspend fun backendCreation(): List<ByteArray> =
+            backend.createProposedTransactions(proposalUnsafe, accountUuid, seedBytes)
     }
 
     /** What [SlipstreamSpendService.proposeSendMax] throws when the backend's send-max call throws [backendFailure]. */

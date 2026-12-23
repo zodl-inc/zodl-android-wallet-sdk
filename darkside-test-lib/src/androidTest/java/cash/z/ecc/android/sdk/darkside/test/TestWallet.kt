@@ -11,6 +11,7 @@ import cash.z.ecc.android.sdk.fixture.AccountCreateSetupFixture
 import cash.z.ecc.android.sdk.fixture.AccountFixture
 import cash.z.ecc.android.sdk.internal.Twig
 import cash.z.ecc.android.sdk.model.BlockHeight
+import cash.z.ecc.android.sdk.model.FirstClassByteArray
 import cash.z.ecc.android.sdk.model.Zatoshi
 import cash.z.ecc.android.sdk.model.ZcashNetwork
 import cash.z.ecc.android.sdk.tool.DerivationTool
@@ -59,14 +60,6 @@ class TestWallet(
     internal val account = AccountFixture.new()
     private val context = InstrumentationRegistry.getInstrumentation().context
     private val seed: ByteArray = Mnemonics.MnemonicCode(seedPhrase).toSeed()
-    private val shieldedSpendingKey =
-        runBlocking {
-            DerivationTool.getInstance().deriveUnifiedSpendingKey(
-                seed = seed,
-                network = network,
-                accountIndex = AccountFixture.new().hdAccountIndex!!
-            )
-        }
     val synchronizer: SdkSynchronizer =
         Synchronizer.newBlocking(
             alias = alias,
@@ -126,7 +119,8 @@ class TestWallet(
                 amount,
                 memo
             ),
-            shieldedSpendingKey
+            account,
+            FirstClassByteArray(seed)
         )
         return this
     }
@@ -146,7 +140,8 @@ class TestWallet(
                 synchronizer.proposeShielding(account, Zatoshi(100000))?.let {
                     synchronizer.createProposedTransactions(
                         it,
-                        shieldedSpendingKey
+                        account,
+                        FirstClassByteArray(seed)
                     )
                 }
             }

@@ -1,6 +1,9 @@
 package cash.z.ecc.android.sdk.internal.transaction
 
 import cash.z.ecc.android.sdk.ext.ConsensusBranchId
+import cash.z.ecc.android.sdk.internal.SubmissionRefusal
+import cash.z.ecc.android.sdk.internal.SubmittabilityCheck
+import cash.z.ecc.android.sdk.internal.fakeRawTransaction
 import cash.z.ecc.android.sdk.model.FirstClassByteArray
 import cash.z.ecc.android.sdk.model.SdkFlags
 import cash.z.ecc.android.sdk.model.TransactionSubmitResult
@@ -63,15 +66,13 @@ class SubmitTransactionTest {
 
     private val noTor = SdkFlags(isTorEnabled = false, isExchangeRateEnabled = false)
 
+    /** The Rust layer's verdict on every transaction these tests submit: expired by the next block. */
+    private val expiredCheck: SubmittabilityCheck = { _, _ -> SubmissionRefusal.EXPIRED.code }
+
     private fun rawTx(
         branchId: Long,
         expiry: Long
-    ): FirstClassByteArray {
-        fun le(value: Long) = ByteArray(4) { i -> ((value shr (8 * i)) and 0xFF).toByte() }
-        return FirstClassByteArray(
-            le(0x8000_0005L) + le(0x26A7_270AL) + le(branchId) + le(0L) + le(expiry) + ByteArray(16)
-        )
-    }
+    ): FirstClassByteArray = FirstClassByteArray(fakeRawTransaction(branchId, expiry))
 
     private fun clientAtHeight(
         height: Long,
@@ -106,7 +107,7 @@ class SubmitTransactionTest {
             val tx = rawTx(ConsensusBranchId.NU6_3.id, expiry = 1_000L)
             val client = clientAtHeight(height = 2_000L, serverKnowsTx = true)
 
-            val result = client.submitTransaction(tx, txId, noTor, ZcashNetwork.Mainnet) { null }
+            val result = client.submitTransaction(tx, txId, noTor, ZcashNetwork.Mainnet, expiredCheck) { null }
 
             assertEquals(TransactionSubmitResult.Success(txId), result)
             verify(client, never()).submitTransaction(tx.byteArray, ServiceMode.Direct)
@@ -118,7 +119,7 @@ class SubmitTransactionTest {
             val tx = rawTx(ConsensusBranchId.NU6_3.id, expiry = 1_000L)
             val client = clientAtHeight(height = 2_000L, serverKnowsTx = false)
 
-            val result = client.submitTransaction(tx, txId, noTor, ZcashNetwork.Mainnet) { null }
+            val result = client.submitTransaction(tx, txId, noTor, ZcashNetwork.Mainnet, expiredCheck) { null }
 
             require(result is TransactionSubmitResult.Failure)
             assertEquals(SUBMIT_REFUSED_EXPIRED, result.code)
@@ -131,7 +132,7 @@ class SubmitTransactionTest {
             val tx = rawTx(ConsensusBranchId.NU6_3.id, expiry = 1_000L)
             val client = clientAtHeight(height = 2_000L, serverTx = RawTransactionUnsafe.Mempool(ByteArray(0)))
 
-            val result = client.submitTransaction(tx, txId, noTor, ZcashNetwork.Mainnet) { null }
+            val result = client.submitTransaction(tx, txId, noTor, ZcashNetwork.Mainnet, expiredCheck) { null }
 
             require(result is TransactionSubmitResult.Failure)
             assertEquals(SUBMIT_REFUSED_EXPIRED, result.code)
@@ -143,7 +144,7 @@ class SubmitTransactionTest {
             val tx = rawTx(ConsensusBranchId.NU6_3.id, expiry = 1_000L)
             val client = clientAtHeight(height = 2_000L, serverTx = RawTransactionUnsafe.OrphanedBlock(ByteArray(0)))
 
-            val result = client.submitTransaction(tx, txId, noTor, ZcashNetwork.Mainnet) { null }
+            val result = client.submitTransaction(tx, txId, noTor, ZcashNetwork.Mainnet, expiredCheck) { null }
 
             require(result is TransactionSubmitResult.Failure)
             assertEquals(SUBMIT_REFUSED_EXPIRED, result.code)
@@ -157,7 +158,7 @@ class SubmitTransactionTest {
             `when`(client.getLatestBlockHeight(ServiceMode.Direct))
                 .thenReturn(Response.Failure.Connection<BlockHeightUnsafe>(cause = RuntimeException("offline")))
 
-            val result = client.submitTransaction(tx, txId, noTor, ZcashNetwork.Mainnet) { null }
+            val result = client.submitTransaction(tx, txId, noTor, ZcashNetwork.Mainnet, expiredCheck) { null }
 
             require(result is TransactionSubmitResult.Failure)
             assertTrue(result.grpcError)

@@ -1,6 +1,7 @@
 package cash.z.ecc.android.sdk.internal.transaction
 
 import cash.z.ecc.android.sdk.Broadcaster
+import cash.z.ecc.android.sdk.fixture.AccountFixture
 import cash.z.ecc.android.sdk.internal.model.EncodedTransaction
 import cash.z.ecc.android.sdk.model.Account
 import cash.z.ecc.android.sdk.model.AccountUuid
@@ -16,7 +17,6 @@ import cash.z.ecc.android.sdk.model.SubmitRejection
 import cash.z.ecc.android.sdk.model.TransactionId
 import cash.z.ecc.android.sdk.model.TransactionSizeBound
 import cash.z.ecc.android.sdk.model.TransactionSubmitResult
-import cash.z.ecc.android.sdk.model.UnifiedSpendingKey
 import cash.z.ecc.android.sdk.model.Zatoshi
 import co.electriccoin.lightwallet.client.model.LightWalletEndpoint
 import kotlinx.coroutines.CompletableDeferred
@@ -48,7 +48,7 @@ class SdkBroadcasterTest {
             val pendingSubmitPlanStore = PendingSubmitPlanStore()
             val broadcaster = SdkBroadcaster(txManager, submitter, pendingSubmitPlanStore)
 
-            val result = broadcaster.createProposedTransactions(fakeProposal(), fakeUsk())
+            val result = broadcaster.createProposedTransactions(fakeProposal(), fakeAccount(), fakeSeed())
 
             assertEquals(listOf(encodedTransaction.toCreatedTransactionForTest()), result)
             assertEquals(1, txManager.proposedTransactionCreateCount)
@@ -60,17 +60,32 @@ class SdkBroadcasterTest {
         }
 
     @Test
+    fun created_transactions_inherit_the_tor_requirement_of_their_proposal() =
+        runBlocking {
+            val encodedTransaction = encodedTransaction(1)
+            val txManager = FakeOutboundTransactionManager(proposedTransactions = listOf(encodedTransaction))
+            val pendingSubmitPlanStore = PendingSubmitPlanStore()
+            val broadcaster = SdkBroadcaster(txManager, FakeTransactionSubmitter(), pendingSubmitPlanStore)
+            pendingSubmitPlanStore.migrationMarks.markProposal(fakeProposal(), requireTor = true)
+
+            broadcaster.createProposedTransactions(fakeProposal(), fakeAccount(), fakeSeed())
+
+            assertTrue(pendingSubmitPlanStore.migrationMarks.requiresTor(encodedTransaction.txId))
+        }
+
+    @Test
     fun create_proposed_transactions_forwards_the_ovk_policy() =
         runBlocking {
             val txManager = FakeOutboundTransactionManager(proposedTransactions = listOf(encodedTransaction(2)))
             val broadcaster = SdkBroadcaster(txManager, FakeTransactionSubmitter(), PendingSubmitPlanStore())
 
-            broadcaster.createProposedTransactions(fakeProposal(), fakeUsk())
-            broadcaster.createProposedTransactions(fakeProposal(), fakeUsk(), OvkPolicy.Discard)
+            broadcaster.createProposedTransactions(fakeProposal(), fakeAccount(), fakeSeed())
+            broadcaster.createProposedTransactions(fakeProposal(), fakeAccount(), fakeSeed(), OvkPolicy.Discard)
             broadcaster
                 .createAndSubmitProposedTransactions(
                     proposal = fakeProposal(),
-                    usk = fakeUsk(),
+                    account = fakeAccount(),
+                    seed = fakeSeed(),
                     endpoint = LightWalletEndpoint("localhost", 9067, false),
                     ovkPolicy = OvkPolicy.Discard
                 ).toList()
@@ -85,12 +100,13 @@ class SdkBroadcasterTest {
             val broadcaster = SdkBroadcaster(txManager, FakeTransactionSubmitter(), PendingSubmitPlanStore())
             val bound = TransactionSizeBound(maxShieldedActions = 75)
 
-            broadcaster.createProposedTransactions(fakeProposal(), fakeUsk())
-            broadcaster.createProposedTransactions(fakeProposal(), fakeUsk(), sizeBound = bound)
+            broadcaster.createProposedTransactions(fakeProposal(), fakeAccount(), fakeSeed())
+            broadcaster.createProposedTransactions(fakeProposal(), fakeAccount(), fakeSeed(), sizeBound = bound)
             broadcaster
                 .createAndSubmitProposedTransactions(
                     proposal = fakeProposal(),
-                    usk = fakeUsk(),
+                    account = fakeAccount(),
+                    seed = fakeSeed(),
                     endpoint = LightWalletEndpoint("localhost", 9067, false),
                     sizeBound = bound
                 ).toList()
@@ -336,7 +352,7 @@ class SdkBroadcasterTest {
         val broadcaster = SdkBroadcaster(txManager, submitter, store)
         val proposal = fakeProposal().also { `when`(it.toByteArray()).thenReturn(byteArrayOf(7)) }
         if (isMigration) store.migrationMarks.markProposal(proposal)
-        val transaction = broadcaster.createProposedTransactions(proposal, fakeUsk()).single()
+        val transaction = broadcaster.createProposedTransactions(proposal, fakeAccount(), fakeSeed()).single()
         return Triple(broadcaster, store, transaction)
     }
 
@@ -355,7 +371,7 @@ class SdkBroadcasterTest {
             pendingSubmitPlanStore.migrationMarks.markProposal(migration)
             // Creating the migration's PCZT marked its transaction by id (see MigrationTransactionMarks.markPcztOf).
             pendingSubmitPlanStore.migrationMarks.markTransactions(listOf(encodedTransaction(99).txId))
-            val sweep = broadcaster.createProposedTransactions(migration, fakeUsk()).single()
+            val sweep = broadcaster.createProposedTransactions(migration, fakeAccount(), fakeSeed()).single()
             val signedSweep =
                 broadcaster
                     .createTransactionFromPczt(
@@ -391,7 +407,7 @@ class SdkBroadcasterTest {
             val broadcaster = SdkBroadcaster(txManager, FakeTransactionSubmitter(), pendingSubmitPlanStore)
             val createJob =
                 async(start = CoroutineStart.UNDISPATCHED) {
-                    broadcaster.createProposedTransactions(fakeProposal(), fakeUsk())
+                    broadcaster.createProposedTransactions(fakeProposal(), fakeAccount(), fakeSeed())
                 }
 
             createStarted.await()
@@ -462,7 +478,7 @@ class SdkBroadcasterTest {
 
             val result =
                 broadcaster
-                    .createAndSubmitProposedTransactions(fakeProposal(), fakeUsk(), endpoint)
+                    .createAndSubmitProposedTransactions(fakeProposal(), fakeAccount(), fakeSeed(), endpoint)
                     .toList()
 
             assertEquals(listOf(TransactionSubmitResult.Success(transaction.txId)), result)
@@ -481,7 +497,7 @@ class SdkBroadcasterTest {
 
             val result =
                 broadcaster
-                    .createAndSubmitProposedTransactions(fakeProposal(), fakeUsk(), endpoint)
+                    .createAndSubmitProposedTransactions(fakeProposal(), fakeAccount(), fakeSeed(), endpoint)
                     .toList()
 
             assertEquals(listOf(TransactionSubmitResult.Success(encodedTransaction.txId)), result)
@@ -536,7 +552,7 @@ class SdkBroadcasterTest {
             val createJob =
                 async(start = CoroutineStart.UNDISPATCHED) {
                     broadcaster
-                        .createAndSubmitProposedTransactions(fakeProposal(), fakeUsk(), endpoint)
+                        .createAndSubmitProposedTransactions(fakeProposal(), fakeAccount(), fakeSeed(), endpoint)
                         .toList()
                 }
 
@@ -582,7 +598,7 @@ class SdkBroadcasterTest {
             val submitJob =
                 async(start = CoroutineStart.UNDISPATCHED) {
                     broadcaster
-                        .createAndSubmitProposedTransactions(fakeProposal(), fakeUsk(), endpoint)
+                        .createAndSubmitProposedTransactions(fakeProposal(), fakeAccount(), fakeSeed(), endpoint)
                         .toList()
                 }
 
@@ -725,7 +741,7 @@ class SdkBroadcasterTest {
 
             val result =
                 broadcaster
-                    .createAndSubmitProposedTransactions(fakeProposal(), fakeUsk(), endpoint)
+                    .createAndSubmitProposedTransactions(fakeProposal(), fakeAccount(), fakeSeed(), endpoint)
                     .toList()
 
             assertEquals(
@@ -794,7 +810,8 @@ class SdkBroadcasterTest {
 
         override suspend fun createProposedTransactions(
             proposal: Proposal,
-            usk: UnifiedSpendingKey,
+            account: Account,
+            seed: FirstClassByteArray,
             ovkPolicy: OvkPolicy,
             sizeBound: TransactionSizeBound
         ): List<EncodedTransaction> {
@@ -865,7 +882,8 @@ class SdkBroadcasterTest {
 
         override suspend fun createProposedTransactions(
             proposal: Proposal,
-            usk: UnifiedSpendingKey,
+            account: Account,
+            seed: FirstClassByteArray,
             ovkPolicy: OvkPolicy,
             sizeBound: TransactionSizeBound
         ): List<CreatedTransaction> {
@@ -915,6 +933,7 @@ class SdkBroadcasterTest {
         private val TRANSIENT = LightWalletEndpoint("c.z.cash", 443, true)
 
         private const val TOO_LARGE_TEXT = "exceeding the configured mempool maximum"
+        private const val SEED_SIZE = 32
 
         private fun tooLarge(transaction: CreatedTransaction) =
             TransactionSubmitResult.Failure(transaction.txId, false, -25, TOO_LARGE_TEXT)
@@ -925,6 +944,8 @@ class SdkBroadcasterTest {
         private fun fakeProposal(): Proposal =
             mock(Proposal::class.java).also { `when`(it.toByteArray()).thenReturn(byteArrayOf(0)) }
 
-        private fun fakeUsk(): UnifiedSpendingKey = mock(UnifiedSpendingKey::class.java)
+        private fun fakeAccount(): Account = AccountFixture.new()
+
+        private fun fakeSeed(): FirstClassByteArray = FirstClassByteArray(ByteArray(SEED_SIZE))
     }
 }

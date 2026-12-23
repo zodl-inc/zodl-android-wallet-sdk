@@ -6,6 +6,7 @@ import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import cash.z.ecc.android.sdk.internal.storage.preference.api.PreferenceProvider
+import cash.z.ecc.android.sdk.internal.storage.preference.keys.EncryptedPreferenceKeys
 import cash.z.ecc.android.sdk.internal.storage.preference.model.entry.PreferenceKey
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -46,9 +47,11 @@ internal class AndroidPreferenceProvider(
 
         editor.putString(key.key, value)
 
-        editor.commit()
+        val isPersisted = editor.commit()
 
-        Unit
+        // A failed commit still leaves the value readable in memory, so reading it back cannot reveal the failure.
+        // A Tor requirement must survive a restart; other keys keep ignoring the result.
+        check(isPersisted || key !in DURABLE_KEYS) { "Unable to persist the preference ${key.key}" }
     }
 
     override suspend fun getString(key: PreferenceKey) =
@@ -74,6 +77,14 @@ internal class AndroidPreferenceProvider(
         }.flowOn(dispatcher)
 
     companion object {
+        /** The keys whose writes must reach the disk: [putString] throws when they do not. */
+        private val DURABLE_KEYS =
+            setOf(
+                EncryptedPreferenceKeys.PENDING_SUBMIT_TOR_TRANSACTIONS.key,
+                EncryptedPreferenceKeys.PENDING_SUBMIT_TOR_PROPOSALS.key,
+                EncryptedPreferenceKeys.PENDING_SUBMIT_TOR_CREATIONS.key
+            )
+
         suspend fun newStandard(
             context: Context,
             filename: String

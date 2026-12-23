@@ -143,19 +143,49 @@ runs:
         restore-keys: |
           ${{ runner.os }}-rust-v3-
 
+    # Self-hosted runners carry SCCACHE_BUCKET (a shared S3 compilation cache that every run and
+    # pull request reads; the Actions cache above is per ref). Rust jobs only.
+    - name: Shared Rust compilation cache (self-hosted runners)
+      if: inputs.rust-cache == 'true'
+      shell: bash
+      run: |
+        # SCCACHE_BUCKET comes from the runner pod's environment, which the `env` expression
+        # context does not see, so the check is here.
+        if [ -z "${SCCACHE_BUCKET:-}" ] || ! command -v sccache >/dev/null; then
+          echo "No shared compilation cache on this runner"
+          exit 0
+        fi
+        # The server reads its settings at start; later rustc calls (cargo, also when Gradle
+        # spawns it) get the same values from GITHUB_ENV and reuse it, or restart it.
+        export SCCACHE_S3_KEY_PREFIX="${GITHUB_REPOSITORY#*/}"
+        export SCCACHE_IDLE_TIMEOUT=0
+        {
+          echo "RUSTC_WRAPPER=sccache"
+          echo "SCCACHE_S3_KEY_PREFIX=${SCCACHE_S3_KEY_PREFIX}"
+          echo "SCCACHE_IDLE_TIMEOUT=0"
+          # sccache cannot cache incremental compilation.
+          echo "CARGO_INCREMENTAL=0"
+        } >> "$GITHUB_ENV"
+        sccache --start-server
+        sccache --show-stats
+
     # The App token is used by this one step only: the private git dependencies are fetched into
     # ~/.cargo/git here, and every later cargo build (Gradle's included) finds the locked revisions
     # there without fetching. The token reaches git through GIT_CONFIG_* variables of this step,
     # never ~/.gitconfig or $GITHUB_ENV, so no later step or build script can read it. ~/.cargo/git
-    # is not part of the Rust cache above (private content).
+    # is not part of the Rust cache above (private content). Both the https:// and the ssh:// form
+    # of a zodl-inc URL are rewritten to the token URL (insteadOf is multi-valued), since the Cargo
+    # patch names slipstream-internal by its ssh:// URL.
     - name: Fetch the private cargo git dependencies
       if: steps.slipstream-token.outputs.token != ''
       shell: bash
       env:
         CARGO_NET_GIT_FETCH_WITH_CLI: "true"
-        GIT_CONFIG_COUNT: "1"
+        GIT_CONFIG_COUNT: "2"
         GIT_CONFIG_KEY_0: url.https://x-access-token:${{ steps.slipstream-token.outputs.token }}@github.com/zodl-inc/.insteadOf
         GIT_CONFIG_VALUE_0: https://github.com/zodl-inc/
+        GIT_CONFIG_KEY_1: url.https://x-access-token:${{ steps.slipstream-token.outputs.token }}@github.com/zodl-inc/.insteadOf
+        GIT_CONFIG_VALUE_1: ssh://git@github.com/zodl-inc/
       run: cargo fetch --locked --manifest-path backend-lib/Cargo.toml
     - name: Gradle Binary Download
       if: steps.gradle-binary-cache-restore.outputs.cache-hit != 'true'

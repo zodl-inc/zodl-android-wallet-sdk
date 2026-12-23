@@ -4,13 +4,17 @@ package com.zodl.slipstream.internal
 
 import cash.z.ecc.android.sdk.Synchronizer.Status
 import cash.z.ecc.android.sdk.model.AccountUuid
+import cash.z.ecc.android.sdk.model.TPQBalance
+import cash.z.ecc.android.sdk.model.Zatoshi
 import com.zodl.slipstream.model.SlipstreamAccountBalance
 import com.zodl.slipstream.model.SlipstreamPoolBalance
 import com.zodl.slipstream.model.SlipstreamSnapshot
 import com.zodl.slipstream.model.SlipstreamWalletSummary
 import org.junit.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class EngineMappingTest {
@@ -288,6 +292,100 @@ class EngineMappingTest {
     }
 
     @Test
+    fun tpq_maps_apart_from_unshielded_when_tip_fresh() {
+        val uuid = ByteArray(16) { it.toByte() }
+        val summary =
+            summaryWith(
+                uuid,
+                sapling = SlipstreamPoolBalance(0, 0, 0, 0),
+                unshielded = 42,
+                tpqSpendable = 70,
+                tpqPending = 3
+            )
+
+        val balances = summary.toAccountBalances(isRecovering = false, tipFresh = true)
+        val balance = balances.getValue(AccountUuid.new(uuid))
+
+        assertEquals(42L, balance.unshielded.value)
+        assertEquals(TPQBalance(spendable = Zatoshi(70), pending = Zatoshi(3)), balance.tpq)
+    }
+
+    @Test
+    fun tip_stale_and_not_recovering_masks_tpq_spendable_into_pending() {
+        val uuid = ByteArray(16) { it.toByte() }
+        val summary =
+            summaryWith(
+                uuid,
+                sapling = SlipstreamPoolBalance(0, 0, 0, 0),
+                tpqSpendable = 70,
+                tpqPending = 3
+            )
+
+        val balances = summary.toAccountBalances(isRecovering = false, tipFresh = false)
+        val balance = balances.getValue(AccountUuid.new(uuid))
+
+        assertEquals(TPQBalance(spendable = Zatoshi(0), pending = Zatoshi(73)), balance.tpq)
+    }
+
+    @Test
+    fun unshielded_spendable_maps_when_tip_fresh() {
+        val uuid = ByteArray(16) { it.toByte() }
+        val summary =
+            summaryWith(uuid, sapling = SlipstreamPoolBalance(0, 0, 0, 0), unshielded = 42, unshieldedSpendable = 30)
+
+        val balance = summary.toAccountBalances(isRecovering = false, tipFresh = true).getValue(AccountUuid.new(uuid))
+
+        assertEquals(Zatoshi(42), balance.unshielded)
+        assertEquals(Zatoshi(30), balance.unshieldedSpendable)
+    }
+
+    @Test
+    fun unshielded_spendable_is_unknown_on_a_stale_tip() {
+        val uuid = ByteArray(16) { it.toByte() }
+        val summary =
+            summaryWith(uuid, sapling = SlipstreamPoolBalance(0, 0, 0, 0), unshielded = 42, unshieldedSpendable = 30)
+
+        val balance = summary.toAccountBalances(isRecovering = false, tipFresh = false).getValue(AccountUuid.new(uuid))
+
+        assertEquals(Zatoshi(42), balance.unshielded)
+        assertNull(balance.unshieldedSpendable)
+    }
+
+    @Test
+    fun unshielded_spendable_is_unknown_while_recovering() {
+        val uuid = ByteArray(16) { it.toByte() }
+        val summary = summaryWith(uuid, sapling = SlipstreamPoolBalance(0, 0, 0, 0))
+
+        val balance = summary.toAccountBalances(isRecovering = true, tipFresh = true).getValue(AccountUuid.new(uuid))
+
+        assertNull(balance.unshieldedSpendable)
+    }
+
+    @Test
+    fun more_spendable_than_total_unshielded_value_is_refused() {
+        val uuid = ByteArray(16) { it.toByte() }
+        val summary =
+            summaryWith(uuid, sapling = SlipstreamPoolBalance(0, 0, 0, 0), unshielded = 30, unshieldedSpendable = 42)
+
+        listOf(true, false).forEach { tipFresh ->
+            assertFailsWith<IllegalArgumentException> {
+                summary.toAccountBalances(isRecovering = false, tipFresh = tipFresh)
+            }
+        }
+    }
+
+    @Test
+    fun all_of_the_unshielded_value_can_be_spendable() {
+        val uuid = ByteArray(16) { it.toByte() }
+        val summary =
+            summaryWith(uuid, sapling = SlipstreamPoolBalance(0, 0, 0, 0), unshielded = 42, unshieldedSpendable = 42)
+
+        val balance = summary.toAccountBalances(isRecovering = false, tipFresh = true).getValue(AccountUuid.new(uuid))
+
+        assertEquals(Zatoshi(42), balance.unshieldedSpendable)
+    }
+
+    @Test
     fun multiple_accounts_all_map() {
         val uuidA = ByteArray(16) { 1 }
         val uuidB = ByteArray(16) { 2 }
@@ -356,17 +454,45 @@ class EngineMappingTest {
         sapling: SlipstreamPoolBalance,
         orchard: SlipstreamPoolBalance,
         unshielded: Long,
-        ironwood: SlipstreamPoolBalance = SlipstreamPoolBalance(0, 0, 0, 0)
-    ) = SlipstreamAccountBalance(uuid, sapling, orchard, ironwood = ironwood, unshielded = unshielded)
+        ironwood: SlipstreamPoolBalance = SlipstreamPoolBalance(0, 0, 0, 0),
+        tpqSpendable: Long = 0,
+        tpqPending: Long = 0,
+        unshieldedSpendable: Long = 0
+    ) = SlipstreamAccountBalance(
+        uuid,
+        sapling,
+        orchard,
+        ironwood = ironwood,
+        unshielded = unshielded,
+        tpqSpendable = tpqSpendable,
+        tpqPending = tpqPending,
+        unshieldedSpendable = unshieldedSpendable
+    )
 
+    @Suppress("LongParameterList")
     private fun summaryWith(
         uuid: ByteArray,
         sapling: SlipstreamPoolBalance,
         orchard: SlipstreamPoolBalance = SlipstreamPoolBalance(0, 0, 0, 0),
         unshielded: Long = 0,
-        ironwood: SlipstreamPoolBalance = SlipstreamPoolBalance(0, 0, 0, 0)
+        ironwood: SlipstreamPoolBalance = SlipstreamPoolBalance(0, 0, 0, 0),
+        tpqSpendable: Long = 0,
+        tpqPending: Long = 0,
+        unshieldedSpendable: Long = 0
     ) = SlipstreamWalletSummary(
-        accountBalances = arrayOf(accountBalance(uuid, sapling, orchard, unshielded, ironwood)),
+        accountBalances =
+            arrayOf(
+                accountBalance(
+                    uuid,
+                    sapling,
+                    orchard,
+                    unshielded,
+                    ironwood,
+                    tpqSpendable,
+                    tpqPending,
+                    unshieldedSpendable
+                )
+            ),
         chainTipHeight = 0,
         fullyScannedHeight = 0,
         scanProgress = null,

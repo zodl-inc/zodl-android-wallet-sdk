@@ -1,4 +1,5 @@
 # Changelog
+
 All notable changes to this library will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
@@ -16,6 +17,761 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   intervals of the stop (120 s at the 75 s block spacing), and `false` again after a restart that follows a longer
   stop, until the new run fetches the tip. With the lightwalletd processor it turns `true` on the first fetch of
   the latest block height and stays `true`.
+- `OrchardMigrationSdk.proposeImmediateMigration(source, destination)`: proposes an immediate send-max move of the
+  account's funds to its own Ironwood receiver, from Orchard or, newly, from Sapling. The Sapling proposal is one
+  transaction; create it with the account's seed, like an ordinary send. Other implementations keep compiling; by
+  default only Orchard to Ironwood is supported.
+- `OrchardMigrationSdk.proposeImmediateMigration(source, destination, requireTor)`: with `requireTor = true`, the
+  transaction created from the proposal is sent only over Tor, even with Tor disabled globally, including automatic
+  retries and after restarts. Sapling parameters downloaded to create it, or to prove its PCZT with
+  `addProofsToPczt`, are fetched over Tor too. If Tor cannot be
+  set up or used, the download or submission fails; there is no direct fallback. If creating such a transaction is
+  interrupted, retries of transactions without a submit plan may also require Tor for up to 24 hours. Other
+  implementations keep compiling; by default `requireTor = true` throws `UnsupportedOperationException`.
+- `Synchronizer.hasPendingMigration(accountUuid)`: whether the account has a migration transaction, created or
+  broadcast by this installation, that is neither mined nor expired. The flow fails when that cannot be determined;
+  other implementations keep compiling and by default always fail with `UnsupportedOperationException`.
+
+### Changed
+- `TransactionEncoderException` has a new subclass, `ImmediateMigrationUnsupportedPoolsException`: exhaustive `when`
+  stops compiling until the new case is handled.
+
+### Fixed
+- `OrchardMigrationSdk`: with `NetworkPrivacyOptions.useTor`, a migration transaction is no longer sent directly when
+  the migration's Tor client fails to start. Nothing is sent, and the attempt returns
+  `TransferResult.NetworkError(retryable = true, isTorFailure = true)`.
+
+## [9.0.0] - 2026-12-18
+
+### Added
+- `Zip317.marginalFee(network, targetHeight)` and `Zip317.minimumFee(network, targetHeight)`: the ZIP 317 marginal
+  and minimum fee for a transaction expected to be mined at `targetHeight` on `network`, from librustzcash. For a
+  transaction built now, pass the block after the chain tip. They follow the ZIP 2009 fee reduction.
+- `Zip317.tpqCoinSpendFee(network, targetHeight)`: the ZIP 317 fee of a transaction that spends one post-quantum
+  transparent coin with a single-key body in full to one transparent address, from librustzcash's own PQ input size
+  and fee rule: 53 logical actions before NU8, so 265,000 zatoshi before the ZIP 2009 fee reduction and 53,000 from
+  it, and 10 logical actions (10,000 zatoshi) from the NU8 activation height, where ZIP 317 Revision 3 counts a PQ
+  input byte as one fifth of a legacy input byte. A shielded destination or shielded change costs more and is not
+  priced. It fails like `Zip317.marginalFee(network, targetHeight)`.
+- `Zip317.graceActions()`: the ZIP 317 grace actions (2), the logical actions the minimum fee covers, from
+  librustzcash. It is the same at every height and on every network, so it takes no arguments. A `suspend` function,
+  safe to call from any dispatcher including the main one. `Zip317.minimumFee(network, targetHeight)` is the marginal
+  fee at that height times it.
+- Post-quantum (PQ) transparent migration on `Synchronizer`: `getTPQAddress(account)` (nullable) and
+  `proposeTPQMigration(account, sources)`, which moves funds of an account to its own PQ transparent address in one
+  transaction. `sources` maps each pool to `TPQDraw.All` or `TPQDraw.Amount`; submit the returned `Proposal` with
+  `createProposedTransactions` (no hardware-wallet path). Both have defaults, so other `Synchronizer`
+  implementations keep compiling; the default of `proposeTPQMigration` throws
+  `TransactionEncoderException.TPQMigrationNotActiveException`. `SdkSynchronizer` builds the move with librustzcash
+  (https://github.com/zcash/librustzcash/pull/3679) while it is available for the account (`getQuantumSafeConditions`
+  all hold and the receivers are provisioned): one version 7 transaction that pays the account's post-quantum receiver
+  at index 0, with the fee taken from that payment and the change of a partial shielded move in Ironwood. `TPQDraw.All`
+  moves everything spendable in its pool. Submit it with `createProposedTransactions(proposal, account, seed)`, which
+  derives the account's keys from the seed. Refusals arrive as the documented `TransactionEncoderException`s;
+  `ProposalSyncRequiredException` also while the account's balance is not known yet, `ProposalTooLargeException` for a
+  move whose transaction would not fit in a block, and any other failure as `ProposalFromParametersException`. The
+  transparent pool offers only its confirmed, unlocked and mature funds to the move. `SlipstreamSynchronizer` builds it the same
+  way (see the entry under Changed).
+  `docs/pq-core-dependencies.md` lists what core must deliver.
+- `Synchronizer.getQuantumSafeConditions(account)` returns `QuantumSafeConditions` (`isSeedAccount`,
+  `isUpgradeActive` and `allHold`): whether the account is derived from the wallet's seed and whether NU8 is active at
+  the block after the wallet's chain tip (`false` before the wallet has scanned), as the wallet reports them. Mainnet
+  is gated by NU8 alone, like every other network. The move to the PQ address is available only while both hold and the receivers are provisioned. It throws
+  `RustLayerException.QuantumSafeConditionsException` for an account the wallet does not know or a wallet that cannot
+  be read, and `SlipstreamSynchronizer` throws `SlipstreamNotReadyException` when its wallet database never became
+  ready. `QuantumSafeConditions` has a public constructor, so tests and app-side simulators can build one.
+- `Synchronizer.provisionTPQReceivers(account, seed: FirstClassByteArray)` stores the account's post-quantum receivers,
+  derived under ZIP 333 from the seed the account came from; `getTPQAddress` needs it to have run first.
+  Calling it again is harmless, and the receivers are stored atomically: a failed call stores nothing. The seed is not
+  kept; do not log it either: `FirstClassByteArray.toString()` prints every byte as hex. While the move is not
+  available for the account (`getQuantumSafeConditions` does not all hold), `getTPQAddress` answers `null` and `provisionTPQReceivers` throws
+  `TransactionEncoderException.TPQMigrationNotActiveException`. `SlipstreamSynchronizer` does the same. Once the move is available,
+  `provisionTPQReceivers` throws `RustLayerException.ProvisionTPQReceiversException` for a seed the account was not
+  derived from or a wallet failure, and `getTPQAddress`, declared
+  `@Throws(RustLayerException.GetAddressException::class)`, throws `GetAddressException` for a wallet failure.
+  `getQuantumSafeConditions` and `provisionTPQReceivers` have defaults that throw `TPQMigrationNotActiveException`, so
+  other `Synchronizer` implementations keep compiling.
+- `Synchronizer.getTPQMoveFee(account, sources: Map<TransactionPool, TPQDraw>): Zatoshi` returns the fee
+  `proposeTPQMigration` would charge for the same sources and amounts, without building a proposal, also for amounts
+  below that fee. It can differ between pools and amounts, so price exactly what the app shows or proposes. `sources`
+  is checked, and the call throws, like `proposeTPQMigration`, except for an amount below the fee. The default throws
+  `TransactionEncoderException.TPQMigrationNotActiveException`. `SdkSynchronizer` and `SlipstreamSynchronizer` price the
+  move with librustzcash while it is available for the account.
+- `AccountBalance.tpq` (`TPQBalance`), `TransactionOverview.tpqReceived`,
+  `Proposal.amountDrawnFrom(pool)` and `Proposal.changeAmount()`. The new constructor parameters default, so existing
+  calls keep compiling.
+- `AccountBalance.unshieldedSpendable` (nullable): the confirmed, unlocked and mature part of `unshielded`, the most a
+  Quantum Safe move can draw from the transparent pool. Size the transparent source of a move from it, not from
+  `unshielded`, which counts unconfirmed and immature coins too. It is `null` while not known (a balance built without
+  it, a Slipstream wallet that is recovering or whose chain tip is not verified yet), and a move that draws from the
+  transparent pool then fails with `TransactionEncoderException.ProposalSyncRequiredException` instead of
+  `TPQMigrationNothingSelectedException`. `SdkSynchronizer` and `SlipstreamSynchronizer` fill it. The constructor
+  parameter defaults to `null`, so existing calls keep compiling.
+- `ZcashNetwork.nu8ActivationHeight`, read from the consensus rules of the linked librustzcash: 3,685,000 on
+  mainnet and 4,726,000 on testnet, and null on a custom network or while the native library is not loaded. It is a property, not a constructor parameter, so the constructor keeps its four parameters. Also
+  `ZcashNetwork.NU8_CONSENSUS_BRANCH_ID`.
+- `Synchronizer.supportsTPQSpending`: the hook for the warning before a payment spends PQ transparent funds. It is
+  `true` for `SdkSynchronizer` and `SlipstreamSynchronizer` (see the PQ spending entry under Changed) and `false` by
+  default. For a payment proposal of an account derived from the seed,
+  `Proposal.amountDrawnFrom(TransactionPool.TRANSPARENT)` is its post-quantum draw.
+- `TransactionEncoderException.SeedMismatchException`, `AccountNotSeedDerivedException`,
+  `TPQSpendingKeyUnavailableException` and `TPQSigningFailedException`: the typed failures of
+  `createProposedTransactions(proposal, account, seed)` when the seed is not the account's (also for a Ledger or
+  Keystone account, which records the hardware wallet's seed), the account records no derivation from a seed (a
+  view-only account), a post-quantum coin of the proposal has no key the seed derives, or the post-quantum signer
+  fails. None of them carries the seed. `SlipstreamSynchronizer` and its `Broadcaster` throw the same typed
+  exceptions.
+- `TransactionEncoderException.TPQMigration*Exception` for the typed failures of a PQ migration proposal.
+- `WalletAddress.TPQ` wraps an encoded post-quantum transparent address (not validated yet).
+- `RustLayerException.SingleUseAddressGapLimitReachedException`: `Synchronizer.getSingleUseTransparentAddress` throws
+  it when the account has reached its gap limit of single-use addresses, so the app can tell the user to wait for
+  earlier deposits to confirm. Every other failure of that call keeps `RustLayerException.GetAddressException`
+  (`SlipstreamSynchronizer` keeps the backend's own exception for those, as before).
+- `TransactionEncoderException.ProposalInvalidAmountException`: a proposal whose payment to a post-quantum receiver is
+  below the smallest amount such an output may carry (57 zatoshis, the ZIP 273 relay dust threshold) fails with it,
+  and so does a zero payment to a recipient paid only through a transparent output, which consensus forbids (that
+  one used to fail with the generic proposal exception). Thrown by `proposeTransfer`, `proposeSendMax` and
+  `proposeFulfillingPaymentUri`. Neither the amount nor the recipient is in the message.
+- `Synchronizer.isTPQAddress(address)`: `true` when the wallet pays `address` through a post-quantum
+  (ZIP 333) output, that is a unified address for the synchronizer's network with a post-quantum P2SH receiver and
+  neither an Orchard nor a Sapling receiver (an address that also has an Orchard receiver is paid to Orchard, or
+  Ironwood once it is active). It is a pure check of the address, does not throw for text that is not an address
+  (it returns `false`), and leaves `validateAddress` unchanged: such an address is still `AddressType.Unified`. A
+  payment to it is a post-quantum output in a version 7 transaction once NU8 is active, cannot carry a memo, must be
+  at least 57 zatoshis, and cannot be made from a Ledger or Keystone account yet
+  (https://github.com/zcash/librustzcash/issues/3540). The interface default returns `false` so other
+  implementations keep compiling.
+- `Synchronizer.canReceiveMemo(address)`: `true` when a payment to `address` can carry a memo, by the rule
+  librustzcash applies when it refuses one (`ZcashAddress::can_receive_memo`): a Sapling address, or a unified address
+  for the synchronizer's network with a Sapling or an Orchard receiver. A unified address whose receivers are all
+  transparent, post-quantum or of an unknown type cannot, so a revision 2 transparent-only `tu…` address is refused a
+  memo although `isTPQAddress` returns `false` for it; decide whether to offer a memo with this check. It is
+  a pure check of the address and does not throw for text that is not an address for the network (it returns
+  `false`). `SdkSynchronizer` and `SlipstreamSynchronizer` answer from the Rust backend, and the interface default returns `true` so other implementations keep compiling.
+- `MigrationPlanStaleException`: committing a previewed Orchard to Ironwood migration plan that no longer matches the
+  wallet's notes, the fee in effect at the commit height (as across the ZIP 2009 fee reduction) or the build height
+  throws it from `submitNoteSplit`, `signAndStoreMigrationSchedule`, `createUnsignedNoteSplitPczt`,
+  `createUnsignedTransferPczts` and `createUnsignedPreparationPczts`. Nothing is signed or stored; propose again.
+  Its message still contains `StalePlan` (the native failure text follows a fixed lead-in), so callers that match
+  on the message keep working.
+- `LedgerSiblingAccount(accountUuid, zip32AccountIndex)` (package `cash.z.ecc.android.sdk.ledger`): another account of
+  the same Ledger device in the wallet, passed as `siblingAccounts` to `Synchronizer.signPcztWithLedger`. An output
+  paying one of them is shown on the device as that account rather than as an address. The SDK reads each account's
+  viewing key from the wallet; an account that is not in the wallet, is not tagged `Account.LEDGER_KEY_SOURCE`, has
+  no Orchard key, or has an index above 100 fails the call with `LedgerException.InvalidInput` before any device I/O.
+  The signing account is ignored if listed.
+- `LedgerAppVersion.supportsUserAddressExtension` (Zcash app 3.11.0 or later: the device can show the whole unified
+  address the user entered) and `LedgerAppVersion.supportsAccountExtension` (3.10.0 or later: the device can show an
+  output paying another account of the same device as that account). `LedgerDevice.appVersion()` and
+  `LedgerAccountPairing.appVersion` report them. Both are true for every app the SDK pairs with, which is 3.12.0 or
+  later.
+- [MOB-3000] `LedgerDevice.expectedTransparentAddress(ufvk, network)`: the transparent address a Ledger shows next to
+  the unified address when `displayUnifiedAddress` is called with `transparentAddressIndex = 0`, which is the
+  account's external P2PKH address at child index 0. It throws `LedgerException.InvalidInput` for a key that does
+  not decode for the network, and for a key that is not exactly an Orchard item and a P2PKH item, the shape the Zcash
+  app always exports: a key with a Sapling, P2SH or unknown item, or without its P2PKH or Orchard item, did not come
+  from the app as it is, and must end the pairing rather than be shown in part. Show it next to
+  `expectedUnifiedAddress` for the user to compare: the device's reply carries only the unified address, so for an
+  account other than account 0, only that comparison ties the key's transparent component to the device.
+- `SlipstreamOhttpEnvelopeStateException` (experimental, `com.zodl.slipstream`): a Slipstream sync failure
+  dispatched to `onProcessorErrorHandler` while the network's version 2 OHTTP anti-rollback state fails
+  (`UNREADABLE`, `OTHER_NETWORK` or `STORAGE_FAILED`, as `Ohttp.envelopeV2State` reads it at the failure) is this
+  subclass of `SlipstreamSyncException`, with the network (`isTestnet`) and the `state`, so that the app can offer
+  `Ohttp.resetUnreadableEnvelopeV2State` (for `UNREADABLE`) and start the sync again, instead of polling the state
+  itself. The attribution is by the state at the failure, not by a recorded error: a storage that reads but cannot
+  be written, and failures within the verification budget's window after a repair (up to 10 minutes), read `READY`
+  and stay generic. Every other failure is the generic `SlipstreamSyncException` as before, and a handler that checks
+  only for `SlipstreamSyncException` keeps working. `SlipstreamSyncException` is now `open` (to the SDK; its other
+  constructor is internal); its public constructor is unchanged.
+- Post-quantum OHTTP (experimental; `zodl-ohttp-client` 2.7.0). A key configuration
+  that offers the hybrid suite MLKEM1024-P384 is sealed under it; one without it is read and sealed exactly as
+  before (the same 33-byte key, the same bytes on the wire). `OhttpVerifiedKey.key` is longer for a hybrid key and
+  `OhttpVerifiedKey.suite`, `OhttpSealedRequest.suite` name the suite; `OhttpCodec.encapsulate` takes the suite of
+  the call's first attempt (`pinnedSuite`, default unpinned), so that the retry after a freshness refusal is never
+  sealed under another suite. Hybrid requests take a context from a per-process pool of up to 16 sender contexts
+  per network, prepared ahead on low-priority background threads (dropped on a key change, never used after 5
+  minutes by the monotonic or the wall clock, never persisted; inline sealing when the pool is empty): `Ohttp.warmSenderPool()`, `Ohttp.clearSenderPool()` and
+  `Ohttp.senderPoolStats()` (counts only). Optional post-quantum values of `OhttpNetworkConfiguration`:
+  `signingPublicKeyV2Ed25519`, `signingPublicKeyPq` (and the successor pair `signingPublicKeyV2Ed25519Next`,
+  `signingPublicKeyPqNext`), `minSigningGeneration`, `pqFloor` (`none` or `pq1`) and `relayWeightsPublicKeyPq`. The version 2 key-configuration envelope (Ed25519 and SLH-DSA-SHA2-256s, with an
+  anti-rollback state) is off by default: `OhttpConfiguration.envelopeV2StateDirectory` (an app-private directory)
+  and a network's version 2 keys turn it on for that network, which then fetches and accepts only the version 2
+  envelope (never the version 1 one, from the relay or DNS) and seals under the higher of its `pqFloor` and the
+  floor the envelope signs (`pq1`: only the hybrid suite). This covers every OHTTP route of the process: the SDK's
+  own transport (the light client calls through the gateway and their key fetches) and, in libraries built with
+  the sync engine, the routes the engine makes on its own (the Slipstream sync, OHTTP over Tor, voting, the
+  third-party host list refresh), which read the version 2 envelope through the SDK's own verifier of the network
+  (one anti-rollback state, one verification budget); an engine route that cannot get the verifier fails instead
+  of reading the version 1 envelope. In those libraries the post-quantum settings are set for the rest of the
+  process once the configuration is installed, as the base configuration is: different ones are refused with
+  `IllegalStateException`. The keys
+  and the floor are typed (`OhttpEnvelopeV2Ed25519Key`, `OhttpEnvelopeV2SlhDsaKey`,
+  `OhttpRelayWeightsMlDsaKey`, `OhttpPqFloor`; the form of a key is checked by the native library when the
+  configuration is installed), and the suite of a key or a sealing is an `OhttpSuite`.
+  A failure of the version 2 envelope's anti-rollback state (it cannot be read or written) ends a key fetch at
+  its first source with an `OhttpEnvelopeStateException`: no other relay and no DNS resolver is asked, since only
+  the app can repair the state. The sync engine meets the same failure as a sync error (its session retries the
+  pass by itself). `Ohttp.envelopeV2State(isTestnet)` tells the state's condition, the same for both
+  (`OhttpEnvelopeV2State`: `OFF`, `READY`, `UNREADABLE`, `OTHER_NETWORK`, `STORAGE_FAILED`), and
+  `Ohttp.resetUnreadableEnvelopeV2State(isTestnet)` repairs an `UNREADABLE` state by removing it (never a readable
+  state, one of the other network, or a storage that fails; returns whether it removed it): what the state recorded
+  is dropped and the release's compiled floors apply alone until the next envelope is accepted, and the network's
+  next request fetches the envelope afresh (an engine client created before the repair may keep reporting the
+  failure until its session restarts or for up to 10 minutes; for up to 10 minutes a fetch may still be refused for the verification
+  budget the failures used). `envelopeV2State` reads the state; it does not record errors (a storage that reads but
+  cannot be written shows `READY`).
+  Sender-context pool policy: up to 16 contexts per network, filled after Ohttp.warmSenderPool() (the app's
+  foreground; a sync start calls it) and refilled only when a request asks it for one, at most 2 fill
+  threads on devices of up to 4 cores (else 4), contexts older than 5 minutes (monotonic or wall clock) never
+  used and dropped at the next take, refill, stats or clear, and dropped at once on a key change;
+  Ohttp.clearSenderPool() (the app's background) empties it and stops refilling, also a refill that is running, and
+  empties the sync engine's pool of the same kind (it fills again at its next key load or request). The version 2
+  envelope is also read from DNS (its manifest and parts, through the same verifier, budget and
+  anti-rollback state); the version 1 DNS record is never read for such a network. The key
+  configuration read cap is 96 KiB (the version 2 envelope's limit). Ohttp.configure refuses, naming the field:
+  `pqFloor` `pq1` on a network without the version 2 envelope on; version 2 keys without
+  `envelopeV2StateDirectory`; an empty or relative `envelopeV2StateDirectory`; a negative `minSigningGeneration`,
+  one above 0 without version 2 keys, or one above the highest configured signing generation. `pqFloor` and the
+  keys are compared trimmed and ignoring case. When the base configuration is refused after the post-quantum
+  settings were accepted, the post-quantum settings are reset, so that neither stays installed alone. The new API
+  is `@ExperimentalPostQuantumOhttp` (opt-in, also on the constructors that take the post-quantum values; the
+  constructors without them need none); the sealing benchmark entry point exists in debug and test builds only.
+- Relay weights version 2 (experimental, with the version 2 envelope): with a network's
+  `relayWeightsPublicKeyPq` (and its `relayWeightsPublicKey`, the Ed25519 half), the relays' shares and per-relay
+  exclusions come from the version 2 relay weights object the version 2 envelope carries (policy version 2), signed
+  with Ed25519 and ML-DSA-87 and checked on its own; a version 1 block is then never taken. An excluded relay gets
+  no post and no key fetch (`OhttpCodec.relayPermitted`, checked immediately before each). The newest object and
+  the rollback floor are kept in `<envelopeV2StateDirectory>/ohttp-relay-weights-v2-<network>.bin` (mode 0600, one
+  writer per process) across restarts, so an older object is refused after a restart too. A key that is empty,
+  malformed or unusable (no `relayWeightsPublicKey`) leaves the network on version 1 relay weights, logged by name,
+  never a configuration error; a state file that cannot be opened, read or written is logged and the state is kept
+  in memory (no lockout).
+
+- `Ohttp.engineSealStatsJson()` and `Ohttp.resetEngineSealStats()` (experimental): the sync engine's sealing
+  statistics as one JSON object (seals per suite, pool hits and misses, a sealing latency histogram, burst sizes;
+  counts and durations only, no request, host, key or transaction data), and their restart, for an on-device
+  measurement of a sync burst. Only libraries built with the OHTTP trace feature (QA and E2E builds) carry them;
+  anywhere else they return null and false.
+
+### Deprecated
+- `Zip317.marginalFee()` without arguments. It keeps returning 5,000 zatoshi, the marginal fee before ZIP 2009,
+  which is more than transactions pay now. Use `Zip317.marginalFee(network, targetHeight)`.
+
+### Changed
+- Transfer, send-max, shielding and PQ move proposals are bounded by librustzcash's relay limit of 320,000 bytes
+  (`MaxTransactionSize::default()`, ZIP 273) when proposed, not only by the block size. A proposal the mempool would
+  refuse is now rejected as too large before the user confirms. The PQ move also lets librustzcash reselect its sources
+  within that limit. The Orchard to Ironwood migration keeps the block size.
+- An Orchard to Ironwood migration sweep that would not fit in a block, because it spends too many notes or, from NU7,
+  exceeds a ZIP 218 shielded action limit, is now reported as `TransactionEncoderException.ProposalTooLargeException`,
+  as an ordinary send is: by `Synchronizer.proposeOrchardToIronwoodMigration` (`SdkSynchronizer` and
+  `SlipstreamSynchronizer`) instead of `ProposalFromParametersException`, and by
+  `OrchardMigrationSdk.proposeImmediateMigration` instead of the backend's untyped exception. Every other failure of
+  either sweep is reported as before.
+- Builds on the librustzcash crates published on crates.io (zcash_client_backend 0.26.0, zcash_client_sqlite 0.24.0);
+  the native library no longer patches any librustzcash crate from a git revision. pczt 0.11.0, zcash_pool_migration
+  0.3.0, zcash_primitives 0.32.1, zcash_keys 0.18.1, zcash_protocol 0.12.1, zcash_transparent 0.13.1 and
+  zcash_address 0.15.1 come from the same releases. A stricter `sizeBound` is applied as before.
+- `zodl-slipstream` is pinned at the merge commit of its 0.9.0 release (tag
+  `zodl_slipstream-0.9.0`), and `pczt_ledger` at the merge commit of its 0.26.0 move (pczt-ledger pull request #42,
+  https://github.com/zodl-inc/pczt-ledger/pull/42). The Slipstream engine reads a lightwalletd `GetLightdInfo` reply
+  of `Unimplemented` as "no PQ support", as zcash_client_backend 0.26.0 does, instead of failing the transparent
+  refresh with a retried transport error.
+- `zodl-slipstream` now comes from the public repository's release tag `zodl_slipstream-0.9.0` (the same commit), so
+  no SSH key is needed for it, and the `pczt_ledger` and `ur-registry` pins match the iOS SDK (same code).
+- **Breaking: `Synchronizer.createProposedTransactions` and `Broadcaster.createProposedTransactions` take the account
+  and the wallet's seed instead of a `UnifiedSpendingKey`:** `createProposedTransactions(proposal, account, seed:
+  FirstClassByteArray, ovkPolicy, sizeBound)`. The overload taking a `UnifiedSpendingKey` is removed, so this breaks
+  source and binary compatibility for callers and for implementers of either interface. The SDK derives the account's
+  spending key from the seed at the ZIP 32 account index the wallet records for `account`, and signs the account's
+  post-quantum (ZIP 333) transparent coins with keys derived from the same seed (librustzcash
+  `SpendingKeys::with_pq_signer`, https://github.com/zcash/librustzcash/pull/3673). Pass the seed the account was
+  derived from; it is copied for the call and the copy is wiped afterwards, and it never reaches a log or an
+  exception. Do not log it either: `FirstClassByteArray.toString()` prints every byte as hex. A hardware-wallet
+  (Ledger, Keystone) or view-only account has no seed, so it keeps building its transactions through a PCZT. The
+  incubator's `Synchronizer.send(spendingKey, account, send)` takes the seed the same way:
+  `send(seed, account, send)`.
+- Payments proposed by `SdkSynchronizer` and `SlipstreamSynchronizer` for an account derived from the wallet's seed
+  may now spend the account's post-quantum transparent coins after its shielded funds
+  (`TransparentSpendPolicy::any_account_pq_receiver`), so `supportsTPQSpending` is `true` for both. A proposal for a
+  hardware-wallet or view-only account never selects them. `proposeSendMax` still spends shielded funds only.
+  librustzcash now provisions the post-quantum receivers itself, and registers the spending key of each: when an
+  account is created from the seed, and whenever the wallet database is opened with the seed, on every network
+  (`SdkSynchronizer` and `SlipstreamSynchronizer` open it with the seed whenever their setup carries one), which also
+  registers the key of a stored receiver that has none, such as the receiver at index 0 an earlier build stored; a
+  failure there is logged and never stops the wallet opening. librustzcash requests no post-quantum history below
+  NU8, and the PQ address and the move stay unavailable until NU8 is active. `provisionTPQReceivers` runs the
+  same provisioning on demand, including the key of the receiver at index 0 that a wallet provisioned by an earlier
+  build of this SDK holds without it; until then those coins are not selected, so call it once after the update, for
+  example when the wallet is unlocked, if the wallet is not opened with the seed. It derives nothing when
+  nothing is missing, so calling it on every unlock is cheap. `createProposedTransactions(proposal, account, seed)`
+  no longer registers a missing key; it signs with every key the wallet registered for the account.
+  `proposeSendMax` and shielding never include post-quantum funds.
+- `SdkSynchronizer` and `SlipstreamSynchronizer` now fill `TransactionOverview.tpqReceived` from
+  librustzcash's `v_transactions.pq_received`: the value of the post-quantum transparent coins the transaction paid to
+  the account's own post-quantum receivers, so a move to post-quantum is no longer reported as an ordinary shielded
+  send. It is `null` for a transaction that paid none.
+- `TransactionPool` has a new `TPQ` value, so an exhaustive `when` over it needs a branch.
+- `RustLayerException` has new subclasses, `SingleUseAddressGapLimitReachedException`,
+  `QuantumSafeConditionsException` and `ProvisionTPQReceiversException`, so an exhaustive `when` over it stops
+  compiling until the new cases are handled.
+  Code that catches `GetAddressException` from `Synchronizer.getSingleUseTransparentAddress` no longer sees a reached
+  gap limit: catch the new exception for it.
+- **Breaking: `SlipstreamAccountBalance` (`com.zodl.slipstream.model`) has two new required `Long` parameters,
+  `tpqSpendable` and `tpqPending`,** the post-quantum transparent value the engine reports apart
+  from `unshielded`. They have no defaults, so code that constructs one must pass both; this breaks source and binary
+  compatibility for it.
+- **Breaking: `SlipstreamAccountBalance` (`com.zodl.slipstream.model`) has a new required last `Long` parameter,
+  `unshieldedSpendable`,** the confirmed, unlocked and mature part of `unshielded`. It has no default, so code that
+  constructs one must pass it.
+- The Rust backend builds on the librustzcash NU8 generation, from the crates.io releases named above, on the
+  released `orchard` 0.17.0, `sapling-crypto` 0.10.0 and `zcash_script` 0.7.1, with `zodl-slipstream` 0.9.0,
+  `pczt_ledger`, `zcash_voting`, `voting-circuits`, `voting-crypto-deps` and `zakura-wallet-lib` taken by
+  `[patch.crates-io]` git revisions built against the same releases (`backend-lib/Cargo.toml` is the source of truth
+  for the revisions). `zcash_client_sqlite` is built with its `pq-transparent` feature. While that patch block exists
+  this state must not be released. The librustzcash crates now carry ZIP 333 post-quantum transparent key derivation, which
+  `provisionTPQReceivers` uses. The move also brings:
+  - Four wallet database migrations from upstream, `address_reservation_expiry`, `transparent_utxo_queue_backfill`,
+    `pq_external_addresses` (the addresses table admits post-quantum receivers) and `pq_transparent_coins` (the
+    transparent outputs table admits post-quantum coins), run on the first open. Like the earlier one they are
+    irreversible: older builds can no longer open a database a build with them has opened.
+  - The wallet stores the coins paid to the account's post-quantum transparent receivers.
+    `SdkSynchronizer` and `SlipstreamSynchronizer` report them in `AccountBalance.tpq` and leave them out of
+    `AccountBalance.unshielded`, so each coin counts once, as transparent and spendable funds, and never as funds to
+    shield: `proposeShielding` shields only the funds at P2PKH and P2SH receivers. The figures are librustzcash's, read
+    as a payment selects coins: a post-quantum coin counts as `tpq.spendable` once it has the confirmations
+    the default policy requires of it, no proposal locks it and the wallet holds the spending key of its receiver;
+    every other post-quantum coin counts as `tpq.pending`. A Quantum Safe move pays the account itself: its
+    transaction spends an output of the receiving account, so the coin it creates is change and becomes spendable at
+    the trusted count (3); only a coin received from someone else waits for the untrusted count (10). `SlipstreamSynchronizer`
+    moves the spendable part to pending while the chain tip is stale, as it does for the shielded pools. A post-quantum coin
+    below the marginal fee is in neither. Proposals for sends (`proposeTransfer`, `proposeSendMax`,
+    `proposeFulfillingPaymentUri`) do not spend post-quantum coins, so a send that needs them fails with insufficient
+    funds.
+  - UTXO fetches from lightwalletd cover only P2PKH and P2SH receivers. The history of a post-quantum receiver is
+    looked up with lightwalletd's `GetTaddressTransactions`, which is sent the Revision 2 unified address that holds
+    only that receiver (https://github.com/zcash/librustzcash/pull/3669), so the wallet finds the coins paid to it.
+    Each lookup covers the unchecked blocks from NU8 activation, or from where the receiver was last checked, to the
+    chain tip, as librustzcash requests them (https://github.com/zcash/librustzcash/pull/3735); nothing is asked below
+    NU8 or on a network without it. Each lookup covers at most 121 blocks of that range and is recorded before the
+    next one starts; a sync cycle goes on with the receiver's next pending range until its history reaches the tip,
+    a lookup fails, or 500 lookups ran, and the next cycle resumes from there. A response is bounded as Slipstream bounds it: no transaction larger than a
+    block, at most one full block of bytes for each block of the range, each transaction counted as at least 20
+    bytes, and at most 12,100 transactions for a range of more than one block (a single block has no count limit). A
+    response past the count limit is dropped as it arrives and the first half of the range is asked for instead,
+    until a response fits; a response past a byte limit is a failed lookup that records nothing. The response is stored in block order, a funding transaction before its spends in
+    the same block, and only then is the range recorded as checked, so the next sync cycle asks for the blocks after
+    it. The server learns each receiver it is asked about. A
+    server that cannot answer a post-quantum lookup, such as one without post-quantum support, records nothing and
+    does not fail the sync; the same range is asked again in the next cycle. The SDK's lightwalletd bindings do not
+    have `LightdInfo.pqTransparentSupport` yet, so the SDK does not ask the server first. `SlipstreamSynchronizer`
+    does not look up post-quantum history yet.
+  - Single-use (swap) transparent addresses: a reservation never expires, because the deposit comes from outside the
+    wallet, and a paid address frees its place in the gap only after its payment has 100 confirmations.
+  - The same 100-confirmation rule applies to the ephemeral addresses of TEX sends, whose gap limit is 10. An 11th
+    TEX payment within about 100 blocks of the first now fails where it used to succeed once the earlier ones were
+    mined.
+  - From NU7 librustzcash refuses a transaction over a ZIP 218 shielded action limit of a block. Proposing one fails
+    with `TransactionEncoderException.ProposalTooLargeException`, as a transaction too large for a block does; creating
+    the transactions or a PCZT from one keeps its generic exception, with the reason that
+    `proposalTooLargeReason()` finds attached. librustzcash also checks the limits, and the block size, when
+    proposing a send-max or a move to the PQ address, so `proposeSendMax`, `proposeTPQMigration` and `getTPQMoveFee`
+    throw `ProposalTooLargeException` for one over a limit too, rather than failing only when its transaction is
+    created.
+  - Unified addresses whose only receiver is post-quantum: after NU8 a send and a Send Max to one are paid in a
+    version 7 transaction. Before NU8 both fail with
+    `TransactionEncoderException.ProposalUnsupportedRecipientException`. A payment below
+    the post-quantum dust threshold fails with `TransactionEncoderException.ProposalInvalidAmountException`.
+  - Creating a PCZT for a payment to a post-quantum receiver (Ledger, Keystone) fails with
+    `PcztException.CreatePcztFromProposalException`, whose message says a PCZT cannot pay a post-quantum receiver
+    yet. There is no typed exception or public accessor for this case; the message is the only signal. Hardware
+    wallets cannot carry post-quantum receivers until librustzcash's PCZT format can.
+  - The PCZT signer now takes the wallet's network and refuses a PCZT for another network, or one with an output
+    whose recorded `user_address` is not an address of that network. Applying a Keystone batch signature
+    (`OrchardMigrationSdk.applyKeystoneBatchSignatures`), the Ledger signing session and the shielded-voting
+    delegation signature check it; the Keystone batch passes the synchronizer's network.
+  - librustzcash now validates a PCZT when it reads it, and its PCZT roles refuse an invalid one. Every SDK call that
+    takes PCZT bytes (`redactPcztForSigner`, `pcztRequiresSaplingProofs`, `addProofsToPczt`,
+    `createTransactionFromPczt`, the PCZT transaction id, the Keystone batch and the Ledger signing session) fails
+    cleanly on an invalid PCZT, never with a crash. The Ledger session reports it as `InvalidInput`, not as a
+    malformed device reply.
+  - NU8 activates in the Rust layer on mainnet at height 3,685,000 and on testnet at 4,726,000, so transactions
+    targeting those heights or later are built for the NU8 consensus branch (`0x42E13092`).
+    `ZcashNetwork.nu8ActivationHeight` reads those heights from the Rust layer, so the post-quantum migration entry
+    points see NU8 as active from them. Mainnet is not gated separately: from the NU8 height the post-quantum
+    address, the move and the post-quantum history lookup are available on mainnet as on testnet. A running Orchard to Ironwood migration whose transactions were built for NU7 is interrupted at
+    the NU8 height on mainnet too (`MigrationAdvanceStep.InterruptedByNetworkUpgrade`), as it already was on testnet.
+  - From NU8, ZIP 317 Revision 3 weighs transparent inputs differently: a legacy input counts 160 bytes per logical
+    action instead of 150, a P2PKH input in a version 7 transaction is charged as 151 bytes, and a post-quantum input
+    byte counts as one fifth of a legacy byte. Fees of proposals with transparent inputs that target the NU8 height or
+    later change accordingly, and the transaction size estimate that `proposeTransfer`, `proposeSendMax` and the
+    other proposal calls check counts the version 7 framing.
+  - A new wallet database migration, `orchard_ironwood_migration_planned_state`. It is irreversible: once a build
+    with it has opened a wallet database, older builds can no longer open that database.
+  - All-uppercase Bech32 and Bech32m addresses and keys (Sapling, TEX, unified addresses and viewing keys, Sapling
+    keys) are accepted, as BIP 173, BIP 350, ZIP 173 and ZIP 320 require (upstream `e2755472f7`).
+  - From the NU8 height, on mainnet and testnet, ZIP 219 applies: the transaction builder refuses a transaction that
+    adds value to the Sapling pool (its Sapling outputs are worth more than its Sapling spends), for example a payment
+    to a Sapling address funded from Orchard or Ironwood. Creating such a transaction fails in the builder
+    (`SaplingPoolDeposit`). The rule was already in the builder; the NU8 heights are what turn it on.
+  - A Revision 0 unified address (`u1...`, `utest1...`) that holds a post-quantum P2SH receiver (ZIP 273 typecode
+    `0x04`) next to an Orchard receiver now decodes, as ZIP 273 now requires of a consumer (upstream `38232e227`), so
+    address validation reports it as a valid unified address. One that holds the PQ P2SH receiver next to a P2PKH,
+    P2SH or Sapling receiver, or without an Orchard receiver, is still rejected.
+- Fees: proposals and the Orchard to Ironwood migration engine now use the height-based ZIP 317 fee from upstream.
+  The ZIP 2009 reduction (mainnet 3,590,000, testnet 4,465,026, both already passed) makes sends and migrations pay
+  1,000 zatoshi per logical action instead of 5,000.
+- Fees: the SDK's own fee values follow the same height-based ZIP 317 fee instead of a fixed 5,000 zatoshi per
+  logical action. `MigrationSdk.migrationDustThresholdZatoshi()` and `MigrationSdk.migratableOrchardTotal()` use the
+  marginal fee at the block after the wallet's chain tip, so the threshold is now 2,000 zatoshi instead of 10,000
+  and the total subtracts 1,000 zatoshi per note instead of 5,000. `migrationDustThresholdZatoshi()` now reads the
+  chain tip from the wallet database and fails while the wallet has none. `GiftCardRedeemer` reports a card as
+  redeemable when it holds more than the minimum fee at the block after the card wallet's chain tip (2,000 zatoshi
+  instead of 10,000). The claim reserve of `liberated_payment` in the Rust backend takes the claim height.
+- Migration transfers can now return Orchard change (upstream `orchard_change`), which adds one zero-value spend to
+  sign on Keystone.
+- Syncing rewinds and rescans on every scan continuity failure upstream reports, now including a block whose hash
+  differs from the one the wallet recorded and a batch that conflicts with the wallet's note commitment tree. The
+  Rust layer marks these failures with a `SCAN_CONTINUITY:` prefix; the older message texts are still recognised.
+- A scan continuity failure that persists after 10 immediate consecutive rewinds (the last reaching the 100-block
+  maximum reorg depth) now naps for the short poll interval before each further rewind instead of rewinding in a
+  hot loop. Sync keeps retrying and never fails because of continuity errors, so it recovers on its own once the
+  server serves consistent data again.
+- Upstream resolves an anchor only once every block up to the confirmation depth is scanned. The total transparent
+  balance and shielding no longer need one: the balance reads at the block after the chain tip, and shielding with
+  nothing to shield returns no proposal instead of failing. Proving a migration preparation transaction while the
+  wallet has no anchor yet is deferred to a later sweep instead of failing.
+- `ConsensusBranchId` has a new `NU8` value (`0x42E13092`), so `validateConsensusBranch` recognises NU8 on both
+  sides. An exhaustive `when` over `ConsensusBranchId` needs a branch for it. (8.2.1 added the same value on the 8.2
+  line.)
+- Ledger: the oldest Zcash app the SDK pairs with and signs with is 3.12.0, the first that accepts the NU8 consensus
+  branch (`0x42E13092`). Pairing (`LedgerDevice`) and `Synchronizer.signPcztWithLedger` refuse an older app with
+  `LedgerException.AppTooOld` before a transaction byte is sent; the wallet should ask the user to update the Zcash
+  app on the Ledger in Ledger Live. `LedgerAppVersion.supportsPczt` is false below 3.12.0. An app newer than 3.12.0,
+  the engine's firmware pin, is accepted and held to the pinned version's limits (`DeviceBounds::V3_12_0`), narrowed
+  to the extensions and consensus branches its version reports: it signs a transaction built for NU8 as 3.12.0 does,
+  reviews a memo the device shows as a hash (one with a line break or a non-ASCII character), and is told about the
+  device's other accounts. A memo the device would show as a hash is never refused as `AppTooOld` any more: every
+  app the SDK accepts reviews one, so if the engine refuses it, the refusal is `TransactionNotSignable`. An output
+  paying a unified address the user entered is shown on the device as that whole address. Signing fails before any
+  device I/O, with the new `LedgerException.UserAddressRefused`, when an output records an address the user entered
+  (as `createPcztFromProposal` records the address of each payment) that is not a Zcash address for the network, or
+  does not contain the receiver the output pays.
+- The Ledger engine (`pczt_ledger`) carries the firmware pin at Zcash app 3.12.0 from zodl-inc/pczt-ledger pull
+  request #34 (https://github.com/zodl-inc/pczt-ledger/pull/34), with the refusal of unreviewed zero-valued outputs,
+  at the revision `backend-lib/Cargo.toml` pins, built against the same librustzcash releases as the rest of the
+  backend. This revision is not released. With it,
+  `Synchronizer.signPcztWithLedger` refuses with `LedgerException.TransactionNotSignable`, before any device I/O:
+  - a transaction that moves value into the Orchard pool under NU6.3, NU7 or NU8, which close the pool to deposits;
+  - a zero-valued output to another address, because the app doesn't show it: from Zcash app 3.11.1 the device
+    signs such an output without showing it or its memo. This comes ahead of `OutputNotReviewable`, since no app
+    version shows one. Padding and zero-valued change are not affected.
+- `LedgerException` gains the subclasses `UserAddressRefused` and `OutputNotReviewable`: an exhaustive `when` over
+  `LedgerException` stops compiling until both are handled. Neither is restartable, and their `reason` names outputs,
+  never an address. `UserAddressRefused` means the transaction has to be built again. `OutputNotReviewable` means
+  the connected app version cannot review an output: it pays another account of the same device in a way only a
+  newer app can show, carries an output extension the app does not read, or the transaction names more of the
+  device's other accounts than the app accepts. When several rules are broken at once, the exception is chosen in this
+  order: `AppTooOld` (only when updating the app is all that stands in the way), `UserAddressRefused`,
+  `TransactionNotSignable` for a zero-valued output to another address, `OutputNotReviewable`, `InvalidInput` (an
+  account passed in `siblingAccounts` that is the account being spent), then `TransactionNotSignable`.
+- `Synchronizer.signPcztWithLedger(pczt, accountUuid, binding, transport, siblingAccounts, onProgress)` takes the new
+  `siblingAccounts: List<LedgerSiblingAccount> = emptyList()` before `onProgress`. Calls with named arguments or a
+  trailing `onProgress` lambda compile unchanged; a call passing `onProgress` as the fifth positional argument must
+  name it. Any `Synchronizer` implementation or test fake must add the parameter to its override.
+- `zcash-android-sdk-slipstream` now declares its `zcash-android-sdk` dependency as `api` instead of
+  `implementation`: it is on consumers' compile classpaths (Maven `compile` scope, the Gradle module metadata's API
+  variants), and with it that artifact's own API dependencies (`lightwallet-client`, `kotlinx-datetime`). The
+  Slipstream public API is written in their types (`SlipstreamSynchronizer` implements `Synchronizer`;
+  `BlockHeight`, `ZcashNetwork`; `lightwallet-client`'s `OhttpEnvelopeV2State` of
+  `SlipstreamOhttpEnvelopeStateException`), so an app that depends on the Slipstream artifact alone now compiles
+  against them without declaring the SDK artifact itself. No dependency is added or removed, and the native
+  backend stays a runtime dependency only.
+- The sync engine (`zodl-slipstream`) moves to the 0.9 line with its post-quantum client. With a network whose
+  relay URL is a relay list, the engine's own OHTTP routes now use every relay of the list as the SDK's transport
+  does (a relay drawn for each post, the key configuration fetched through each relay in turn, then DNS), where
+  they used only the first relay. An outer `400`/`422` no longer makes the engine fetch the key configuration and
+  send the request again: the request fails and the next one fetches the configuration afresh. Engine error and
+  log text no longer quotes text written by the relay. No call site changes.
+- TLS (libraries built with the sync engine): the native library now runs the sync engine's TLS on the aws-lc-rs
+  provider of rustls (non-FIPS), whose
+  TLS 1.3 handshakes offer the hybrid post-quantum key exchange X25519MLKEM768 first, with an X25519 share
+  alongside (a server without it completes in one round trip as before). The library installs this provider as
+  the process-wide rustls default when it loads, before any other TLS use (a provider installed earlier in the
+  process stays), so the TLS clients built on that default
+  (Arti's TLS to Tor relays among them) offer X25519MLKEM768 too. This concerns TLS only: the OHTTP suite still
+  follows the key configuration and the floor (above), certificate signatures stay classical, and trust anchors and
+  certificate checks are unchanged. Nothing to change at a call site. Native code that shares the process and builds its own rustls 0.23 client on the process-wide
+  default now gets this provider.
+- The native library is larger with the engine update, the aws-lc-rs cryptography included (stripped, per ABI): arm64-v8a +2.7 MiB, armeabi-v7a +1.5 MiB, x86 +2.2 MiB, x86_64 +3.6 MiB.
+- `SlipstreamSynchronizer` implements `getTPQAddress`, `provisionTPQReceivers`, `proposeTPQMigration` and
+  `getTPQMoveFee`, the way `SdkSynchronizer` does, on the backend's `getTPQAddress`, `provisionTPQReceivers`,
+  `proposeTPQMove` and `getTPQMoveFee`. It did not override them before, so an app that syncs through Slipstream got the
+  interface defaults: no PQ address, and `TPQMigrationNotActiveException` for the move. The Quantum Safe conditions
+  gate all four, and the move checks its sources against the account's balances before the
+  backend call. The mapping of the backend's `TPQMoveRejectedException` to the typed exceptions is shared by both
+  synchronizers.
+
+### Fixed
+- `TransactionSizeBound.forProvingMemory(availableBytes)` with a figure near `Long.MIN_VALUE`
+  returned the 75-action cap instead of the 16-action floor. Any figure at or below the 550 MiB
+  baseline, negative ones included, now gets `MIN_PROVING_ACTIONS`; the bound for every
+  non-negative figure is unchanged. The SDK applies no safety margin of its own: an app that wants
+  headroom for itself and the OS while proving takes it off the figure before passing it.
+- `Proposal.fromUnsafe` / `Proposal.fromByteArray` reject a corrupt proposal (one for which
+  `totalPaymentAmount()` would be negative) with an `IllegalArgumentException` that carries a fixed
+  message, whichever accessor would have reached the bad value first; before, the message was the
+  generic `Zatoshi` range error. The `Synchronizer` propose operations still report it as their
+  usual proposal exception (`ProposalFromParametersException`, `ProposalFromUriException` or
+  `ProposalShieldingException`) with the `IllegalArgumentException` as its cause. No call site
+  changes.
+- `Proposal.totalPaymentAmount()` is documented as what it computes: what the proposal's steps
+  spend from the wallet's own notes, minus the fee and minus the change that comes back to the
+  wallet (ZIP 320 ephemeral outputs, which a later step spends, are not change). For the proposals
+  the SDK creates this is what the proposal pays to its recipients, and zero for a shielding
+  proposal. The value returned does not change.
+- `proposeShielding` again shields a transparent address that holds only unconfirmed funds. It picked the addresses
+  to shield from by their spendable balance, which since zcash_client_sqlite 0.24 counts only funds with at least one
+  confirmation, so such an address never reached the threshold although shielding may spend unconfirmed funds. It now
+  compares the threshold with the funds a shielding transaction can spend at each address: unconfirmed funds
+  included, but not locked funds, immature coinbase outputs or outputs worth no more than the marginal fee.
+  `AccountBalance.unshielded` is unchanged.
+- `SlipstreamSynchronizer.proposeTPQMigration` and `getTPQMoveFee` checked a transparent source against the whole
+  unshielded balance, immature and unconfirmed coins included, which the move does not select. A `TPQDraw.All` from
+  the transparent pool of a wallet whose transparent coins are not spendable yet reached the backend instead of
+  failing with `TPQMigrationNothingSelectedException`. They now check it against the confirmed, unlocked and mature
+  coins, read from the backend's wallet summary, as `SdkSynchronizer` does; a failed read of that summary is
+  `ProposalSyncRequiredException`.
+- Submitting a transaction checked its consensus branch against the NU7 boundary only. Past the testnet NU8
+  activation every testnet send and migration broadcast was refused locally as built for the wrong branch, and a
+  stale NU7 transaction was let through. The check now compares the transaction's branch with the branch the Rust
+  layer's consensus rules give for the next block, so every network upgrade is covered. When that branch cannot be
+  read the check does not block the send. (8.2.1 carries the same fix for the 8.2 line.)
+- Before a v7 transaction is submitted, its expiry height is now read by librustzcash. Kotlin used to read it at the
+  v5/v6 offset, which in a v7 transaction (ZIP 248, no lock time in the header) holds body bytes, so some v7 sends
+  were refused as expired (-9102) and others were let through. The submission check now hands the raw transaction to
+  the Rust layer, which parses it with `zcash_primitives` and judges both its consensus branch and its expiry height
+  against the next block; a transaction it cannot parse is still never refused.
+- The Orchard to Ironwood migration's upgrade gate now judges a run against the network upgrade the next block is
+  in (NU8 too, not only NU7): a possibly sent NU7 transaction waits for the scan to reach the block before NU8, and
+  `InterruptedByNetworkUpgrade` reports that upgrade's activation height. A transfer scheduled past a later
+  upgrade's activation, and so built for that upgrade's branch, no longer interrupts the run before the upgrade.
+- `LedgerSigningProgress.AwaitingReviewOnDevice` is reported only for the transaction review. From Zcash app 3.11.x
+  the device also waits for the user to check another account of the device that an output pays, mid-stream, and that
+  wait no longer reports the review.
+
+## [8.3.0] - 2026-12-08
+
+### Changed
+- `OhttpHttpClient` now also strips an `x-api-key` header from requests to `near.zodl.com` and `cmc.zodl.com`, as it
+  does for `swapkit.zodl.com`: the gateway injects those hosts' credentials itself.
+- `OhttpHttpClient` matches the mapped third-party hosts (`api.swapkit.dev`, `1click.chaindefuser.com`,
+  `pro-api.coinmarketcap.com`, `api.flexa.co`, `voting.valargroup.dev` and their aliases) case-insensitively, so a
+  URL such as `https://API.swapkit.dev/...` is routed to its alias too.
+
+### Added
+- `OhttpHttpClient` routes `api.swapkit.dev` through the gateway alias `swapkit.zodl.com` (also accepted directly).
+  The gateway adds SwapKit's credentials, so `x-api-key` and `Authorization` headers to the alias are stripped. The
+  alias is mainnet only: a testnet client's `canHandle` returns false for it, and `execute` refuses it with
+  `OhttpUnsupportedHostException` before anything is sent. Its traffic counts under the `SWAPS` health scope.
+- Coinbase Onramp ("Buy ZEC"), behind the opt-in `@ExperimentalCoinbaseOnrampApi` (package
+  `cash.z.ecc.android.sdk.onramp`). `Synchronizer.createCoinbaseOnrampBuyRequest(account, usk, preset, previous)` takes
+  an external transparent address of the account and signs the gateway's fixed session message with that address's key; it
+  returns an opaque `CoinbaseOnrampBuyRequest` (its `new` and `bodyText` are for `Synchronizer` implementations only,
+  behind `@InternalCoinbaseOnrampApi`). `CoinbaseOnramp(client, aliasHost)` sends it through OHTTP only
+  (`requestBuySession`, returning a `CoinbaseOnrampSession` whose `url` is always under `https://pay.coinbase.com/`)
+  and reads `availability()` (the countries where buying is offered, empty when switched off). Failures are
+  `CoinbaseOnrampException` subclasses; `InvalidSignature` usually means the device clock is off. Passing the
+  account's last request as `previous` uses its address again while it has received no funds, so failed or
+  abandoned attempts take no new address; otherwise a request takes the next transparent address within the gap
+  limit. `OhttpHttpClient.executeForInjectedAlias` (opt-in `@InternalOhttpApi`) sends a request to a gateway alias
+  the app injected at build time, which the client's own host list does not name; only through the gateway. Privacy: the gateway learns the address and the
+  optional preset amount, not the device IP; Coinbase learns the address with the user's identity, IP and payment
+  method, and the bought ZEC arrives transparent. `Synchronizer.createCoinbaseOnrampBuyRequest` has a default
+  implementation that throws `UnsupportedOperationException`, so custom implementations keep compiling.
+
+## [8.2.1] - 2026-12-15
+
+### Added
+- `ConsensusBranchId.NU8` (`0x42E13092`), so `validateConsensusBranch` and the server checks recognise the NU8
+  consensus branch. An exhaustive `when` over `ConsensusBranchId` needs a branch for it.
+
+### Changed
+- NU8 backport. The Rust backend builds on the librustzcash NU8 backport (revision `bfb6f9e6`, on top of the
+  `9a3ffd33` zcash_client_backend 0.25 and Arti 0.44 revision; crate versions unchanged). It adds the NU8 network
+  upgrade and consensus branch, which activates on mainnet at height 3,685,000 and on testnet at 4,726,000. Without
+  it an 8.2.0 wallet stops syncing at activation (the server reports a branch the SDK does not know) and builds
+  sends for the wrong branch. `pczt_ledger`, `zcash_voting`, `voting-circuits`, `voting-crypto-deps` and
+  `zakura-wallet-lib` are taken from their NU8 backport revisions by `[patch.crates-io]`.
+- From NU8 the transaction builder refuses a transaction that adds value to the Sapling pool (ZIP 219).
+- Ledger: `pczt_ledger` 0.1.0-pre.1 refuses NU8 PCZTs before the first APDU, so a Ledger account cannot sign a
+  transaction for the NU8 branch in this release.
+- A transaction's consensus branch is now checked against the branch of the target height's era (read from the Rust
+  layer) instead of only the NU7 boundary. Without this, every NU8 transaction would be refused locally as built for
+  another branch once NU8 is active.
+- The Orchard to Ironwood migration upgrade gate covers every gated upgrade, NU8 included. On mainnet new scheduled
+  migration work stays paused until NU8 activates at 3,685,000 (on testnet at 4,726,000); the immediate lane stays
+  open. A scheduled run that was signed before an activation and is still unmined after it is reported as interrupted
+  instead of being broadcast, with the activation height of the upgrade it refers to. A transfer built for the branch
+  of a later upgrade is left alone by the gate.
+
+## [8.2.0] - 2026-11-30
+
+### Added
+- `VotingSdk.deriveRoundId(createdAtHeight, snapshotBlockhash, proposalsHash, voteEndTime, nullifierImtRoot,
+  ncRoot)` recomputes a vote round id the way the vote chain derives it (Poseidon over the round's creation height,
+  snapshot blockhash, proposals hash, vote end time and the two tree roots) and returns the 32-byte id. A wallet
+  compares it with the round id a vote server reported, so a server cannot show different ballot content under a
+  signed round id. Throws when an argument is not 32 bytes, the height or end time is negative, or a root is not a canonical Pallas field element.
+  Any custom `VotingSdk` implementation or test fake must now provide this method.
+- Several OHTTP relays per network. A network's `relayUrl` in `Ohttp.configure` may list relays separated by
+  `,` (each entry after the first starting `https://`, at most 8), for example
+  `https://relay-a.example/relay,https://relay-b.example/relay`; any other value is one relay, as before. The
+  first relay is the stable one: `OhttpCodec.relayUrlFor` returns it, and it identifies the route for health and
+  the relay pause of the DNS fallback. Every request is posted to the relay `zodl-ohttp-client` chooses for it
+  (each relay an equal share; a relay that failed lately or is paused by a `Retry-After` is passed over), and its
+  outcome is reported back. A streamed answer that runs into the caller's own deadline is not counted against its
+  relay. The signed key configuration is fetched through the first relay, then through the
+  others in list order, then from DNS. A request moves to another relay once, and only when nothing of it was
+  sent: the relay was paused before posting, or the sender marked the failure as one before the request left
+  (the direct sender does, for a failure while connecting; a sender that does not mark, the Tor one included,
+  never has its request moved). Never after an outer status or once its body may have left. With one relay
+  nothing changes.
+  After a relay's hold ends, one request at a time probes it (`zodl-ohttp-client` 2.3.0); the transport draws
+  a relay only for a request it will send (sealed, within its time) and passes over the relays it has paused
+  itself (its Tor pauses included, which the native selector does not see), so a probe is never drawn and then
+  dropped. When no relay of the list can take the request now, it fails locally and nothing is sent. An outer
+  refusal about the request itself (`400`, `409`, `413`, `415`, `422`, `426`) is reported as answered, which ends
+  the relay's probe; the request is still not sent again. Every request carries the probe token of its own choice
+  (a move to another relay included) to its report, so that a late report never ends a newer probe.
+- `OhttpCodec.relaysFor`, `chooseRelayFor`, `chooseRelayWhere` (with a set of ineligible relays, returning an
+  `OhttpRelayChoice` of the relay and its probe token), `noteRelayFailure` and `noteRelaySuccess` (with the probe
+  token), `noteRelayAnswered`, `relayStatusFailsOver` and `relayStatusAnswered`,
+  with defaults for a single relay, so an implementation of its own still compiles. `RustOhttpTool` implements
+  them natively (`nativeRelaysFor`, `nativeChooseRelayFor`, `nativeChooseRelayForWhere`, `nativeRelayNoteFailure`,
+  `nativeRelayNoteSuccess`, `nativeRelayNoteAnswered`, `nativeRelayStatusFailsOver`, `nativeRelayStatusAnswered`),
+  sharing the relay selector with the Slipstream engine.
+- A key configuration fetch that began before the cached key was dropped (after an outer `400`/`422`) or
+  replaced no longer brings the dropped key back or replaces the newer one: the transport caches a fetched key
+  only if the cache did not change while it was fetched, and otherwise uses the key cached meanwhile (or the
+  fetched one for that call alone).
+- `OhttpResponseTooLargeException` (`co.electriccoin.lightwallet.client`, an `OhttpException`): a relay answer
+  larger than the sealed response cap. A size limit of this client, it does not count against the relay. The Tor
+  sender raises it too for a sealed answer past the cap, which it used to cut short (the answer then failed to
+  open).
+
+- OHTTP relay weights (`zodl-ohttp-client` 2.5.0 and later). `OhttpNetworkConfiguration` takes an optional
+  `relayWeightsPublicKey` (default `""`): the key the gateway's relay weights block, carried in its signed key
+  configuration, is signed with (64 hex digits, trimmed and lower-cased like `signingPublicKey`). With a key, a
+  valid block sets the shares of the network's relays while it is valid; without one nothing changes.
+  `Ohttp.configure` throws `IllegalArgumentException` naming the network and `relay_weights_pubkey` (never the
+  value) for a malformed key, the network's own signing key, or a key of the other network (its signing or relay
+  weights key). `Ohttp.relayWeightsBlockId(isTestnet)`
+  returns the id of the block in force, or `""` for the app's own shares, for a diagnostics screen.
+- The gateway's third-party host list. The vote and PIR servers the OHTTP gateway forwards to (reached under
+  their own name) are no longer compiled into the SDK twice (Rust and Kotlin): the gateway publishes them
+  (`GET /ohttp-gateway/v1/third-party-hosts`, over OHTTP), `zodl-ohttp-client` 2.1.0 holds the list, and the
+  SDK starts from one compiled list (`ohttp_hosts.rs`) until the gateway's own was fetched. The list is kept
+  in memory per network, and a failed fetch keeps the list held. It is fetched only through OHTTP, on the route of the request that needs it (over Tor when that request
+  rides Tor), and never refreshes by itself.
+- `OhttpHttpClient.refreshThirdPartyHosts()` runs one refresh of the list when one is due.
+- `OhttpCodec` gains the list's calls (`thirdPartyCarriedAuthority`, `thirdPartyRefreshBeforeRefusing`,
+  `thirdPartyIsRefreshing`, `thirdPartyNoteAnswer`, `thirdPartyBeginRefresh`), with defaults that carry nothing,
+  so an implementation of its own still compiles.
+
+### Changed
+- `Synchronizer.progress` on the Slipstream synchronizer now climbs from 0 to 100% during a catch-up of more
+  than 100 blocks. Before, it read a constant 100% for the whole catch-up of a wallet that was synced when it was last
+  closed. It can still read 100% after the engine opens (a new synchronizer, for example after a restart) until the
+  engine's first scheduling round, then drops to a low number, and it can start again from 0 for the next catch-up,
+  so a client must not assume the value only rises. A catch-up of 100 blocks or fewer, a restore and an import are
+  unchanged. It comes with `zodl-slipstream` 0.7.0.
+- A voting session with Tor off and predefined servers leaves out the chain, helper, vote-tree-node and PIR
+  servers the gateway's host list does not carry, and the open fails only when a kind is left without any (it
+  failed when any server was not carried). Every request of the session is checked against the list again,
+  after at most one refresh, and a `403 unknown authority` answer for a listed host asks for a refresh.
+  `VotingDbSession.openRoundSession`, `VotingShareTrackingSession.run`, `syncVoteTree`,
+  `precomputeDelegationPir`, `precomputePirProofs` and `precomputeSnapshotBundles` refresh the list first when the
+  call is on that route. A voting server on a
+  port other than 443, or with an `http://` URL, is refused through OHTTP. Tor-on, custom-server and OHTTP-off
+  routes are unchanged.
+- `OhttpHttpClient.execute` and `executeStreaming` throw `OhttpUnsupportedHostException`
+  (`co.electriccoin.lightwallet.client`), before anything is sent, for a host the gateway does not carry (after at
+  most one refresh of the list, which a running refresh of another caller can delay by up to 10 s). In 8.1.1 they
+  threw `IllegalStateException` ("No OHTTP proxy for: ...") for such a host. The vote and PIR hosts that 8.1.1
+  compiled in are now refused unless the gateway lists them. A host that is not carried is never reached directly.
+- `OhttpHttpClient.canHandle` asks the gateway's list as it is (a fixed destination, or a carried host on `https`
+  and port 443, the only form `execute` admits) and fetches nothing.
+- `zodl-ohttp-client` 2.6.0 (its CHANGELOG, sections "2.0.0" to "2.6.0"), and `zodl-slipstream` 0.7.0 (from crates.io) built on it. Every
+  Zodl client now sends the OHTTP relay the same headers, so they no longer tell the relay which client sent a request: the encapsulated request carries
+  `Content-Type`, `Accept`, `Accept-Encoding: identity`, `Accept-Language: en` and `User-Agent: zodl-ohttp/1`,
+  and the key configuration fetch `Accept: application/json`, `Accept-Encoding: identity`, `Accept-Language: en`
+  and the same `User-Agent` (the DNS-over-HTTPS lookups the same, with `Accept: application/dns-json`); both
+  gain `Accept-Language: en`. The transport sends the native core's header lists (`OhttpProfileInfo`) as they
+  are instead of adding headers of its own. A relay weights key of the other network is refused naming
+  `relay_weights_pubkey` (see Added).
+- `Ohttp.configure` checks relay URLs by `zodl-ohttp-client` 2.0's stricter rules and throws
+  `IllegalArgumentException` for a relay on the gateway host, non-ASCII text (write a host in its `xn--` form),
+  an encoded `/` or `\` (`%2F`, `%5C`), an empty path segment (`//`) or a `%` not followed by two hex digits;
+  two spellings of one relay (`https://h/relay` and `https://h:443/relay/`) for mainnet and testnet are refused
+  as shared. A gateway host written as a numeric alias of an IPv4 address, and a relay whose host is an IPv6
+  literal embedding the gateway's IPv4 address, are refused too. The relay URL is used in its canonical form, which `OhttpCodec.relayUrlFor` returns: one trailing
+  `/` removed, the host in lower case, no `:443`, dot segments resolved.
+- `OhttpCompletion.Refused.detail` is the size of the refusal's body, `<N bytes>` (empty for none), never its
+  text, and `OhttpCompletion.WrongMediaType.contentType` a fixed media type or `<not a media type>` (both quoted
+  the relay's body or header as received).
+- The exceptions of `DirectOhttpSender` and of the Tor sender for a relay answer other than 200 give the status
+  and the size of the body (`Relay/gateway returned HTTP 503: <N bytes>`), never its text (they quoted up to 200
+  characters of it), so their messages can be logged. `OhttpSender.refusalDetail(bytesRead)` renders it.
+- An outer `400` or `422` (the gateway could not open the request, e.g. after a key rotation) is no longer
+  answered by refetching the key configuration and posting the request again: the cached key is dropped, so
+  that the next request fetches it afresh, and the call fails with that status (gRPC `UNAVAILABLE`). An outer
+  status, which anything between the client and the gateway can write, does not prove that the request did
+  not run, and a `SendTransaction` must not run twice. Requests already sealed to a rotated key may fail
+  once. `OhttpCompletion.RefetchKeyConfig` documents the same rule.
+
+### Removed
+- `OHTTP_PROXY_ALLOWED_HOSTS` and `isOhttpProxyAllowedHost` (internal): ask the list instead.
+
+### Migration
+- Check the relay URLs you pass to `Ohttp.configure` against the `zodl-ohttp-client` 2.0 rules above; one
+  that ends in `/relay/` keeps working.
+- A caller that relied on the SDK sending a request again after an outer `400`/`422` retries at its own level,
+  where it knows whether the request may run twice.
+- An app that sends its own requests through `OhttpHttpClient` handles `OhttpUnsupportedHostException`: a host
+  the gateway does not carry is refused, never reached another way. For a voting server, try the next one.
+
+### Fixed
+- The Slipstream engine's background resubmission no longer resends ZIP 318 migration transactions
+  (preparations and transfers). Only the migration broadcaster sends them, over the migration's own
+  `NetworkPrivacyOptions.useTor` choice. Before, a migration transaction that stayed unmined could be
+  resent over the app-wide Tor setting, so with migration Tor on and app-wide Tor off it went directly to
+  the lightwalletd server, which could link the user's IP to that pool crossing. A migration transaction that a
+  server accepted and that later drops out of the mempool is therefore not sent again by the engine: it stays
+  pending until it expires. Sending it again through the migration broadcaster is planned for a later release.
+- `Synchronizer.enhanceTransaction` on the Slipstream engine now decrypts a transaction whose raw bytes the
+  wallet already stores (one it created or broadcast) from those bytes, with no `GetTransaction` request.
+  Before, the lookup of the exact txid used the app-wide Tor setting, so calling it right after a migration
+  transfer sent over Tor revealed the user's IP next to that transfer. No change at call sites.
+
+## [8.1.1] - 2026-11-25
+
+### Fixed
+- With Tor off, the app's own requests to six production vote servers (`svote.zcashlabs.com`,
+  `207-180-214-226.sslip.io`, `vote.atlasstaking.com`, `zvote.polkachu.com`, `zvote.cros-nest.net`,
+  `vote.infra.cypherpunk.com`) were refused by the OHTTP client: 8.1.0 added them to the voting route's host
+  list in the Rust backend but not to the Kotlin one. Both lists now carry every vote and PIR host, and a test
+  keeps them in step.
+- A send no longer fails at once with "database is locked" when the synchronizer commits to the wallet database
+  while the transaction is being created. The wallet connection that creates and stores a transaction now starts
+  it with the write lock, so its existing 15 s busy timeout applies. Read-only calls such as the wallet summary
+  keep their deferred transactions and still run next to a writer (PRO-502).
+- With the Slipstream synchronizer, a sent transaction that was mined while the synchronizer was
+  stopped no longer shows `TransactionState.Expired` once the chain tip passes its expiry height on
+  resume. An unmined transaction now becomes `Expired` only after the wallet has scanned up to its
+  expiry height; the `expired_unmined` flag of `v_transactions`, which can read true above an
+  unscanned gap, is no longer used for it. The transaction list picks up a mined height recorded
+  by the scan without a relaunch. No change is needed at call sites.
 
 ## [8.1.0] - 2026-11-16
 

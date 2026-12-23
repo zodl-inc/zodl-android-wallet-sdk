@@ -6,6 +6,7 @@ import cash.z.ecc.android.sdk.exception.TransactionEncoderException
 import cash.z.ecc.android.sdk.ext.ZcashSdk
 import cash.z.ecc.android.sdk.internal.Twig
 import cash.z.ecc.android.sdk.internal.db.DatabaseCoordinator
+import cash.z.ecc.android.sdk.internal.nextBlockTargetHeight
 import cash.z.ecc.android.sdk.internal.requireNotMainWalletAlias
 import cash.z.ecc.android.sdk.model.Account
 import cash.z.ecc.android.sdk.model.AccountBalance
@@ -24,6 +25,7 @@ import cash.z.ecc.android.sdk.model.TransactionSubmitResult
 import cash.z.ecc.android.sdk.model.UnifiedSpendingKey
 import cash.z.ecc.android.sdk.model.Zatoshi
 import cash.z.ecc.android.sdk.model.ZcashNetwork
+import cash.z.ecc.android.sdk.model.Zip317
 import cash.z.ecc.android.sdk.model.Zip32AccountIndex
 import cash.z.ecc.android.sdk.tool.DerivationTool
 import co.electriccoin.lightwallet.client.model.LightWalletEndpoint
@@ -270,7 +272,7 @@ class GiftCardRedeemer private constructor(
         /**
          * The card holds nothing that can be redeemed: it was never funded, it has already been
          * redeemed, or what it holds does not exceed the ZIP 317 fee a redemption would pay
-         * (for a card holding many small notes, that fee is above the 10,000 zatoshi minimum).
+         * (for a card holding many small notes, that fee is above the ZIP 317 minimum fee).
          */
         data object Empty : Status
     }
@@ -408,7 +410,8 @@ class GiftCardRedeemer private constructor(
                     synced.balance.total.value == 0L &&
                     hasSentTransaction(synchronizer, synced.account)
             var balance = synced.balance
-            if (isDisconnectedUntilFirstPass && balance.toStatus() == Status.Empty && !isRedeemed) {
+            val isEmptyByMinimumFee = balance.toStatus(minimumFee(synchronizer)) == Status.Empty
+            if (isDisconnectedUntilFirstPass && isEmptyByMinimumFee && !isRedeemed) {
                 balance = awaitLateFunds(synchronizer, synced.account) ?: balance
             }
             if (isUnfundedAtExactBirthday && balance.total.value == 0L) {
@@ -464,12 +467,17 @@ class GiftCardRedeemer private constructor(
     private suspend fun awaitLateFunds(
         synchronizer: Synchronizer,
         account: Account
-    ): Balance? =
-        withTimeoutOrNull(emptySettle) {
+    ): Balance? {
+        val minimumFee = minimumFee(synchronizer)
+        return withTimeoutOrNull(emptySettle) {
             synchronizer.walletBalances
                 .mapNotNull { it?.get(account.accountUuid)?.toGiftCardBalance() }
-                .first { it.toStatus() != Status.Empty }
+                .first { it.toStatus(minimumFee) != Status.Empty }
         }
+    }
+
+    /** The smallest fee a redemption from the card wallet behind [synchronizer] pays now. */
+    private suspend fun minimumFee(synchronizer: Synchronizer): Zatoshi = wallets.minimumFee(synchronizer, network)
 
     /** Whether the card wallet has seen any transaction at all. */
     private suspend fun hasHistory(
@@ -500,7 +508,8 @@ class GiftCardRedeemer private constructor(
         account: Account,
         balance: Balance
     ): Status {
-        if (balance.toStatus() !is Status.Ready) return balance.toStatus()
+        val statusByMinimumFee = balance.toStatus(minimumFee(synchronizer))
+        if (statusByMinimumFee !is Status.Ready) return statusByMinimumFee
         val fee =
             try {
                 val recipient = wallets.feeEstimateRecipient(synchronizer, account, network)
@@ -592,7 +601,7 @@ class GiftCardRedeemer private constructor(
                 cardWallet.walletBalances.value
                     ?.get(account.accountUuid)
                     ?.toGiftCardBalance()
-            if (balance == null || balance.spendable.value <= MINIMUM_FEE.value) {
+            if (balance == null || balance.spendable.value <= minimumFee(cardWallet).value) {
                 throw GiftCardException.NothingToRedeem()
             }
 
@@ -604,17 +613,18 @@ class GiftCardRedeemer private constructor(
                 }
 
             if (isCloseDetached) throw GiftCardException.Closed()
+            currentCoroutineContext().ensureActive()
             val seed = cardSeed()
-            val usk =
+            val redemption =
                 try {
-                    wallets.deriveSpendingKey(seed, network)
+                    withContext(NonCancellable) {
+                        completeClaim(cardWallet.broadcaster, proposal, account, seed, destination)
+                    }
                 } finally {
                     seed.fill(0)
                 }
-            if (isCloseDetached) throw GiftCardException.Closed()
             currentCoroutineContext().ensureActive()
-            withContext(NonCancellable) { completeClaim(cardWallet.broadcaster, proposal, usk, destination) }
-                .also { currentCoroutineContext().ensureActive() }
+            redemption
         }
     }
 
@@ -634,17 +644,24 @@ class GiftCardRedeemer private constructor(
      * Creates the transactions of [proposal], submits them and records the accepted ones in
      * [destination]: the part of [redeem] that runs to the end once it has started, which [redeem]
      * runs uncancellably. A cancellation thrown while submitting is rethrown once the transactions
-     * the server accepted before it have been recorded.
+     * the server accepted before it have been recorded. The card's [seed], which derives the card account's keys, is
+     * wiped once the transactions are created.
      *
      * @throws GiftCardException.RedemptionIncomplete if nothing was created.
      */
     private suspend fun completeClaim(
         broadcaster: Broadcaster,
         proposal: Proposal,
-        usk: UnifiedSpendingKey,
+        account: Account,
+        seed: ByteArray,
         destination: Synchronizer?
     ): Redemption {
-        val created = broadcaster.createProposedTransactions(proposal, usk, OvkPolicy.Discard)
+        val created =
+            try {
+                broadcaster.createProposedTransactions(proposal, account, FirstClassByteArray(seed), OvkPolicy.Discard)
+            } finally {
+                seed.fill(0)
+            }
         if (created.isEmpty()) throw GiftCardException.RedemptionIncomplete()
         val results = mutableListOf<TransactionSubmitResult>()
         val interruption =
@@ -1147,13 +1164,6 @@ class GiftCardRedeemer private constructor(
          */
         const val SUBMIT_THREW_CODE = -1
 
-        /**
-         * The smallest fee a ZIP 317 transaction pays (`zip317::MINIMUM_FEE` in
-         * `zcash_primitives`: the marginal fee times the grace actions). A card whose spendable
-         * balance does not exceed it cannot pay the recipient anything.
-         */
-        internal val MINIMUM_FEE = Zatoshi(10_000)
-
         private const val ACCOUNT_NAME = "Gift card"
         private const val ALIAS_PREFIX = "giftcard_"
 
@@ -1269,8 +1279,8 @@ class GiftCardRedeemer private constructor(
 }
 
 /**
- * What [GiftCardRedeemer] needs from the device: the temporary card wallet and the derivation of
- * its spending key. [Default] uses [Synchronizer] and [DerivationTool]; unit tests replace it.
+ * What [GiftCardRedeemer] needs from the device: the temporary card wallet. [Default] uses
+ * [Synchronizer]; unit tests replace it.
  */
 internal interface GiftCardWallets {
     /**
@@ -1315,11 +1325,17 @@ internal interface GiftCardWallets {
         network: ZcashNetwork
     ): RecipientAddress
 
-    /** Derives the card wallet's spending key from the card's [seed]. */
-    suspend fun deriveSpendingKey(
-        seed: ByteArray,
+    /**
+     * The smallest fee a ZIP 317 transaction pays when the card wallet behind [synchronizer] builds
+     * it now (`zip317::minimum_fee` in `zcash_primitives`: the marginal fee times the grace
+     * actions, at the height from [nextBlockTargetHeight]). A card whose spendable balance does
+     * not exceed it cannot pay the recipient anything. Even while the card wallet does not know
+     * the chain tip, a card is never reported redeemable for less than a redemption can cost.
+     */
+    suspend fun minimumFee(
+        synchronizer: Synchronizer,
         network: ZcashNetwork
-    ): UnifiedSpendingKey
+    ): Zatoshi
 
     object Default : GiftCardWallets {
         override suspend fun erase(
@@ -1377,15 +1393,10 @@ internal interface GiftCardWallets {
             network: ZcashNetwork
         ): RecipientAddress = RecipientAddress.new(feeEstimateAddress(synchronizer, account), network)
 
-        override suspend fun deriveSpendingKey(
-            seed: ByteArray,
+        override suspend fun minimumFee(
+            synchronizer: Synchronizer,
             network: ZcashNetwork
-        ): UnifiedSpendingKey =
-            DerivationTool.getInstance().deriveUnifiedSpendingKey(
-                seed = seed,
-                network = network,
-                accountIndex = Zip32AccountIndex.new(0)
-            )
+        ): Zatoshi = Zip317.minimumFee(network, nextBlockTargetHeight(synchronizer.networkHeight.value, network))
     }
 }
 
@@ -1447,17 +1458,17 @@ internal fun AccountBalance.toGiftCardBalance(): GiftCardRedeemer.Balance {
 
 /**
  * What [GiftCardRedeemer.check] reports for a card with this balance, judged by the minimum fee
- * alone: a redemption pays at least [GiftCardRedeemer.MINIMUM_FEE], so only value above it counts
- * as redeemable. [GiftCardRedeemer.check] then confirms a [GiftCardRedeemer.Status.Ready] card
- * against the fee its notes actually require.
+ * alone: a redemption pays at least [minimumFee] ([GiftCardWallets.minimumFee]), so only value
+ * above it counts as redeemable. [GiftCardRedeemer.check] then confirms a
+ * [GiftCardRedeemer.Status.Ready] card against the fee its notes actually require.
  */
-internal fun GiftCardRedeemer.Balance.toStatus(): GiftCardRedeemer.Status =
+internal fun GiftCardRedeemer.Balance.toStatus(minimumFee: Zatoshi): GiftCardRedeemer.Status =
     when {
-        spendable.value > GiftCardRedeemer.MINIMUM_FEE.value -> {
-            GiftCardRedeemer.Status.Ready(this, GiftCardRedeemer.MINIMUM_FEE)
+        spendable.value > minimumFee.value -> {
+            GiftCardRedeemer.Status.Ready(this, minimumFee)
         }
 
-        total.value > GiftCardRedeemer.MINIMUM_FEE.value -> {
+        total.value > minimumFee.value -> {
             GiftCardRedeemer.Status.Pending(this)
         }
 

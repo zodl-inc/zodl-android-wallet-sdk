@@ -1,14 +1,15 @@
 package cash.z.ecc.android.sdk.internal.transaction
 
 import cash.z.ecc.android.sdk.Broadcaster
+import cash.z.ecc.android.sdk.model.Account
 import cash.z.ecc.android.sdk.model.CreatedTransaction
+import cash.z.ecc.android.sdk.model.FirstClassByteArray
 import cash.z.ecc.android.sdk.model.OvkPolicy
 import cash.z.ecc.android.sdk.model.Pczt
 import cash.z.ecc.android.sdk.model.Proposal
 import cash.z.ecc.android.sdk.model.SdkFlags
 import cash.z.ecc.android.sdk.model.TransactionSizeBound
 import cash.z.ecc.android.sdk.model.TransactionSubmitResult
-import cash.z.ecc.android.sdk.model.UnifiedSpendingKey
 import cash.z.ecc.android.sdk.model.ZcashNetwork
 import cash.z.ecc.android.sdk.util.WalletClientFactory
 import co.electriccoin.lightwallet.client.model.LightWalletEndpoint
@@ -25,13 +26,17 @@ internal class SdkBroadcaster(
 ) : Broadcaster {
     override suspend fun createProposedTransactions(
         proposal: Proposal,
-        usk: UnifiedSpendingKey,
+        account: Account,
+        seed: FirstClassByteArray,
         ovkPolicy: OvkPolicy,
         sizeBound: TransactionSizeBound
     ): List<CreatedTransaction> =
-        pendingSubmitPlanStore.createAndMarkAwaitingSubmitPlan(isMigration = isMigrationProposal(proposal)) {
+        pendingSubmitPlanStore.createAndMarkAwaitingSubmitPlan(
+            isMigration = isMigrationProposal(proposal),
+            migrationProposal = proposal
+        ) {
             txManager
-                .createProposedTransactions(proposal, usk, ovkPolicy, sizeBound)
+                .createProposedTransactions(proposal, account, seed, ovkPolicy, sizeBound)
                 .map { it.toCreatedTransaction() }
         }
 
@@ -60,17 +65,22 @@ internal class SdkBroadcaster(
 
     // Legacy Synchronizer APIs route through the same plan-store machinery as the public
     // Broadcaster so the sync-loop's resubmit step skips in-flight submits.
+    @Suppress("LongParameterList")
     internal suspend fun createAndSubmitProposedTransactions(
         proposal: Proposal,
-        usk: UnifiedSpendingKey,
+        account: Account,
+        seed: FirstClassByteArray,
         endpoint: LightWalletEndpoint,
         ovkPolicy: OvkPolicy = OvkPolicy.Sender,
         sizeBound: TransactionSizeBound = TransactionSizeBound.CONSENSUS
     ): Flow<TransactionSubmitResult> =
         pendingSubmitPlanStore
-            .createAndMarkAwaitingSubmitPlan(isMigration = isMigrationProposal(proposal)) {
+            .createAndMarkAwaitingSubmitPlan(
+                isMigration = isMigrationProposal(proposal),
+                migrationProposal = proposal
+            ) {
                 txManager
-                    .createProposedTransactions(proposal, usk, ovkPolicy, sizeBound)
+                    .createProposedTransactions(proposal, account, seed, ovkPolicy, sizeBound)
                     .map { it.toCreatedTransaction() }
             }.createSubmitResultFlow { transaction ->
                 recordingEndpointAfterSubmit(transaction, endpoint)
@@ -97,8 +107,8 @@ internal class SdkBroadcaster(
     // and the sync loop's resubmit step doesn't race it. finally + NonCancellable fires on
     // every exit (Success/Failure/throw) — AwaitingPlan strands the tx (resubmit skips that
     // state), Ready is the state the resubmit loop retries through SubmitPlanExecutor. The
-    // endpoint's answer is recorded with it, so a transaction an endpoint refused for good, once every endpoint
-    // answered and none accepted, becomes Rejected, which the resubmit loop skips. The submission is recorded as
+    // endpoint's answer is recorded with it, so a transaction becomes Rejected, which the resubmit loop skips, once
+    // every endpoint answered explicitly, none accepted and every refusal was for good. The submission is recorded as
     // started first, so that while it has not answered (or if it never does: it threw or was cancelled, perhaps
     // after the request was sent) another endpoint's refusal cannot reject a transaction this one may accept.
     // The result returned carries the SDK's verdict, not the raw answer: Success once any endpoint accepted the
@@ -127,24 +137,56 @@ internal interface TransactionSubmitter {
     ): TransactionSubmitResult
 }
 
+/**
+ * Submits to an endpoint over the connection the wallet is configured for, except for a transaction [requiresTor]
+ * names: that one is sent with [torWalletClientFactory] and every call of its submission (the server height read,
+ * the send and the verification) is made in Tor mode, whatever the global Tor setting is. When Tor cannot be used
+ * the submission fails; it is never sent directly instead.
+ */
+@Suppress("LongParameterList")
 internal class EndpointTransactionSubmitter(
     private val walletClientFactory: WalletClientFactory,
+    private val torWalletClientFactory: WalletClientFactory?,
     private val sdkFlags: SdkFlags,
     private val network: ZcashNetwork,
+    private val requiresTor: suspend (FirstClassByteArray) -> Boolean,
     private val walletTip: suspend () -> Long?
 ) : TransactionSubmitter {
     override suspend fun submit(
         transaction: CreatedTransaction,
         endpoint: LightWalletEndpoint
     ): TransactionSubmitResult {
-        val walletClient = walletClientFactory.create(endpoint)
+        val isTorRequired = requiresTor(transaction.txId)
+        val factory =
+            (if (isTorRequired) torWalletClientFactory else walletClientFactory)
+                ?: return torUnavailable(transaction.txId)
+        val walletClient = factory.create(endpoint)
         try {
-            return walletClient.submitTransaction(transaction.raw, transaction.txId, sdkFlags, network, walletTip)
+            return walletClient.submitTransaction(
+                transaction.raw,
+                transaction.txId,
+                if (isTorRequired) sdkFlags.copy(isTorEnabled = true) else sdkFlags,
+                network,
+                walletTip = walletTip
+            )
         } finally {
             withContext(NonCancellable) {
                 walletClient.dispose()
             }
         }
+    }
+
+    private fun torUnavailable(txId: FirstClassByteArray) =
+        TransactionSubmitResult.Failure(
+            txId = txId,
+            grpcError = true,
+            code = TOR_UNAVAILABLE_CODE,
+            description = "Tor is required for this transaction and is not available",
+            isTorFailure = true
+        )
+
+    private companion object {
+        const val TOR_UNAVAILABLE_CODE = -1
     }
 }
 

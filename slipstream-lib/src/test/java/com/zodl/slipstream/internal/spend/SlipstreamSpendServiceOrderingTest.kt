@@ -1,11 +1,11 @@
 package com.zodl.slipstream.internal.spend
 
+import cash.z.ecc.android.sdk.fixture.AccountFixture
 import cash.z.ecc.android.sdk.internal.Backend
 import cash.z.ecc.android.sdk.internal.model.ProposalUnsafe
 import cash.z.ecc.android.sdk.model.FirstClassByteArray
 import cash.z.ecc.android.sdk.model.Proposal
 import cash.z.ecc.android.sdk.model.SdkFlags
-import cash.z.ecc.android.sdk.model.UnifiedSpendingKey
 import cash.z.ecc.android.sdk.model.ZcashNetwork
 import co.electriccoin.lightwallet.client.CombinedWalletClient
 import co.electriccoin.lightwallet.client.ServiceMode
@@ -26,10 +26,11 @@ import kotlin.test.assertContentEquals
  * pokes [SlipstreamEngine.notifyTxChange] BEFORE the first broadcast (the store already happened
  * inside `create`), and again after. Uses plain Mockito (`mockito-junit-jupiter`'s bundled
  * `mockito-core`, inline mock maker by default since 5.0 - mocks final Kotlin classes and classes
- * with private constructors, e.g. [SlipstreamEngine]/[UnifiedSpendingKey], without any extra
- * dependency). Every stub/verification uses an EXACT argument value (no matcher library like
- * `mockito-kotlin` is a project dependency), so every mocked call is set up with the identical
- * object/array instance the code path will actually pass through.
+ * with private constructors, e.g. [SlipstreamEngine], without any extra dependency). Every
+ * stub/verification uses an EXACT argument value (no matcher library like `mockito-kotlin` is a
+ * project dependency), so every mocked call is set up with the identical object/array instance
+ * the code path will actually pass through, or, for the service's own copy of the seed, an array
+ * of the same content, which Mockito compares by content when the call is made.
  */
 class SlipstreamSpendServiceOrderingTest {
     @Test
@@ -44,12 +45,17 @@ class SlipstreamSpendServiceOrderingTest {
             `when`(proposalUnsafe.toByteArray()).thenReturn(byteArrayOf(4, 2))
             val proposal = Proposal.fromUnsafe(proposalUnsafe)
 
-            val usk = mock(UnifiedSpendingKey::class.java)
-            val uskBytes = byteArrayOf(5, 6, 7, 8)
-            `when`(usk.copyBytes()).thenReturn(uskBytes)
+            val account = AccountFixture.new()
+            val seedBytes = byteArrayOf(5, 6, 7, 8)
+            val seed = FirstClassByteArray(seedBytes.copyOf())
 
             val txId = byteArrayOf(1, 2, 3)
-            `when`(backend.createProposedTransactions(proposalUnsafe, uskBytes)).thenReturn(listOf(txId))
+            var passedSeed: ByteArray? = null
+            `when`(backend.createProposedTransactions(proposalUnsafe, account.accountUuid.value, seedBytes))
+                .thenAnswer { invocation ->
+                    passedSeed = invocation.getArgument<ByteArray>(2)
+                    listOf(txId)
+                }
             `when`(backend.proposalRequiresSaplingProofs(proposalUnsafe)).thenReturn(true)
 
             val rawBytes = byteArrayOf(9, 9, 9)
@@ -72,11 +78,15 @@ class SlipstreamSpendServiceOrderingTest {
                     readRawTransaction = { rawTransaction }
                 )
 
-            val results = service.createProposedTransactions(proposal, usk).toList()
+            val results = service.createProposedTransactions(proposal, account, seed).toList()
 
             kotlin.test.assertEquals(1, results.size)
             kotlin.test.assertTrue(ensureCalled)
-            assertContentEquals(ByteArray(uskBytes.size), uskBytes, "the transient usk copy must be wiped after use")
+            assertContentEquals(
+                ByteArray(seedBytes.size),
+                kotlin.test.assertNotNull(passedSeed),
+                "the transient seed copy must be wiped after use"
+            )
 
             val order = inOrder(engine, walletClient)
             order.verify(engine).notifyTxChange()

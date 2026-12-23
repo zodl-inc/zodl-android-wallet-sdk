@@ -143,11 +143,12 @@ fn transparent_only_ufvk_encodes_at_revision_2() {
     );
 }
 
-/// ZIP 316 revision 0 rejects a container whose only items are transparent. An item of an
-/// unknown typecode is not transparent, so a value with a transparent item and an unknown item
-/// encodes at revision 0, although it has no Orchard or Sapling item.
+/// ZIP 316 revision 0 requires a Sapling or Orchard item, and an item of an unknown typecode does
+/// not count as one (zcash/librustzcash `edba9926`, "Require a Sapling or Orchard item in Revision
+/// 0 containers"). A value with only a transparent item and an unknown item therefore encodes at
+/// revision 2.
 #[test]
-fn transparent_and_unknown_items_encode_at_revision_0() {
+fn transparent_and_unknown_items_encode_at_revision_2() {
     let usk =
         UnifiedSpendingKey::from_seed(&MAIN_NETWORK, &[7u8; 32], zip32::AccountId::ZERO).unwrap();
     let ufvk = usk.to_unified_full_viewing_key();
@@ -170,14 +171,14 @@ fn transparent_and_unknown_items_encode_at_revision_0() {
     .encode(&MAIN_NETWORK.network_type());
     let decoded_ufvk = UnifiedFullViewingKey::decode(&MAIN_NETWORK, &ufvk_r2).unwrap();
     let encoded_ufvk = decoded_ufvk.encode(&MAIN_NETWORK).unwrap();
-    assert_eq!(ufvk_revision(&encoded_ufvk), unified::Revision::R0);
+    assert_eq!(ufvk_revision(&encoded_ufvk), unified::Revision::R2);
     assert!(
         UnifiedFullViewingKey::decode(&MAIN_NETWORK, &encoded_ufvk)
             .unwrap()
             .is_equivalent_to(&decoded_ufvk)
     );
 
-    let receiver_item = match ua.transparent().unwrap() {
+    let receiver_item = match ua.transparent().unwrap().legacy().unwrap() {
         TransparentAddress::PublicKeyHash(data) => unified::Receiver::P2pkh(*data),
         TransparentAddress::ScriptHash(data) => unified::Receiver::P2sh(*data),
     };
@@ -195,7 +196,7 @@ fn transparent_and_unknown_items_encode_at_revision_0() {
     .encode(&MAIN_NETWORK.network_type());
     let decoded_ua = UnifiedAddress::decode(&MAIN_NETWORK, &ua_r2).unwrap();
     let encoded_ua = decoded_ua.encode(&MAIN_NETWORK);
-    assert_eq!(ua_revision(&encoded_ua), unified::Revision::R0);
+    assert_eq!(ua_revision(&encoded_ua), unified::Revision::R2);
     assert_eq!(
         UnifiedAddress::decode(&MAIN_NETWORK, &encoded_ua).unwrap(),
         decoded_ua
@@ -236,7 +237,7 @@ fn an_unknown_item_keeps_its_place_at_revision_0() {
 /// at revision 2.
 #[test]
 fn transparent_only_uivk_encodes_at_revision_2() {
-    use transparent::keys::IncomingViewingKey as _;
+    use zcash_keys::keys::transparent::IncomingViewingKey as _;
 
     let usk =
         UnifiedSpendingKey::from_seed(&MAIN_NETWORK, &[7u8; 32], zip32::AccountId::ZERO).unwrap();
@@ -272,7 +273,7 @@ fn ua_with_expiry_metadata_encodes_at_revision_2() {
         .default_address(UnifiedAddressRequest::AllAvailableKeys)
         .unwrap();
 
-    let transparent_item = match ua.transparent().unwrap() {
+    let transparent_item = match ua.transparent().unwrap().legacy().unwrap() {
         TransparentAddress::PublicKeyHash(data) => unified::Receiver::P2pkh(*data),
         TransparentAddress::ScriptHash(data) => unified::Receiver::P2sh(*data),
     };

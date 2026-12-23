@@ -8,6 +8,8 @@ import android.widget.TextView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import cash.z.ecc.android.bip39.Mnemonics
+import cash.z.ecc.android.bip39.toSeed
 import cash.z.ecc.android.sdk.Synchronizer
 import cash.z.ecc.android.sdk.demoapp.BaseDemoFragment
 import cash.z.ecc.android.sdk.demoapp.CURRENT_ZIP_32_ACCOUNT_INDEX
@@ -17,8 +19,8 @@ import cash.z.ecc.android.sdk.demoapp.util.mainActivity
 import cash.z.ecc.android.sdk.ext.convertZatoshiToZecString
 import cash.z.ecc.android.sdk.ext.convertZecToZatoshi
 import cash.z.ecc.android.sdk.ext.toZecString
+import cash.z.ecc.android.sdk.model.FirstClassByteArray
 import cash.z.ecc.android.sdk.model.PercentDecimal
-import cash.z.ecc.android.sdk.model.UnifiedSpendingKey
 import cash.z.ecc.android.sdk.model.WalletBalance
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.filterNotNull
@@ -39,10 +41,6 @@ import java.util.Locale
 class SendFragment : BaseDemoFragment<FragmentSendBinding>() {
     private lateinit var amountInput: TextView
     private lateinit var addressInput: TextView
-
-    // in a normal app, this would be stored securely with the trusted execution environment (TEE)
-    // but since this is a demo, we'll derive it on the fly
-    private lateinit var spendingKey: UnifiedSpendingKey
 
     //
     // Observable properties (done without livedata or flows for simplicity)
@@ -161,6 +159,7 @@ class SendFragment : BaseDemoFragment<FragmentSendBinding>() {
         lifecycleScope.launch {
             sharedViewModel.synchronizerFlow.value?.let { synchronizer ->
                 val account = synchronizer.getAccounts()[CURRENT_ZIP_32_ACCOUNT_INDEX.toInt()]
+                val seed = Mnemonics.MnemonicCode(sharedViewModel.seedPhrase.value).toSeed()
                 synchronizer.createProposedTransactions(
                     synchronizer.proposeTransfer(
                         account,
@@ -168,7 +167,8 @@ class SendFragment : BaseDemoFragment<FragmentSendBinding>() {
                         amount,
                         "Funds from Demo App"
                     ),
-                    spendingKey
+                    account,
+                    FirstClassByteArray(seed)
                 )
             }
         }

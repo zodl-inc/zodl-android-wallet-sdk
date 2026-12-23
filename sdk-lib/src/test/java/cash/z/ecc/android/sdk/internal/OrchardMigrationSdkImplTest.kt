@@ -34,8 +34,11 @@ import cash.z.ecc.android.sdk.internal.storage.preference.PreferenceHolder
 import cash.z.ecc.android.sdk.internal.storage.preference.api.PreferenceProvider
 import cash.z.ecc.android.sdk.internal.storage.preference.keys.EncryptedPreferenceKeys
 import cash.z.ecc.android.sdk.internal.storage.preference.model.entry.PreferenceKey
+import cash.z.ecc.android.sdk.internal.transaction.MigrationTransactionMarks
+import cash.z.ecc.android.sdk.internal.transaction.PendingSubmitPlanStore
 import cash.z.ecc.android.sdk.model.AccountUuid
 import cash.z.ecc.android.sdk.model.FirstClassByteArray
+import cash.z.ecc.android.sdk.model.Proposal
 import cash.z.ecc.android.sdk.model.TransactionSubmitResult
 import cash.z.ecc.android.sdk.model.UnifiedSpendingKey
 import cash.z.ecc.android.sdk.model.ZcashNetwork
@@ -74,6 +77,9 @@ class OrchardMigrationSdkImplTest {
     private companion object {
         /** A chain tip past the testnet NU7 activation (4,465,026): the migration gate is open. */
         const val POST_NU7_TIP = 4_500_000L
+
+        /** Past the testnet NU8 activation ([TESTNET_NU8_HEIGHT]). */
+        const val POST_NU8_TIP = 4_730_000L
 
         /** Well before the activation: scheduled migration is paused, the immediate lane is open. */
         const val PAUSED_TIP = 4_400_000L
@@ -207,18 +213,19 @@ class OrchardMigrationSdkImplTest {
         }
 
     /**
-     * `migrationDustThresholdZatoshi()` is a pure pass-through to the Rust-side
-     * `MIGRATION_DUST_THRESHOLD_ZATOSHI` constant (10,000 zatoshi / 0.0001 ZEC) — no account or
-     * database state involved. This just pins down that the value round-trips through the
-     * typesafe backend unchanged.
+     * `migrationDustThresholdZatoshi()` passes the Rust-side threshold through: two times the
+     * ZIP 317 marginal fee at the wallet's target height (2,000 zatoshi from the fee reduction of
+     * ZIP 2009). The backend needs the wallet database and the network for that height; no
+     * account state is involved. This pins down that the SDK passes its own network and that the
+     * value round-trips through the typesafe backend unchanged.
      */
     @Test
-    fun `migrationDustThresholdZatoshi returns the backend's constant value unchanged`() =
+    fun `migrationDustThresholdZatoshi returns the backend's value for the SDK's network unchanged`() =
         runBlocking {
             val account = AccountUuid.new(ByteArray(16) { it.toByte() })
             val fakeBackend =
                 FakeTypesafeMigrationBackend(
-                    migrationDustThresholdZatoshiResult = 10_000L
+                    migrationDustThresholdZatoshiResult = 2_000L
                 )
             val sdk =
                 OrchardMigrationSdkImpl(
@@ -234,7 +241,8 @@ class OrchardMigrationSdkImplTest {
 
             val result = sdk.migrationDustThresholdZatoshi()
 
-            assertEquals(10_000L, result)
+            assertEquals(2_000L, result)
+            assertEquals(ZcashNetwork.Testnet, fakeBackend.lastDustThresholdNetwork)
         }
 
     /**
@@ -1215,6 +1223,82 @@ class OrchardMigrationSdkImplTest {
             assertEquals(2, fakeBackend.recordTransferResultCallCount, "both outcomes must be recorded")
         }
 
+    @Test
+    fun a_broadcast_asking_for_tor_that_fails_to_start_is_a_tor_failure_and_sends_nothing() =
+        runBlocking {
+            val backend =
+                FakeTypesafeMigrationBackend(
+                    dueTransferResult =
+                        JniDueTransferResult(
+                            status = 1,
+                            awaitingProofTransferId = null,
+                            prepared = preparedTransfer()
+                        ),
+                    rawTransaction = rawTransaction(ConsensusBranchId.NU6_3.id),
+                )
+            val sdk =
+                OrchardMigrationSdkImpl(
+                    context = fakeAndroidContext(),
+                    network = ZcashNetwork.Testnet,
+                    alias = "OrchardMigrationSdkImplTest",
+                    account = AccountUuid.new(ByteArray(16) { it.toByte() }),
+                    migrationBackend = backend,
+                    defaultSubmitEndpoint = LightWalletEndpoint("localhost", 9067, true),
+                    chainTipEstimator = FixedChainTipEstimator(POST_NU7_TIP),
+                    preferenceProviderHolder = FakePreferenceHolder(FakePreferenceProvider()),
+                    torClientProvider = { null },
+                )
+
+            val outcome = sdk.executeNextPendingTransfer(NetworkPrivacyOptions(useTor = true), useEstimatedTip = false)
+
+            assertEquals(
+                TransferAttemptOutcome.Executed(TransferResult.NetworkError(retryable = true, isTorFailure = true)),
+                outcome
+            )
+            assertEquals(1, backend.lastResultTag, "recorded as a retryable network failure")
+        }
+
+    @Test
+    fun a_recorded_tor_requirement_outlasts_a_restart_and_a_call_not_asking_for_tor() =
+        runBlocking {
+            val preferences = FakePreferenceProvider()
+            val prepared = preparedTransfer()
+            val proposal = Proposal.fromByteArray(byteArrayOf(0x10, 0x03))
+            val marks =
+                MigrationTransactionMarks(
+                    preferences,
+                    PendingSubmitPlanStore.namespaceFor(ZcashNetwork.Testnet.id, "OrchardMigrationSdkImplTest")
+                )
+            marks.markProposal(proposal, requireTor = true)
+            marks.markTransactionsOf(proposal, listOf(FirstClassByteArray(prepared.txid)))
+            var sentOverTor: Boolean? = null
+            val sdk =
+                OrchardMigrationSdkImpl(
+                    context = fakeAndroidContext(),
+                    network = ZcashNetwork.Testnet,
+                    alias = "OrchardMigrationSdkImplTest",
+                    account = AccountUuid.new(ByteArray(16) { it.toByte() }),
+                    migrationBackend =
+                        FakeTypesafeMigrationBackend(
+                            dueTransferResult =
+                                JniDueTransferResult(status = 1, awaitingProofTransferId = null, prepared = prepared),
+                            rawTransaction = rawTransaction(ConsensusBranchId.NU6_3.id),
+                        ),
+                    defaultSubmitEndpoint = LightWalletEndpoint("localhost", 9067, true),
+                    chainTipEstimator = FixedChainTipEstimator(POST_NU7_TIP),
+                    preferenceProviderHolder = FakePreferenceHolder(preferences),
+                    broadcaster =
+                        MigrationTransactionBroadcaster { _, txId, useTor, _ ->
+                            sentOverTor = useTor
+                            TransactionSubmitResult.Success(FirstClassByteArray(txId))
+                        },
+                )
+
+            sdk.executeNextPendingTransfer(NetworkPrivacyOptions(useTor = false), useEstimatedTip = false)
+
+            assertEquals(true, sentOverTor)
+        }
+
     private fun sdkWith(
         account: AccountUuid,
         fakeBackend: FakeTypesafeMigrationBackend,
@@ -1232,6 +1316,7 @@ class OrchardMigrationSdkImplTest {
             chainTipEstimator = FixedChainTipEstimator(tip, walletTip),
             preferenceProviderHolder = FakePreferenceHolder(FakePreferenceProvider(emptyMap())),
             broadcaster = broadcaster,
+            submittability = fakeSubmittability(ZcashNetwork.Testnet),
         )
 
     // ── NU7 migration gate ────────────────────────────────────────────────────
@@ -1390,6 +1475,18 @@ class OrchardMigrationSdkImplTest {
         }
 
     @Test
+    fun nextStep_reports_the_activation_of_the_upgrade_the_run_was_interrupted_by() =
+        runBlocking {
+            val backend = FakeTypesafeMigrationBackend(nextStepResult = longArrayOf(3L, 4L))
+            backend.upgradeVerdictResult = 1
+            backend.upgradeVerdictActivation = TESTNET_NU8_HEIGHT
+            assertEquals(
+                MigrationAdvanceStep.InterruptedByNetworkUpgrade(TESTNET_NU8_HEIGHT),
+                gatedSdk(POST_NU8_TIP, backend).nextStep()?.step
+            )
+        }
+
+    @Test
     fun nextStep_does_not_ask_for_the_upgrade_verdict_before_the_activation() =
         runBlocking {
             val backend = FakeTypesafeMigrationBackend(nextStepResult = longArrayOf(4L, -1L))
@@ -1419,10 +1516,7 @@ class OrchardMigrationSdkImplTest {
             assertEquals(MigrationAdvanceStep.Waiting, gatedSdk(NEAR_ACTIVATION_TIP, waiting).nextStep()?.step)
         }
 
-    private fun rawTransaction(branchId: Long): ByteArray {
-        fun le(value: Long) = ByteArray(4) { i -> ((value shr (8 * i)) and 0xFF).toByte() }
-        return le(0x8000_0005L) + le(0x26A7_270AL) + le(branchId) + le(0L) + le(0L) + ByteArray(16)
-    }
+    private fun rawTransaction(branchId: Long): ByteArray = fakeRawTransaction(branchId)
 
     @Test
     fun the_gate_is_judged_at_the_wallets_own_tip_and_not_at_the_clock() =
@@ -1701,8 +1795,10 @@ class OrchardMigrationSdkImplTest {
         // executeNextPendingTransfer_entry_guard_record_survives_caller_cancellation).
         private val onRecordTransferResultEntered: CompletableDeferred<Unit>? = null,
         private val recordTransferResultGate: CompletableDeferred<Unit>? = null,
-        // The raw transaction extractBroadcastTx hands back. The default is too short to read, so the
-        // submission check cannot judge it and lets it through.
+        /**
+         * The raw transaction extractBroadcastTx hands back. The default is no fakeRawTransaction, so the
+         * submission check cannot judge it and lets it through.
+         */
         private val rawTransaction: ByteArray = ByteArray(4) { it.toByte() }
     ) : TypesafeMigrationBackend {
         var proposeImmediateSendMaxCalled = false
@@ -1731,7 +1827,15 @@ class OrchardMigrationSdkImplTest {
         // that wasOverdue is derived from nextDueTransfer's own result (Task 4's collapse).
         var hasOverdueTransfersCallCount = 0
 
-        override suspend fun migrationDustThresholdZatoshi(): Long = migrationDustThresholdZatoshiResult
+        var lastDustThresholdNetwork: ZcashNetwork? = null
+
+        override suspend fun migrationDustThresholdZatoshi(
+            dbDataPath: String,
+            network: ZcashNetwork
+        ): Long {
+            lastDustThresholdNetwork = network
+            return migrationDustThresholdZatoshiResult
+        }
 
         override suspend fun migratableOrchardTotal(
             dbDataPath: String,
@@ -1787,6 +1891,7 @@ class OrchardMigrationSdkImplTest {
         }
 
         var upgradeVerdictResult = 0
+        var upgradeVerdictActivation = TESTNET_NU7_HEIGHT
         var upgradeVerdictCallCount = 0
 
         override suspend fun migrationUpgradeVerdict(
@@ -1794,9 +1899,10 @@ class OrchardMigrationSdkImplTest {
             network: ZcashNetwork,
             account: AccountUuid,
             nextHeight: Long
-        ): Int {
+        ): LongArray {
             upgradeVerdictCallCount++
-            return upgradeVerdictResult
+            val activation = if (upgradeVerdictResult == 1) upgradeVerdictActivation else 0L
+            return longArrayOf(upgradeVerdictResult.toLong(), activation)
         }
 
         override suspend fun hasOverdueTransfers(
@@ -1895,6 +2001,12 @@ class OrchardMigrationSdkImplTest {
             lastAccount = account
             return proposeImmediateSendMaxResult
         }
+
+        override suspend fun proposeImmediateSaplingSendMax(
+            dbDataPath: String,
+            network: ZcashNetwork,
+            account: AccountUuid
+        ): ByteArray = error("Unused")
 
         override suspend fun signAndStoreMigrationSchedule(
             dbDataPath: String,
@@ -2034,6 +2146,7 @@ class OrchardMigrationSdkImplTest {
         ): JniKeystoneBatchDecodeResult = error("Unused")
 
         override suspend fun applyKeystoneBatchSignatures(
+            network: ZcashNetwork,
             splitUnsignedPczt: ByteArray?,
             transferUnsignedPczts: Array<ByteArray>,
             batchSignResponse: ByteArray

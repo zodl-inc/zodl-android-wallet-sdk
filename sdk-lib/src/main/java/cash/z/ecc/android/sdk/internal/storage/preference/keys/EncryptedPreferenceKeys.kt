@@ -11,7 +11,7 @@ internal object EncryptedPreferenceKeys {
         )
 
     /**
-     * The transactions every endpoint explicitly answered, a server refused for good and none accepted, keyed as
+     * The transactions every endpoint explicitly answered, none accepted and every refusal was for good, keyed as
      * [PENDING_SUBMIT_PLANS] is, with the code and reason of the refusal. See
      * [cash.z.ecc.android.sdk.internal.transaction.PendingSubmitPlanStore.StoredSubmitPlan.Rejected].
      */
@@ -23,8 +23,9 @@ internal object EncryptedPreferenceKeys {
 
     /**
      * The migration transactions, keyed as [PENDING_SUBMIT_PLANS] is (namespace and transaction id):
-     * they are resubmitted until they expire and are never
-     * [cash.z.ecc.android.sdk.internal.transaction.PendingSubmitPlanStore.StoredSubmitPlan.Rejected].
+     * they are never
+     * [cash.z.ecc.android.sdk.internal.transaction.PendingSubmitPlanStore.StoredSubmitPlan.Rejected], and
+     * the Slipstream engine's background resubmission leaves them to the migration broadcaster.
      * See [cash.z.ecc.android.sdk.internal.transaction.MigrationTransactionMarks].
      */
     val PENDING_SUBMIT_MIGRATIONS =
@@ -41,6 +42,33 @@ internal object EncryptedPreferenceKeys {
     val PENDING_SUBMIT_MIGRATION_PROPOSALS =
         StringPreferenceDefault(
             key = PreferenceKey("pending_submit_migration_proposals"),
+            defaultValue = ""
+        )
+
+    /**
+     * The migration transactions that must be sent over Tor, in the format of [PENDING_SUBMIT_MIGRATIONS].
+     * See [cash.z.ecc.android.sdk.internal.transaction.MigrationTransactionMarks].
+     */
+    val PENDING_SUBMIT_TOR_TRANSACTIONS =
+        StringPreferenceDefault(
+            key = PreferenceKey("pending_submit_tor_transactions"),
+            defaultValue = ""
+        )
+
+    /** The migration proposals that require Tor, in the format of [PENDING_SUBMIT_MIGRATION_PROPOSALS]. */
+    val PENDING_SUBMIT_TOR_PROPOSALS =
+        StringPreferenceDefault(
+            key = PreferenceKey("pending_submit_tor_proposals"),
+            defaultValue = ""
+        )
+
+    /**
+     * Creations of transactions that require Tor whose ids are not yet known to be marked, keyed by namespace and
+     * a random id. See [cash.z.ecc.android.sdk.internal.transaction.MigrationTransactionMarks].
+     */
+    val PENDING_SUBMIT_TOR_CREATIONS =
+        StringPreferenceDefault(
+            key = PreferenceKey("pending_submit_tor_creations"),
             defaultValue = ""
         )
 

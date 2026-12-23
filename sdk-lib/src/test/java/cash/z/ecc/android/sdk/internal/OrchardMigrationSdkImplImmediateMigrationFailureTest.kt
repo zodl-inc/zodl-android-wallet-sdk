@@ -1,6 +1,8 @@
 package cash.z.ecc.android.sdk.internal
 
 import android.content.Context
+import cash.z.ecc.android.sdk.exception.TransactionEncoderException
+import cash.z.ecc.android.sdk.internal.jni.ProposalRejectedException
 import cash.z.ecc.android.sdk.internal.storage.preference.EncryptedPreferenceProvider
 import cash.z.ecc.android.sdk.model.AccountUuid
 import cash.z.ecc.android.sdk.model.ZcashNetwork
@@ -18,7 +20,9 @@ import kotlin.test.assertSame
 
 /**
  * [OrchardMigrationSdkImpl.proposeImmediateMigration] lets the backend's failure through exactly
- * as thrown, unwrapped and untyped, once the sync-race retries are spent.
+ * as thrown, unwrapped and untyped, once the sync-race retries are spent. The one exception is a
+ * sweep too large for a block, which is thrown as
+ * [TransactionEncoderException.ProposalTooLargeException], as an ordinary send's is.
  */
 class OrchardMigrationSdkImplImmediateMigrationFailureTest {
     @Test
@@ -45,6 +49,33 @@ class OrchardMigrationSdkImplImmediateMigrationFailureTest {
             val thrown = assertFailsWith<RuntimeException> { sdk(backend.mock).proposeImmediateMigration() }
 
             assertSame(failure, thrown)
+            assertEquals(1, backend.calls)
+        }
+
+    @Test
+    fun aTooLargeSweepIsThrownAsProposalTooLargeWithoutRetrying() =
+        runTest {
+            val tooLarge = ProposalRejectedException(ProposalRejectedException.TRANSACTION_TOO_LARGE)
+            val backend = FailingBackend(tooLarge)
+
+            val thrown =
+                assertFailsWith<TransactionEncoderException.ProposalTooLargeException> {
+                    sdk(backend.mock).proposeImmediateMigration()
+                }
+
+            assertSame(tooLarge, thrown.rootCause)
+            assertEquals(1, backend.calls)
+        }
+
+    @Test
+    fun anyOtherRejectionPassesThroughUnwrapped() =
+        runTest {
+            val rejection = ProposalRejectedException(ProposalRejectedException.SYNC_REQUIRED)
+            val backend = FailingBackend(rejection)
+
+            val thrown = assertFailsWith<ProposalRejectedException> { sdk(backend.mock).proposeImmediateMigration() }
+
+            assertSame(rejection, thrown)
             assertEquals(1, backend.calls)
         }
 

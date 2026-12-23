@@ -118,10 +118,11 @@ class MigrationRustBackend private constructor() {
         }
 
     /**
-     * What the run's stored transactions say about the NU7 upgrade, for a wallet whose next height is
-     * [nextHeight]: `0` clear (or no migration), `1` a transaction built for the consensus branch before NU7
-     * can no longer be mined, `2` such a transaction may already have been sent, so wait until the wallet has
-     * scanned the block before the activation.
+     * What the run's stored transactions say about the network upgrades from NU7 on, for a wallet whose next
+     * height is [nextHeight], as `[verdict, activationHeight]`. `verdict` is `0` clear (or no migration), `1` a
+     * transaction built for an older consensus branch can no longer be mined, `2` such a transaction may already
+     * have been sent, so wait until the wallet has scanned the block before the activation. `activationHeight` is
+     * the activation height of the upgrade whose era [nextHeight] is in when `verdict` is `1`, else `0`.
      */
     @Throws(RuntimeException::class)
     suspend fun migrationUpgradeVerdict(
@@ -129,7 +130,7 @@ class MigrationRustBackend private constructor() {
         networkId: Int,
         accountUuidBytes: ByteArray,
         nextHeight: Long
-    ): Int =
+    ): LongArray =
         withContext(SdkDispatchers.DATABASE_IO) {
             migrationUpgradeVerdictNative(dbDataPath, networkId, accountUuidBytes, nextHeight)
         }
@@ -162,6 +163,21 @@ class MigrationRustBackend private constructor() {
     ): Long =
         withContext(SdkDispatchers.DATABASE_IO) {
             transactionMinedHeightNative(dbDataPath, networkId, txId)
+        }
+
+    /**
+     * The ids, in internal byte order, of the account's migration transactions that may be on the network and are
+     * neither mined nor expired: broadcast ones, and proven ones, since a send can precede the record of its result.
+     * The caller narrows these to the transactions it marked before sending. Empty without a migration.
+     */
+    @Throws(RuntimeException::class)
+    suspend fun unminedSendableTxIds(
+        dbDataPath: String,
+        networkId: Int,
+        accountUuidBytes: ByteArray
+    ): Array<ByteArray> =
+        withContext(SdkDispatchers.DATABASE_IO) {
+            unminedSendableTxIdsNative(dbDataPath, networkId, accountUuidBytes)
         }
 
     /**
@@ -347,6 +363,11 @@ class MigrationRustBackend private constructor() {
      * is read or written). Returns the proposal proto-encoded exactly like an ordinary send's
      * `RustBackend.proposeTransfer`, for decoding via the same
      * `Proposal.fromByteArray`/`ProposalUnsafe.parse` path.
+     *
+     * @throws ProposalRejectedException with reason [ProposalRejectedException.TRANSACTION_TOO_LARGE]
+     * if the sweep would spend too many notes to fit in a block, or, from NU7, exceed a ZIP 218
+     * shielded action limit of a block
+     * @throws RuntimeException for any other failure
      */
     @Throws(RuntimeException::class)
     suspend fun proposeImmediateSendMax(
@@ -356,6 +377,29 @@ class MigrationRustBackend private constructor() {
     ): ByteArray =
         withContext(SdkDispatchers.DATABASE_IO) {
             proposeImmediateSendMaxNative(dbDataPath, networkId, accountUuidBytes)
+        }
+
+    /**
+     * The Sapling counterpart of [proposeImmediateSendMax]: proposes an ordinary send-max transaction sweeping all
+     * spendable Sapling funds into this account's own Ironwood receiver, bypassing the migration engine (no
+     * `MigrationState` is read or written). Returns the proposal proto-encoded exactly like
+     * [proposeImmediateSendMax]'s. Unlike the Orchard sweep, it is bounded by the ZIP 273 default relay size
+     * rather than by the block size, and it fails before NU6.3 (Ironwood) is active or for an account without
+     * Sapling spending authority.
+     *
+     * @throws ProposalRejectedException with reason [ProposalRejectedException.TRANSACTION_TOO_LARGE]
+     * if the sweep would exceed the ZIP 273 relay size, or, from NU7, a ZIP 218 shielded action limit
+     * of a block
+     * @throws RuntimeException for any other failure
+     */
+    @Throws(RuntimeException::class)
+    suspend fun proposeImmediateSaplingSendMax(
+        dbDataPath: String,
+        networkId: Int,
+        accountUuidBytes: ByteArray
+    ): ByteArray =
+        withContext(SdkDispatchers.DATABASE_IO) {
+            proposeImmediateSaplingSendMaxNative(dbDataPath, networkId, accountUuidBytes)
         }
 
     /**
@@ -508,17 +552,19 @@ class MigrationRustBackend private constructor() {
 
     /**
      * The zatoshi value below which a leftover post-migration Orchard balance is treated as dust
-     * rather than a residual worth migrating in its own transfer — `2 * MARGINAL_FEE`, see
-     * `migration_dust_threshold_zatoshi()` in `migration.rs`. Not derived from any wallet/account
-     * state — [SdkDispatchers.CPU_BOUND] (2026-08-07 blocking-without-reason audit), not
-     * [SdkDispatchers.DATABASE_IO]: this never touches a database, so routing it through the SDK's
-     * single shared DB-IO thread bought nothing but contention with genuine migration DB reads/
-     * writes.
+     * rather than a residual worth migrating in its own transfer: two times the ZIP 317 marginal
+     * fee in effect at the wallet's target height (the block after its chain tip), see
+     * `migration_dust_threshold_zatoshi()` in `migration.rs`. The marginal fee depends on the
+     * height since ZIP 2009, so this reads the chain tip from the wallet database and runs on
+     * [SdkDispatchers.DATABASE_IO], as [migratableOrchardTotal] does.
      */
     @Throws(RuntimeException::class)
-    suspend fun migrationDustThresholdZatoshi(): Long =
-        withContext(SdkDispatchers.CPU_BOUND) {
-            migrationDustThresholdZatoshiNative()
+    suspend fun migrationDustThresholdZatoshi(
+        dbDataPath: String,
+        networkId: Int
+    ): Long =
+        withContext(SdkDispatchers.DATABASE_IO) {
+            migrationDustThresholdZatoshiNative(dbDataPath, networkId)
         }
 
     /**
@@ -702,16 +748,19 @@ class MigrationRustBackend private constructor() {
      * Applies a completed batch-signing response back to the retained unsigned PCZTs — in the
      * exact split-then-transfers order they were passed to [buildKeystoneSignBatchQrParts] —
      * producing signed-but-unproven PCZT bytes for each, ready for
-     * [storeSignedNoteSplitPczt]/[storeSignedSchedulePczts].
+     * [storeSignedNoteSplitPczt]/[storeSignedSchedulePczts]. [networkId] is the wallet's network:
+     * a PCZT for another network, or with an output address for another network, is refused.
      */
     @Throws(RuntimeException::class)
     suspend fun applyKeystoneBatchSignatures(
+        networkId: Int,
         splitUnsignedPczt: ByteArray?,
         transferUnsignedPczts: Array<ByteArray>,
         batchSignResponse: ByteArray
     ): JniKeystoneBatchSignedPczts =
         withContext(SdkDispatchers.CPU_BOUND) {
             applyKeystoneBatchSignaturesNative(
+                networkId,
                 splitUnsignedPczt,
                 transferUnsignedPczts,
                 batchSignResponse
@@ -788,7 +837,7 @@ class MigrationRustBackend private constructor() {
             networkId: Int,
             accountUuidBytes: ByteArray,
             nextHeight: Long
-        ): Int
+        ): LongArray
 
         @JvmStatic
         @Throws(RuntimeException::class)
@@ -806,6 +855,14 @@ class MigrationRustBackend private constructor() {
             networkId: Int,
             txId: ByteArray
         ): Long
+
+        @JvmStatic
+        @Throws(RuntimeException::class)
+        private external fun unminedSendableTxIdsNative(
+            dbDataPath: String,
+            networkId: Int,
+            accountUuidBytes: ByteArray
+        ): Array<ByteArray>
 
         @JvmStatic
         @Throws(RuntimeException::class)
@@ -906,6 +963,14 @@ class MigrationRustBackend private constructor() {
 
         @JvmStatic
         @Throws(RuntimeException::class)
+        private external fun proposeImmediateSaplingSendMaxNative(
+            dbDataPath: String,
+            networkId: Int,
+            accountUuidBytes: ByteArray
+        ): ByteArray
+
+        @JvmStatic
+        @Throws(RuntimeException::class)
         private external fun signAndStoreMigrationScheduleNative(
             dbDataPath: String,
             networkId: Int,
@@ -989,7 +1054,10 @@ class MigrationRustBackend private constructor() {
 
         @JvmStatic
         @Throws(RuntimeException::class)
-        private external fun migrationDustThresholdZatoshiNative(): Long
+        private external fun migrationDustThresholdZatoshiNative(
+            dbDataPath: String,
+            networkId: Int
+        ): Long
 
         @JvmStatic
         @Throws(RuntimeException::class)
@@ -1083,6 +1151,7 @@ class MigrationRustBackend private constructor() {
         @JvmStatic
         @Throws(RuntimeException::class)
         private external fun applyKeystoneBatchSignaturesNative(
+            networkId: Int,
             splitUnsignedPczt: ByteArray?,
             transferUnsignedPczts: Array<ByteArray>,
             batchSignResponse: ByteArray

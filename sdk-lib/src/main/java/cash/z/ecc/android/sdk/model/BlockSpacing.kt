@@ -10,6 +10,12 @@ package cash.z.ecc.android.sdk.model
  *
  * Networks other than [ZcashNetwork.Mainnet] and [ZcashNetwork.Testnet] (for example the darkside network) have no
  * known Blossom or NU7 heights. They are treated as post-Blossom and pre-NU7, which is the 75 s spacing.
+ *
+ * Unlike [ZcashNetwork.nu8ActivationHeight], the Blossom and NU7 heights are kept here rather than read from the Rust
+ * layer: this object is used before the native library is loaded (server selection, chain tip estimates) and in
+ * pure-JVM code, where a missing NU7 height would silently switch to the 75 s spacing and open the migration gate.
+ * `BlockSpacingTest.nu7_heights_match_the_consensus_branch_table` checks the NU7 heights against the JVM test table,
+ * which a backend-lib Rust test pins to librustzcash.
  */
 @Suppress("MagicNumber")
 object BlockSpacing {

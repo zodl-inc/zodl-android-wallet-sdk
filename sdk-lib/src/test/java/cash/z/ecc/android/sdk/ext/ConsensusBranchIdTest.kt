@@ -1,8 +1,10 @@
 package cash.z.ecc.android.sdk.ext
 
+import cash.z.ecc.android.sdk.model.ZcashNetwork
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class ConsensusBranchIdTest {
     // Branch ids as defined by `zcash_protocol::consensus::BranchId`.
@@ -14,6 +16,16 @@ class ConsensusBranchIdTest {
         assertEquals(ConsensusBranchId.NU6_2, ConsensusBranchId.fromId(0x5437_f330))
         assertEquals(ConsensusBranchId.NU6_3, ConsensusBranchId.fromId(0x37a5_165b))
         assertEquals(ConsensusBranchId.NU7, ConsensusBranchId.fromId(0x7719_0ad9))
+        assertEquals(ConsensusBranchId.NU8, ConsensusBranchId.fromId(0x42e1_3092))
+    }
+
+    @Test
+    fun nu8_resolves_from_hex_and_name_and_sorts_after_nu7() {
+        assertEquals(ConsensusBranchId.NU8, ConsensusBranchId.fromHex("42E13092"))
+        assertEquals(ConsensusBranchId.NU8, ConsensusBranchId.fromName("nu8"))
+        assertEquals("NU8", ConsensusBranchId.NU8.toString())
+        assertEquals(ZcashNetwork.NU8_CONSENSUS_BRANCH_ID.toLong(), ConsensusBranchId.NU8.id)
+        assertTrue(ConsensusBranchId.NU8.ordinal > ConsensusBranchId.NU7.ordinal)
     }
 
     @Test
