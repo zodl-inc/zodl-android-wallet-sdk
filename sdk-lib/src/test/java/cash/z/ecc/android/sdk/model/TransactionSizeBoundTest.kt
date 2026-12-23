@@ -89,6 +89,11 @@ class TransactionSizeBoundTest {
             TransactionSizeBound.MIN_PROVING_ACTIONS,
             TransactionSizeBound.forProvingMemory(TransactionSizeBound.PROVING_BASELINE_BYTES).maxShieldedActions
         )
+        // A negative figure gets the floor too, even one so low that subtracting the baseline would wrap
+        // around to a large positive value and so to the cap.
+        assertEquals(floor, TransactionSizeBound.forProvingMemory(-1).maxShieldedActions)
+        assertEquals(floor, TransactionSizeBound.forProvingMemory(Long.MIN_VALUE).maxShieldedActions)
+        assertEquals(floor, TransactionSizeBound.forProvingMemory(Long.MIN_VALUE + 1).maxShieldedActions)
         // An app may still intersect a lower cap deliberately.
         assertEquals(
             8,

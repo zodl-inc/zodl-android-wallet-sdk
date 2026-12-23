@@ -13,6 +13,7 @@ import cash.z.ecc.android.sdk.internal.ledger.FakeLedgerProtocol.status
 import cash.z.ecc.android.sdk.ledger.LedgerAccountBinding
 import cash.z.ecc.android.sdk.ledger.LedgerApduTransport
 import cash.z.ecc.android.sdk.ledger.LedgerDeviceIdentity
+import cash.z.ecc.android.sdk.ledger.LedgerSiblingAccount
 import cash.z.ecc.android.sdk.ledger.LedgerSigningProgress
 import cash.z.ecc.android.sdk.model.AccountUuid
 import cash.z.ecc.android.sdk.model.Pczt
@@ -57,6 +58,31 @@ class LedgerPcztSignerTest {
     /** The firmware probe, then the session: two identification commands, the stream, the review
      * and the signature. */
     private fun ceremonyReplies(streamPackets: Int) = List(1 + 2 + streamPackets + 2) { ok(1) }
+
+    @Test
+    fun the_sibling_accounts_reach_the_signing_session_and_default_to_none() =
+        runBlocking<Unit> {
+            val backend = FakeLedgerBackend(streamPackets = 1)
+            sign(backend, ScriptedTransport(ceremonyReplies(streamPackets = 1)))
+
+            val siblings =
+                listOf(
+                    LedgerSiblingAccount(AccountUuid.new(ByteArray(16) { 1 }), Zip32AccountIndex.new(1)),
+                    LedgerSiblingAccount(AccountUuid.new(ByteArray(16) { 2 }), Zip32AccountIndex.new(2))
+                )
+            LedgerPcztSigner(backend).sign(
+                dataDbFile = File("unused"),
+                network = ZcashNetwork.Testnet,
+                pczt = Pczt(byteArrayOf(1, 2, 3)),
+                accountUuid = accountUuid,
+                binding = binding,
+                transport = ScriptedTransport(ceremonyReplies(streamPackets = 1)),
+                onProgress = null,
+                siblingAccounts = siblings
+            )
+
+            assertEquals(listOf(emptyList(), siblings), backend.sessionSiblings)
+        }
 
     @Test
     fun a_ceremony_reports_its_progress_in_order_and_returns_the_signed_pczt() =

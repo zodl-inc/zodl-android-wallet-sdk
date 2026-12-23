@@ -1,16 +1,20 @@
 package cash.z.ecc.android.sdk.internal
 
+import cash.z.ecc.android.sdk.exception.RustLayerException
 import cash.z.ecc.android.sdk.fixture.AccountFixture
 import cash.z.ecc.android.sdk.internal.jni.JNI_ACCOUNT_KEY_OVERLAP_WOULD_UPGRADE
+import cash.z.ecc.android.sdk.internal.jni.SingleUseAddressGapLimitReachedException
 import cash.z.ecc.android.sdk.internal.model.JniAccount
 import cash.z.ecc.android.sdk.internal.model.JniAccountKeyOverlap
+import cash.z.ecc.android.sdk.internal.model.JniQuantumSafeConditions
 import cash.z.ecc.android.sdk.internal.model.JniUnifiedSpendingKey
 import cash.z.ecc.android.sdk.model.Account
 import cash.z.ecc.android.sdk.model.AccountKeyOverlap
+import cash.z.ecc.android.sdk.model.FirstClassByteArray
 import cash.z.ecc.android.sdk.model.Proposal
+import cash.z.ecc.android.sdk.model.QuantumSafeConditions
 import cash.z.ecc.android.sdk.model.TransactionSizeBound
 import cash.z.ecc.android.sdk.model.UnifiedFullViewingKey
-import cash.z.ecc.android.sdk.model.UnifiedSpendingKey
 import kotlinx.coroutines.runBlocking
 import org.mockito.ArgumentMatchers
 import org.mockito.ArgumentMatchers.isNull
@@ -20,50 +24,65 @@ import org.mockito.Mockito.`when`
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertSame
+import kotlin.test.assertTrue
 
 class TypesafeBackendImplTest {
     @Test
-    fun createProposedTransactions_wipes_the_transient_usk_copy() =
+    fun createProposedTransactions_passes_the_account_and_wipes_the_transient_seed_copy() =
         runBlocking {
-            val keyBytes = ByteArray(32) { (it + 1).toByte() }
-            val usk = UnifiedSpendingKey(JniUnifiedSpendingKey(bytes = keyBytes.copyOf()))
+            val seedBytes = ByteArray(32) { (it + 1).toByte() }
+            val seed = FirstClassByteArray(seedBytes.copyOf())
+            val account = AccountFixture.new()
             val proposal = Proposal.fromByteArray(fakeProposalBytes())
 
-            var capturedUskBytes: ByteArray? = null
+            var capturedSeedBytes: ByteArray? = null
             val backend = mock(Backend::class.java)
-            `when`(backend.createProposedTransactions(eq(proposal.toUnsafe()), any(), eq(false), isNull()))
-                .thenAnswer { invocation ->
-                    val passedBytes = invocation.getArgument<ByteArray>(1)
-                    capturedUskBytes = passedBytes
-                    assertContentEquals(keyBytes, passedBytes, "the derived key must reach the backend intact")
-                    listOf(byteArrayOf(9))
-                }
+            `when`(
+                backend.createProposedTransactions(
+                    eq(proposal.toUnsafe()),
+                    any(),
+                    any(),
+                    eq(false),
+                    isNull()
+                )
+            ).thenAnswer { invocation ->
+                assertContentEquals(account.accountUuid.value, invocation.getArgument<ByteArray>(1))
+                val passedBytes = invocation.getArgument<ByteArray>(2)
+                capturedSeedBytes = passedBytes
+                assertContentEquals(seedBytes, passedBytes, "the seed must reach the backend intact")
+                listOf(byteArrayOf(9))
+            }
 
-            TypesafeBackendImpl(backend).createProposedTransactions(proposal, usk)
+            TypesafeBackendImpl(backend).createProposedTransactions(proposal, account, seed)
 
-            val wipedBytes = assertNotNull(capturedUskBytes)
-            assertContentEquals(ByteArray(32), wipedBytes, "the transient usk copy must be wiped after use")
+            val wipedBytes = assertNotNull(capturedSeedBytes)
+            assertContentEquals(ByteArray(32), wipedBytes, "the transient seed copy must be wiped after use")
+            assertContentEquals(seedBytes, seed.byteArray, "the caller's seed is left as it was")
         }
 
     @Test
     fun a_size_bound_reaches_the_backend_in_its_encoding_and_consensus_as_null() =
         runBlocking {
-            val usk = UnifiedSpendingKey(JniUnifiedSpendingKey(bytes = ByteArray(32) { 1 }))
+            val seed = FirstClassByteArray(ByteArray(32) { 1 })
+            val account = AccountFixture.new()
             val proposal = Proposal.fromByteArray(fakeProposalBytes())
             val bound = TransactionSizeBound(maxShieldedActions = 75, maxOrchardActions = 0)
             val captured = mutableListOf<LongArray?>()
             val backend = mock(Backend::class.java)
             // `any()` matches `null` too, so this one stub answers both calls.
-            `when`(backend.createProposedTransactions(eq(proposal.toUnsafe()), any(), eq(false), any()))
+            `when`(backend.createProposedTransactions(eq(proposal.toUnsafe()), any(), any(), eq(false), any()))
                 .thenAnswer { invocation ->
-                    captured += invocation.getArgument<LongArray?>(3)
+                    captured += invocation.getArgument<LongArray?>(4)
                     listOf(byteArrayOf(9))
                 }
 
-            TypesafeBackendImpl(backend).createProposedTransactions(proposal, usk, sizeBound = bound)
-            TypesafeBackendImpl(backend).createProposedTransactions(proposal, usk)
+            TypesafeBackendImpl(backend).createProposedTransactions(proposal, account, seed, sizeBound = bound)
+            TypesafeBackendImpl(backend).createProposedTransactions(proposal, account, seed)
 
             assertContentEquals(longArrayOf(-1, 75, -1, 0, -1, -1, -1, -1), captured[0])
             assertNull(captured[1])
@@ -115,6 +134,64 @@ class TypesafeBackendImplTest {
             verify(backend).setAccountName(accountUuid.value, RENAMED_ACCOUNT_NAME)
         }
 
+    @Test
+    fun a_reached_gap_limit_is_its_own_typed_exception() =
+        runBlocking {
+            val accountUuid = AccountFixture.new().accountUuid
+            val backend = mock(Backend::class.java)
+            val cause = SingleUseAddressGapLimitReachedException("gap limit reached")
+            `when`(backend.getSingleUseTransparentAddress(accountUuid.value)).thenThrow(cause)
+
+            val exception =
+                assertFailsWith<RustLayerException.SingleUseAddressGapLimitReachedException> {
+                    TypesafeBackendImpl(backend).getSingleUseTransparentAddress(accountUuid)
+                }
+
+            assertSame(cause, exception.cause)
+        }
+
+    @Test
+    fun the_post_quantum_address_check_is_the_backend_answer() {
+        val backend = mock(Backend::class.java)
+        `when`(backend.isTPQAddr(TPQ_ONLY_ADDRESS)).thenReturn(true)
+        `when`(backend.isTPQAddr(ORDINARY_ADDRESS)).thenReturn(false)
+
+        val typesafe = TypesafeBackendImpl(backend)
+
+        assertTrue(typesafe.isTPQAddr(TPQ_ONLY_ADDRESS))
+        assertFalse(typesafe.isTPQAddr(ORDINARY_ADDRESS))
+    }
+
+    @Test
+    fun the_memo_capability_check_is_the_backend_answer() {
+        val backend = mock(Backend::class.java)
+        `when`(backend.canReceiveMemo(ORDINARY_ADDRESS)).thenReturn(true)
+        `when`(backend.canReceiveMemo(TPQ_ONLY_ADDRESS)).thenReturn(false)
+
+        val typesafe = TypesafeBackendImpl(backend)
+
+        assertTrue(typesafe.canReceiveMemo(ORDINARY_ADDRESS))
+        assertFalse(typesafe.canReceiveMemo(TPQ_ONLY_ADDRESS))
+    }
+
+    @Test
+    fun quantum_safe_conditions_are_read_for_the_account_and_mapped() =
+        runBlocking {
+            val accountUuid = AccountFixture.new().accountUuid
+            val backend = mock(Backend::class.java)
+            `when`(backend.getQuantumSafeConditions(accountUuid.value))
+                .thenReturn(
+                    JniQuantumSafeConditions(isSeedAccount = true, isUpgradeActive = false)
+                )
+
+            val conditions = TypesafeBackendImpl(backend).getQuantumSafeConditions(accountUuid)
+
+            assertEquals(
+                QuantumSafeConditions(isSeedAccount = true, isUpgradeActive = false),
+                conditions
+            )
+        }
+
     /**
      * A minimal, hand-encoded `cash.z.wallet.sdk.ffi.Proposal` protobuf message — see
      * `OrchardMigrationSdkImplTest.fakeProposalBytes` for the full rationale. Just field 2
@@ -146,5 +223,7 @@ class TypesafeBackendImplTest {
         private const val OVERLAP_UFVK = "uviewtest1overlapfixture"
         private const val OVERLAP_ACCOUNT_UUID_SIZE = 16
         private const val RENAMED_ACCOUNT_NAME = "Renamed account"
+        private const val TPQ_ONLY_ADDRESS = "tutest1pqonlyfixture"
+        private const val ORDINARY_ADDRESS = "utest1ordinaryfixture"
     }
 }

@@ -173,15 +173,19 @@ runs:
     # ~/.cargo/git here, and every later cargo build (Gradle's included) finds the locked revisions
     # there without fetching. The token reaches git through GIT_CONFIG_* variables of this step,
     # never ~/.gitconfig or $GITHUB_ENV, so no later step or build script can read it. ~/.cargo/git
-    # is not part of the Rust cache above (private content).
+    # is not part of the Rust cache above (private content). Both the https:// and the ssh:// form
+    # of a zodl-inc URL are rewritten to the token URL (insteadOf is multi-valued), since the Cargo
+    # patch names slipstream-internal by its ssh:// URL.
     - name: Fetch the private cargo git dependencies
       if: steps.slipstream-token.outputs.token != ''
       shell: bash
       env:
         CARGO_NET_GIT_FETCH_WITH_CLI: "true"
-        GIT_CONFIG_COUNT: "1"
+        GIT_CONFIG_COUNT: "2"
         GIT_CONFIG_KEY_0: url.https://x-access-token:${{ steps.slipstream-token.outputs.token }}@github.com/zodl-inc/.insteadOf
         GIT_CONFIG_VALUE_0: https://github.com/zodl-inc/
+        GIT_CONFIG_KEY_1: url.https://x-access-token:${{ steps.slipstream-token.outputs.token }}@github.com/zodl-inc/.insteadOf
+        GIT_CONFIG_VALUE_1: ssh://git@github.com/zodl-inc/
       run: cargo fetch --locked --manifest-path backend-lib/Cargo.toml
     - name: Gradle Binary Download
       if: steps.gradle-binary-cache-restore.outputs.cache-hit != 'true'

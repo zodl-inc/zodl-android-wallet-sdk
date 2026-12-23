@@ -46,8 +46,20 @@ data class SlipstreamAccountBalance(
     val orchard: SlipstreamPoolBalance,
     /** Unspent Ironwood (Orchard note-version V3) outputs; zero when the account holds none. */
     val ironwood: SlipstreamPoolBalance,
-    /** All unspent transparent outputs regardless of confirmations (zero-conf shieldable). */
-    val unshielded: Long
+    /**
+     * All unspent transparent outputs at the account's P2PKH and P2SH receivers regardless of confirmations
+     * (zero-conf shieldable). Leaves out the post-quantum transparent value.
+     */
+    val unshielded: Long,
+    /** Value at the account's post-quantum transparent receivers that librustzcash counts as spendable. */
+    val tpqSpendable: Long,
+    /** Value at the account's post-quantum transparent receivers that is not spendable yet. */
+    val tpqPending: Long,
+    /**
+     * The confirmed, unlocked and mature part of [unshielded], the most a Quantum Safe move can draw from the
+     * transparent pool. Zero while recovering, like every other component.
+     */
+    val unshieldedSpendable: Long
 )
 
 /**

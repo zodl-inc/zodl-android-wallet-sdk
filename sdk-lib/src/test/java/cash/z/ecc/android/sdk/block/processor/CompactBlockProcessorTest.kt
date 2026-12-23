@@ -16,6 +16,7 @@ import cash.z.ecc.android.sdk.internal.transaction.TransactionSubmitter
 import cash.z.ecc.android.sdk.model.BlockHeight
 import cash.z.ecc.android.sdk.model.CreatedTransaction
 import cash.z.ecc.android.sdk.model.FirstClassByteArray
+import cash.z.ecc.android.sdk.model.Proposal
 import cash.z.ecc.android.sdk.model.SdkFlags
 import cash.z.ecc.android.sdk.model.TransactionSubmitResult
 import cash.z.ecc.android.sdk.model.Zatoshi
@@ -66,6 +67,31 @@ class CompactBlockProcessorTest {
                 limitTime = CompactBlockProcessor.SYNCHRONIZATION_RESTART_TIMEOUT
             )
         }
+    }
+
+    @Test
+    fun continuity_errors_rewind_immediately_until_the_rewind_reaches_the_maximum_reorg_depth() {
+        assertEquals(
+            CompactBlockProcessor.MAX_REORG_SIZE,
+            CompactBlockProcessor.REWIND_DISTANCE * CompactBlockProcessor.MAX_IMMEDIATE_CONTINUITY_REWINDS
+        )
+        repeat(CompactBlockProcessor.MAX_IMMEDIATE_CONTINUITY_REWINDS) { rewindsSoFar ->
+            assertFalse(CompactBlockProcessor.shouldNapBeforeContinuityRewind(rewindsSoFar))
+        }
+    }
+
+    @Test
+    fun continuity_errors_past_the_maximum_reorg_depth_nap_before_each_rewind() {
+        assertTrue(
+            CompactBlockProcessor.shouldNapBeforeContinuityRewind(
+                CompactBlockProcessor.MAX_IMMEDIATE_CONTINUITY_REWINDS
+            )
+        )
+        assertTrue(
+            CompactBlockProcessor.shouldNapBeforeContinuityRewind(
+                CompactBlockProcessor.MAX_IMMEDIATE_CONTINUITY_REWINDS + 1
+            )
+        )
     }
 
     @Test
@@ -143,6 +169,30 @@ class CompactBlockProcessorTest {
 
             verify(txManager, never()).submit(encodedTransaction)
             assertTrue(submitter.submissions.contains(Submission(encodedTransaction.txId, endpoint)))
+        }
+    }
+
+    @Test
+    fun resubmission_without_a_plan_skips_a_transaction_requiring_tor_when_tor_is_off() {
+        runBlocking {
+            val transaction = transactionOverview(1)
+            val repository = mock(DerivedDataRepository::class.java)
+            val txManager = mock(OutboundTransactionManager::class.java)
+            val pendingSubmitPlanStore = PendingSubmitPlanStore()
+            val submitter = FakeTransactionSubmitter()
+            val processor = processor(repository, txManager, pendingSubmitPlanStore, submitter)
+            val proposal = mock(Proposal::class.java)
+            `when`(proposal.toByteArray()).thenReturn(byteArrayOf(0x07))
+            pendingSubmitPlanStore.migrationMarks.markProposal(proposal, requireTor = true)
+            pendingSubmitPlanStore.migrationMarks.markTransactionsOf(proposal, listOf(transaction.rawId))
+            `when`(repository.findUnminedTransactionsWithinExpiry(BlockHeight(100))).thenReturn(listOf(transaction))
+            `when`(repository.findEncodedTransactionByTxId(transaction.rawId))
+                .thenReturn(encodedTransaction(transaction.rawId))
+
+            processor.resubmitUnminedTransactionsForTest(BlockHeight(100))
+
+            verifyNoInteractions(txManager)
+            assertTrue(submitter.submissions.isEmpty())
         }
     }
 

@@ -41,9 +41,12 @@ import cash.z.ecc.android.sdk.TransferAttemptOutcome
 import cash.z.ecc.android.sdk.TransferProposal
 import cash.z.ecc.android.sdk.TransferResult
 import cash.z.ecc.android.sdk.UnsignedPreparationPczt
+import cash.z.ecc.android.sdk.exception.TransactionEncoderException
+import cash.z.ecc.android.sdk.exception.proposalTooLargeReason
 import cash.z.ecc.android.sdk.internal.db.DatabaseCoordinator
 import cash.z.ecc.android.sdk.internal.ext.clearContents
 import cash.z.ecc.android.sdk.internal.ext.toHexReversed
+import cash.z.ecc.android.sdk.internal.jni.ProposalRejectedException
 import cash.z.ecc.android.sdk.internal.jni.RustBackend
 import cash.z.ecc.android.sdk.internal.model.LazyTorClient
 import cash.z.ecc.android.sdk.internal.model.TorClient
@@ -74,8 +77,10 @@ import cash.z.ecc.android.sdk.model.Pczt
 import cash.z.ecc.android.sdk.model.Proposal
 import cash.z.ecc.android.sdk.model.SdkFlags
 import cash.z.ecc.android.sdk.model.TransactionId
+import cash.z.ecc.android.sdk.model.TransactionPool
 import cash.z.ecc.android.sdk.model.TransactionSubmitResult
 import cash.z.ecc.android.sdk.model.UnifiedSpendingKey
+import cash.z.ecc.android.sdk.model.Zatoshi
 import cash.z.ecc.android.sdk.model.ZcashNetwork
 import cash.z.ecc.android.sdk.util.WalletClientFactory
 import co.electriccoin.lightwallet.client.ServiceMode
@@ -151,12 +156,18 @@ internal class OrchardMigrationSdkImpl(
      */
     private val broadcaster: MigrationTransactionBroadcaster? = null,
     /**
-     * The consensus branch ID of a block height, for judging whether a transfer can still be mined at
-     * the wallet's next height. Production callers keep the default, the Rust layer's consensus rules
-     * ([consensusBranchIdForHeight]); a plain JVM unit test, which has no native library, substitutes
-     * a table.
+     * Judges whether a transfer can still be mined at the wallet's next height. Production callers keep
+     * the default, the Rust layer's check ([transactionSubmittability]), which reads the transaction with
+     * librustzcash; a plain JVM unit test, which has no native library, substitutes a stand-in.
      */
-    private val branchIdForHeight: (BlockHeight) -> Long? = { consensusBranchIdForHeight(network, it) },
+    private val submittability: SubmittabilityCheck = { rawTx, next ->
+        transactionSubmittability(network, rawTx, next)
+    },
+    /**
+     * Replaces the migration's own Tor client, null meaning Tor failed to start. Production never supplies it; a
+     * plain JVM unit test, which has no native library, does.
+     */
+    private val torClientProvider: (suspend () -> TorClient?)? = null,
 ) : OrchardMigrationSdk {
     /**
      * [NetworkPrivacyOptions.useTor] is a per-migration setting, independent of the app's global
@@ -460,7 +471,7 @@ internal class OrchardMigrationSdkImpl(
                     prepared = signed,
                     rawTx = migrationBackend.extractBroadcastTx(dbDataPath, network, account, signed.pcztBytes),
                     endpoint = defaultSubmitEndpoint,
-                    useTor = false,
+                    useTor = isTorUsed(useTor = false, signed.txid),
                 )
             }
         val submitResult = serializedBroadcast(prepared)
@@ -493,7 +504,7 @@ internal class OrchardMigrationSdkImpl(
                     prepared = stored,
                     rawTx = migrationBackend.extractBroadcastTx(dbDataPath, network, account, stored.pcztBytes),
                     endpoint = options.submissionEndpoint?.let(::parseSubmissionEndpoint) ?: defaultSubmitEndpoint,
-                    useTor = options.useTor,
+                    useTor = isTorUsed(options.useTor, stored.txid),
                 )
             }
         val submitResult = serializedBroadcast(prepared)
@@ -576,6 +587,7 @@ internal class OrchardMigrationSdkImpl(
         gatedLoggedRead("applyKeystoneBatchSignatures") {
             migrationBackend
                 .applyKeystoneBatchSignatures(
+                    network,
                     splitUnsignedPczt?.toByteArray(),
                     transferUnsignedPczts.map(Pczt::toByteArray).toTypedArray(),
                     batchSignResponse,
@@ -612,14 +624,83 @@ internal class OrchardMigrationSdkImpl(
     // every other propose*/sign* method nearby also being there — with no actual data dependency,
     // it contended for MIGRATION_DB_ACCESS_MUTEX against every real migration operation (up to the
     // ~6s worst case a loggedRetryLoop race retry holds it for) for zero benefit.
-    override suspend fun proposeImmediateMigration(): Proposal =
+    override suspend fun proposeImmediateMigration(): Proposal = proposeImmediateOrchardMigration(requireTor = false)
+
+    private suspend fun proposeImmediateOrchardMigration(requireTor: Boolean): Proposal =
         loggedRead("proposeImmediateMigration") {
             val dbDataPath = dbDataPath()
             val account = account ?: noAccountAvailable()
-            Proposal.fromByteArray(migrationBackend.proposeImmediateSendMax(dbDataPath, network, account)).also {
+            Proposal.fromByteArray(proposeImmediateSendMax(dbDataPath, account)).also {
                 // The transactions created from it are never reported as rejected (see MigrationTransactionMarks).
-                markMigration { markProposal(it) }
+                markMigration { markProposal(it, requireTor) }
             }
+        }
+
+    override suspend fun proposeImmediateMigration(
+        source: TransactionPool,
+        destination: TransactionPool
+    ): Proposal = proposeImmediateMigration(source, destination, requireTor = false)
+
+    override suspend fun proposeImmediateMigration(
+        source: TransactionPool,
+        destination: TransactionPool,
+        requireTor: Boolean
+    ): Proposal {
+        if (destination != TransactionPool.IRONWOOD) {
+            throw TransactionEncoderException.ImmediateMigrationUnsupportedPoolsException(source, destination)
+        }
+        return when (source) {
+            TransactionPool.ORCHARD -> {
+                proposeImmediateOrchardMigration(requireTor)
+            }
+
+            TransactionPool.SAPLING -> {
+                proposeImmediateSaplingMigration(requireTor)
+            }
+
+            TransactionPool.TRANSPARENT,
+            TransactionPool.IRONWOOD,
+            TransactionPool.TPQ -> {
+                throw TransactionEncoderException.ImmediateMigrationUnsupportedPoolsException(source, destination)
+            }
+        }
+    }
+
+    // loggedRead for the same reason as proposeImmediateMigration(): the Sapling sweep touches only the ordinary
+    // wallet, never the persisted MigrationState.
+    private suspend fun proposeImmediateSaplingMigration(requireTor: Boolean): Proposal =
+        loggedRead("proposeImmediateSaplingMigration") {
+            val dbDataPath = dbDataPath()
+            val account = account ?: noAccountAvailable()
+            val bytes =
+                proposeImmediateSendMax(dbDataPath, account) {
+                    migrationBackend.proposeImmediateSaplingSendMax(dbDataPath, network, account)
+                }
+            Proposal.fromByteArray(bytes).also {
+                checkSaplingSweep(it)
+                // The transactions created from it are never reported as rejected (see MigrationTransactionMarks).
+                markMigration { markProposal(it, requireTor) }
+            }
+        }
+
+    /**
+     * The backend's immediate sweep proposal for [account], from [propose] (the Orchard sweep by default). A sweep too
+     * large for its bound (a block for Orchard, the ZIP 273 relay size for Sapling, or a ZIP 218 action limit),
+     * rejected by the backend as [ProposalRejectedException.TRANSACTION_TOO_LARGE], is thrown as
+     * [cash.z.ecc.android.sdk.exception.TransactionEncoderException.ProposalTooLargeException]; every other failure is
+     * thrown as the backend reports it.
+     */
+    private suspend fun proposeImmediateSendMax(
+        dbDataPath: String,
+        account: AccountUuid,
+        propose: suspend () -> ByteArray = {
+            migrationBackend.proposeImmediateSendMax(dbDataPath, network, account)
+        }
+    ): ByteArray =
+        try {
+            propose()
+        } catch (e: ProposalRejectedException) {
+            throw e.proposalTooLargeReason() ?: e
         }
 
     override suspend fun signAndStoreMigrationSchedule(schedule: MigrationSchedule, usk: UnifiedSpendingKey) =
@@ -721,11 +802,23 @@ internal class OrchardMigrationSdkImpl(
      * any other failure of that call.
      */
     private suspend fun markMigration(mark: suspend MigrationTransactionMarks.() -> Unit) {
+        migrationMarks().mark()
+    }
+
+    private suspend fun migrationMarks() =
         MigrationTransactionMarks(
             preferenceProviderHolder(),
             PendingSubmitPlanStore.namespaceFor(network.id, alias)
-        ).mark()
-    }
+        )
+
+    /**
+     * Whether the transaction [txId] goes over Tor: when this call asks for it ([useTor]), or its mark requires it,
+     * which outlasts retries and restarts. A mark that cannot be read throws, so nothing is sent.
+     */
+    private suspend fun isTorUsed(
+        useTor: Boolean,
+        txId: ByteArray
+    ): Boolean = useTor || migrationMarks().requiresTor(FirstClassByteArray(txId))
 
     /**
      * F2: probe for a duplicate/already-on-chain rejection before mapping (see [mapSubmitResult]).
@@ -983,7 +1076,7 @@ internal class OrchardMigrationSdkImpl(
             return BroadcastPreparation.Settled(TransferAttemptOutcome.NothingDue)
         }
         val nextHeight = BlockHeight.new(walletTip + 1)
-        val refusal = checkSubmittable(rawTx, network, nextHeight, branchIdForHeight)
+        val refusal = checkSubmittable(rawTx, nextHeight, submittability)
         if (refusal != null) {
             Twig.warn {
                 "MIGRATION_DIAG OrchardMigrationSdk: transfer ${prepared.id} cannot be mined at $nextHeight " +
@@ -1001,6 +1094,8 @@ internal class OrchardMigrationSdkImpl(
             )
             return BroadcastPreparation.Settled(TransferAttemptOutcome.Executed(TransferResult.InvalidNote))
         }
+        // Read before the in-flight mark, so that a failure to read it leaves no mark gating sync.
+        val useTor = isTorUsed(options.useTor, prepared.txid)
         // Mark the broadcast as in-flight before attempting the network call so the sync engine
         // is gated for the duration. A stale mark from a crash self-expires in
         // BROADCAST_IN_FLIGHT_WINDOW_SECONDS.
@@ -1017,7 +1112,7 @@ internal class OrchardMigrationSdkImpl(
                     prepared = prepared,
                     rawTx = rawTx,
                     endpoint = options.submissionEndpoint?.let(::parseSubmissionEndpoint) ?: defaultSubmitEndpoint,
-                    useTor = options.useTor,
+                    useTor = useTor,
                     inFlightPrefs = attempt.prefs,
                 ),
         )
@@ -1073,7 +1168,7 @@ internal class OrchardMigrationSdkImpl(
         val observedTip =
             if (recordedResultTag(mapped.tag) == RESULT_TAG_AWAITING_REEVALUATION) {
                 maxOf(
-                    fetchObservedTipAfterRejection(options.useTor, ready.plan.endpoint),
+                    fetchObservedTipAfterRejection(ready.plan.useTor, ready.plan.endpoint),
                     chainTipEstimator.walletTip(),
                 )
             } else {
@@ -1221,9 +1316,11 @@ internal class OrchardMigrationSdkImpl(
             val verdict = migrationBackend.migrationUpgradeVerdict(dbDataPath, network, account, nextHeight)
             when (verdict.getOrNull(0)?.toInt()) {
                 VERDICT_INTERRUPTED -> {
-                    MigrationAdvanceStep.InterruptedByNetworkUpgrade(
-                        verdict.getOrNull(1)?.takeIf { it >= nu7 } ?: nu7
-                    )
+                    val reported = verdict.getOrNull(1)?.takeIf { it > 0 }
+                    if (reported == null) {
+                        Twig.warn { "Upgrade verdict carries no activation height; using NU7 at $nu7" }
+                    }
+                    MigrationAdvanceStep.InterruptedByNetworkUpgrade((reported ?: nu7).coerceAtLeast(nu7))
                 }
 
                 VERDICT_AWAIT_SCAN -> {
@@ -1368,7 +1465,7 @@ internal class OrchardMigrationSdkImpl(
 
     override suspend fun migrationDustThresholdZatoshi(): Long =
         loggedRead("migrationDustThresholdZatoshi") {
-            migrationBackend.migrationDustThresholdZatoshi()
+            migrationBackend.migrationDustThresholdZatoshi(dbDataPath(), network)
         }
 
     override suspend fun migratableOrchardTotal(): Long =
@@ -1553,14 +1650,33 @@ internal class OrchardMigrationSdkImpl(
         endpoint: LightWalletEndpoint,
     ): TransactionSubmitResult {
         broadcaster?.let { return it.submit(rawTx, txId, useTor, endpoint) }
-        val torClient = if (useTor) torClientLazy.getInstance(Unit) else null
+        return submitThroughWalletClient(rawTx, txId, useTor, endpoint)
+    }
+
+    private suspend fun submitThroughWalletClient(
+        rawTx: ByteArray,
+        txId: ByteArray,
+        useTor: Boolean,
+        endpoint: LightWalletEndpoint,
+    ): TransactionSubmitResult {
+        val torClient = if (useTor) migrationTorClient() else null
+        // Tor was asked for and failed to start: nothing is sent, rather than sent directly.
+        if (useTor && torClient == null) {
+            return TransactionSubmitResult.Failure(
+                txId = FirstClassByteArray(txId),
+                grpcError = true,
+                code = TOR_UNAVAILABLE_CODE,
+                description = "Tor is unavailable",
+                isTorFailure = true,
+            )
+        }
         val client = WalletClientFactory(context, torClient?.let { resolved -> LazyTorClient { resolved } }).create(endpoint)
         return try {
             withBroadcastTimeout(useTor = useTor, txId = txId) {
                 client.submitTransaction(
                     FirstClassByteArray(rawTx),
                     FirstClassByteArray(txId),
-                    SdkFlags(isTorEnabled = useTor && torClient != null, isExchangeRateEnabled = false),
+                    SdkFlags(isTorEnabled = useTor, isExchangeRateEnabled = false),
                     network,
                 ) { chainTipEstimator.walletTip().takeIf { it > 0 } }
             }
@@ -1587,9 +1703,11 @@ internal class OrchardMigrationSdkImpl(
         useTor: Boolean,
         endpoint: LightWalletEndpoint,
     ): Long {
-        val torClient = if (useTor) torClientLazy.getInstance(Unit) else null
+        val torClient = if (useTor) migrationTorClient() else null
+        // Without the Tor it was asked to use there is no tip, rather than one read directly.
+        if (useTor && torClient == null) return -1L
         val client = WalletClientFactory(context, torClient?.let { resolved -> LazyTorClient { resolved } }).create(endpoint)
-        val sdkFlags = SdkFlags(isTorEnabled = useTor && torClient != null, isExchangeRateEnabled = false)
+        val sdkFlags = SdkFlags(isTorEnabled = useTor, isExchangeRateEnabled = false)
         return try {
             parseObservedTipResponse(
                 client.getLatestBlockHeight(sdkFlags ifTor ServiceMode.Group("migration-observed-tip"))
@@ -1600,6 +1718,9 @@ internal class OrchardMigrationSdkImpl(
             withContext(NonCancellable) { client.dispose() }
         }
     }
+
+    private suspend fun migrationTorClient(): TorClient? =
+        if (torClientProvider != null) torClientProvider.invoke() else torClientLazy.getInstance(Unit)
 
     private suspend fun migrationTorDir(context: Context): File =
         File(Files.getZcashNoBackupSubdirectory(context), MIGRATION_TOR_SUBDIR)
@@ -1876,6 +1997,9 @@ internal val BROADCAST_TIMEOUT = 60.seconds
 // distinguishable in logs/telemetry from an actual server response code.
 private const val BROADCAST_TIMEOUT_CODE = -2
 
+// The same kind of sentinel: the migration's Tor client failed to start, so nothing was sent.
+private const val TOR_UNAVAILABLE_CODE = -3
+
 /**
  * Runs [block] (a submit attempt) under a [timeout], mapping a timeout into the same
  * [TransactionSubmitResult.Failure] shape a real gRPC failure would produce instead of letting
@@ -1977,6 +2101,25 @@ internal fun shouldSkipReSendAlreadyMined(
     nowEpochSeconds: Long,
     minedHeight: Long,
 ): Boolean = isBroadcastInFlight(nowEpochSeconds, inFlightUntilEpochSeconds) && minedHeight >= 0L
+
+/**
+ * Checks that [proposal], the backend's immediate Sapling sweep, is one transaction drawing a positive value from
+ * Sapling notes and nothing from any other pool, so a Sapling migration can never spend another pool's funds.
+ *
+ * @throws IllegalStateException if it is not.
+ */
+internal fun checkSaplingSweep(proposal: Proposal) {
+    check(proposal.transactionCount() == 1) {
+        "The immediate Sapling migration must be one transaction, not ${proposal.transactionCount()}"
+    }
+    check(proposal.amountDrawnFrom(TransactionPool.SAPLING) > Zatoshi(0)) {
+        "The immediate Sapling migration draws nothing from Sapling"
+    }
+    val otherPools = TransactionPool.entries.filter { it != TransactionPool.SAPLING }
+    check(otherPools.all { proposal.amountDrawnFrom(it) == Zatoshi(0) }) {
+        "The immediate Sapling migration must draw from Sapling only"
+    }
+}
 
 private fun JniMigrationProgress.toPublic(): MigrationProgress =
     MigrationProgress(

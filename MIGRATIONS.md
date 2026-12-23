@@ -3,6 +3,25 @@ Troubleshooting Migrations
 
 Note: Going forward, migrations will be incorporated into the CHANGELOG.md.
 
+Migration to the post-quantum sync engine (Unreleased)
+---------------------------------
+Nothing changes at a call site; three things change around it.
+
+- **TLS provider** (libraries built with the sync engine). The native library installs the sync engine's rustls provider (aws-lc-rs, X25519MLKEM768 offered
+  first) as the process-wide default when it loads, before any other TLS use. An app that ships its own native code
+  on rustls 0.23 in the same process and installs a provider of its own must do so before the SDK's library loads,
+  or its install is refused (`CryptoProvider::install_default` returns an error, it does not panic) and the SDK's
+  provider is used.
+- **Relay lists in the engine.** With a relay URL that lists several relays, the engine's own routes (the
+  Slipstream sync, OHTTP over Tor, voting, the third-party host list refresh) now spread their posts over every
+  relay of the list, as the SDK's own transport does, instead of only the first.
+- **Version 2 envelope.** A network configured with version 2 keys now reads the version 2 envelope on every OHTTP
+  route, the engine's included, and the post-quantum settings are set for the rest of the process once the
+  configuration is installed (different ones are refused, as a different base configuration is). When a sync keeps failing with OHTTP on, check `Ohttp.envelopeV2State(isTestnet)`: on
+  `UNREADABLE`, `Ohttp.resetUnreadableEnvelopeV2State(isTestnet)` repairs it; on `STORAGE_FAILED`, the storage of
+  `envelopeV2StateDirectory` needs repair (space, permissions). Keep calling `Ohttp.clearSenderPool()` when the
+  app goes to the background: it now also empties the engine's pool.
+
 Migration to Version 1.11
 ---------------------------------
 The way the SDK is initialized has changed.  The `Initializer` object has been removed and `Synchronizer.new` now takes a longer parameter list which includes the parameters previously passed to `Initializer`.

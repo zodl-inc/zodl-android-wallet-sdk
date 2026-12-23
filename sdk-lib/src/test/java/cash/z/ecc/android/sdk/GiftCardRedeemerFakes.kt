@@ -25,7 +25,6 @@ import cash.z.ecc.android.sdk.model.TransactionId
 import cash.z.ecc.android.sdk.model.TransactionOverview
 import cash.z.ecc.android.sdk.model.TransactionSizeBound
 import cash.z.ecc.android.sdk.model.TransactionSubmitResult
-import cash.z.ecc.android.sdk.model.UnifiedSpendingKey
 import cash.z.ecc.android.sdk.model.WalletBalance
 import cash.z.ecc.android.sdk.model.Zatoshi
 import cash.z.ecc.android.sdk.model.ZcashNetwork
@@ -77,6 +76,9 @@ internal class FakeCardWallet(
     var transactionReads = 0
     var creations = 0
 
+    /** Runs while [proposeSendMax] proposes, before the proposal is returned. */
+    var onPropose: suspend () -> Unit = {}
+
     override val network: ZcashNetwork = ZcashNetwork.Mainnet
     override var onCriticalErrorHandler: ((Throwable?) -> Boolean)? = null
     override var onProcessorErrorHandler: ((Throwable?) -> Boolean)? = null
@@ -111,6 +113,7 @@ internal class FakeCardWallet(
         sizeBound: TransactionSizeBound
     ): Proposal {
         proposed = true
+        onPropose()
         proposalFailure?.let { throw it }
         val proposal = mock(Proposal::class.java)
         `when`(proposal.totalFeeRequired()).thenReturn(fee)
@@ -122,7 +125,8 @@ internal class FakeCardWallet(
         object : Broadcaster {
             override suspend fun createProposedTransactions(
                 proposal: Proposal,
-                usk: UnifiedSpendingKey,
+                account: Account,
+                seed: FirstClassByteArray,
                 ovkPolicy: OvkPolicy,
                 sizeBound: TransactionSizeBound
             ): List<CreatedTransaction> {
@@ -160,7 +164,6 @@ internal class FakeCardWallet(
  * reports [isDisconnectedUntilFirstPass], as the Slipstream engine's do. [seeds] holds the seed
  * array each open was handed, and [seedsAtOpen] a copy of its contents taken during that open. [onErase] runs at
  * every erase with its number, from 1, before [erased] records it: throwing fails that erase.
- * [onDeriveSpendingKey] runs while a redemption derives the card's spending key.
  */
 @Suppress("LongParameterList")
 internal class FakeWallets(
@@ -169,8 +172,7 @@ internal class FakeWallets(
     private val isExactBirthdayAvailable: Boolean = true,
     private val isDisconnectedUntilFirstPass: Boolean = false,
     private val onOpen: suspend ((Throwable?) -> Boolean) -> Unit = {},
-    private val onErase: suspend (Int) -> Unit = {},
-    private val onDeriveSpendingKey: suspend () -> Unit = {}
+    private val onErase: suspend (Int) -> Unit = {}
 ) : GiftCardWallets {
     constructor(cardWallet: FakeCardWallet, openFailure: Exception? = null) :
         this(listOf(cardWallet), openFailure)
@@ -228,13 +230,10 @@ internal class FakeWallets(
         return address
     }
 
-    override suspend fun deriveSpendingKey(
-        seed: ByteArray,
+    override suspend fun minimumFee(
+        synchronizer: Synchronizer,
         network: ZcashNetwork
-    ): UnifiedSpendingKey {
-        onDeriveSpendingKey()
-        return mock(UnifiedSpendingKey::class.java)
-    }
+    ): Zatoshi = CARD_MINIMUM_FEE
 }
 
 /**
@@ -329,6 +328,12 @@ internal fun cardBalances(pending: Long) =
 
 /** The chain tip a [FakeCardWallet] has seen and scanned up to, unless a test moves it. */
 internal val CARD_WALLET_TIP: BlockHeight = BlockHeight.new(3_000_100)
+
+/**
+ * The minimum fee the fake wallets report: the ZIP 317 minimum fee before ZIP 2009. The balances of the tests are
+ * sized around it. The real value comes from the Rust backend, which unit tests cannot load.
+ */
+internal val CARD_MINIMUM_FEE: Zatoshi = Zatoshi(10_000)
 
 internal val GIFT_CARD_TEST_ENDPOINT = LightWalletEndpoint("localhost", 9067, false)
 

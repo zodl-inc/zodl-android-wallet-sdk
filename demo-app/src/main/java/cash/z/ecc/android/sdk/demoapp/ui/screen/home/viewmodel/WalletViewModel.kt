@@ -23,6 +23,7 @@ import cash.z.ecc.android.sdk.model.Account
 import cash.z.ecc.android.sdk.model.AccountBalance
 import cash.z.ecc.android.sdk.model.AccountUuid
 import cash.z.ecc.android.sdk.model.BlockHeight
+import cash.z.ecc.android.sdk.model.FirstClassByteArray
 import cash.z.ecc.android.sdk.model.ObserveFiatCurrencyResult
 import cash.z.ecc.android.sdk.model.PercentDecimal
 import cash.z.ecc.android.sdk.model.PersistableWallet
@@ -122,6 +123,16 @@ class WalletViewModel(
                 null
             )
 
+    /** The seed of the wallet, which `Synchronizer.createProposedTransactions` derives the account's keys from. */
+    private suspend fun currentSeed(): FirstClassByteArray {
+        val wallet = secretState.filterIsInstance<SecretState.Ready>().first().persistableWallet
+        return FirstClassByteArray(
+            withContext(Dispatchers.IO) {
+                Mnemonics.MnemonicCode(wallet.seedPhrase.joinToString()).toSeed()
+            }
+        )
+    }
+
     @OptIn(ExperimentalCoroutinesApi::class)
     val walletSnapshot: StateFlow<WalletSnapshot?> =
         synchronizer
@@ -219,8 +230,8 @@ class WalletViewModel(
         if (null != synchronizer) {
             val account = getCurrentAccount()
             viewModelScope.launch {
-                val spendingKey = spendingKey.filterNotNull().first()
-                runCatching { synchronizer.send(spendingKey, account, zecSend) }
+                val seed = currentSeed()
+                runCatching { synchronizer.send(seed, account, zecSend) }
                     .onSuccess { mutableSendState.value = SendState.Sent(it.toList()) }
                     .onFailure { mutableSendState.value = SendState.Error(it) }
             }
@@ -297,14 +308,15 @@ class WalletViewModel(
         if (null != synchronizer) {
             val account = getCurrentAccount()
             viewModelScope.launch {
-                val spendingKey = spendingKey.filterNotNull().first()
+                val seed = currentSeed()
                 kotlin
                     .runCatching {
                         @Suppress("MagicNumber")
                         synchronizer.proposeShielding(account, Zatoshi(100000))?.let {
                             synchronizer.createProposedTransactions(
                                 it,
-                                spendingKey
+                                account,
+                                seed
                             )
                         }
                     }.onSuccess { it?.let { mutableSendState.value = SendState.Sent(it.toList()) } }

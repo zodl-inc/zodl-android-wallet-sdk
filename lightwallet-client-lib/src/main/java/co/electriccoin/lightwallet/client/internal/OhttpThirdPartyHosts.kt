@@ -103,14 +103,19 @@ internal object OhttpThirdPartyHosts {
     fun isFixedDestination(host: String): Boolean =
         proxyGatewayHostFor(host) != null || host.lowercase() in OHTTP_FIXED_DESTINATION_HOSTS
 
+    /** Whether [host] is, or maps to, an alias that only the mainnet gateway routes. */
+    fun isMainnetOnly(host: String): Boolean =
+        proxyGatewayHostFor(host) in OHTTP_MAINNET_ONLY_ALIAS_HOSTS
+
     /**
      * Returns, or throws [OhttpUnsupportedHostException] before anything is sent to [host].
      *
-     * A fixed destination passes without the list. Any other host needs an `https` URL and no port but 443,
-     * since the request is sent under the host alone. A refresh that is due runs first, over [exchange]; a
-     * host the list does not carry then gets one more refresh when the list is worth asking again, and waits
-     * up to [runningRefreshWaitMs] for a refresh another caller is running, before it is refused. Every wait
-     * happens in the caller's coroutine, and a cancelled caller stops waiting.
+     * A mainnet-only alias is refused on testnet. A fixed destination passes without the list. Any other host
+     * needs an `https` URL and no port but 443, since the request is sent under the host alone. A refresh that
+     * is due runs first, over [exchange]; a host the list does not carry then gets one more refresh when the
+     * list is worth asking again, and waits up to [runningRefreshWaitMs] for a refresh another caller is
+     * running, before it is refused. Every wait happens in the caller's coroutine, and a cancelled caller
+     * stops waiting.
      */
     @Suppress("LongParameterList")
     suspend fun admit(
@@ -122,8 +127,9 @@ internal object OhttpThirdPartyHosts {
         runningRefreshWaitMs: Long = RUNNING_REFRESH_WAIT_MS,
         exchange: Exchange,
     ) {
-        if (isFixedDestination(host)) return
-        if (!isRoutableForm(scheme, port)) throw OhttpUnsupportedHostException(host)
+        val testnetRefused = testnet && isMainnetOnly(host)
+        if (!testnetRefused && isFixedDestination(host)) return
+        if (testnetRefused || !isRoutableForm(scheme, port)) throw OhttpUnsupportedHostException(host)
 
         refresh(codec, testnet, exchange)
         if (isCarried(codec, testnet, host)) return

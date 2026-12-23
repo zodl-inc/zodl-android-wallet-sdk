@@ -23,10 +23,14 @@ use jni::{
 };
 use pczt_ledger::{
     apdu::StatusWord,
+    apply::ApplyError,
     framing::FramingError,
     limits::LimitViolation,
     pairing::{InvalidDeviceIdentity, PairingError},
+    plan::PlanError,
     session::{LedgerViolation, SessionError},
+    shape::ShapeError,
+    viewing::OtherAccountError,
 };
 use tracing::error;
 
@@ -39,12 +43,20 @@ const JNI_LEDGER_EXCEPTION: &str =
 /// reason: String?)`.
 const JNI_LEDGER_EXCEPTION_CTOR: &str = "(IIZZLjava/lang/String;)V";
 
+/// The reason for a PCZT that decodes but fails librustzcash's validation. The validation error's
+/// own rendering is not used: the PCZT's contents are not for an error message.
+pub(crate) const INVALID_PCZT: &str = "the PCZT is invalid";
+
+/// The reason for bytes that do not decode as a PCZT at all.
+pub(crate) const UNPARSED_PCZT: &str = "the transaction bytes are not a PCZT";
+
 /// The status word slot's value when the failure carries none.
 const NO_STATUS_WORD: i32 = -1;
 
 /// The failure kinds. The discriminants are the wire values `JniLedgerException.kind` carries and
 /// are stable: the Kotlin layer maps them one to one, so a value is never reused. They match the
-/// swift SDK's `LedgerErrorKind`, so the two SDKs classify every failure the same way.
+/// swift SDK's `LedgerErrorKind`, so the two SDKs classify every failure the same way; a kind
+/// added on one side takes the same value on the other.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(i32)]
 pub(crate) enum Kind {
@@ -55,7 +67,9 @@ pub(crate) enum Kind {
     /// The device is not running the Zcash app, or runs a version that does not know the
     /// instruction.
     WrongApp = 2,
-    /// The Zcash app on the device predates PCZT signing.
+    /// The Zcash app on the device is older than
+    /// [`MIN_LEDGER_APP_VERSION`](super::session::MIN_LEDGER_APP_VERSION), or predates an
+    /// instruction the transaction needs.
     AppTooOld = 3,
     /// The connected device is not the one the account was paired with, or a key or address
     /// the device answered with is not the one the wallet derives for the account.
@@ -77,6 +91,94 @@ pub(crate) enum Kind {
     InvalidInput = 10,
     /// `0x6901`: the device SDK refused the frame before the app saw it. Resend the same command.
     CmdNotAccepted = 11,
+    /// An output records an address the user entered (its ZIP 374 `user_address`) that is not a
+    /// Zcash address for the transaction's network, or that does not contain the receiver the
+    /// output pays.
+    UserAddressRefused = 12,
+    /// An output cannot be reviewed on the connected app version: it pays another account of the
+    /// device in a way only a newer app can show, carries an output extension the app does not
+    /// read, or the transaction declares more other accounts than the app accepts.
+    OutputNotReviewable = 13,
+}
+
+/// Whether `violation` is the app's age alone: the app predates the instructions the plan needs.
+///
+/// `HashedMemoUnsupported` is not: every app from the 3.12.0 floor reviews a hashed memo (fixed in
+/// v3.9.4), so a refusal for it can only come from a set that turns that review off, and updating
+/// the app would not lift it. It is `TransactionNotSignable`.
+fn is_app_age(violation: &LedgerViolation) -> bool {
+    matches!(
+        violation,
+        LedgerViolation::Limit(
+            LimitViolation::PcztUnsupported { .. } | LimitViolation::IronwoodUnsupported { .. }
+        )
+    )
+}
+
+/// Whether `violation` is a zero-valued output to another address, which the app signs without
+/// showing it or its memo. No app version shows one (from v3.11.1 the device settles every
+/// zero-valued output as a dummy), so updating the app would not help: it is
+/// `TransactionNotSignable`, ahead of an output only a newer app could review.
+fn is_zero_valued_output_not_reviewed(violation: &LedgerViolation) -> bool {
+    matches!(
+        violation,
+        LedgerViolation::Limit(LimitViolation::ZeroValuedOutputNotReviewed { .. })
+    )
+}
+
+/// Whether `violation` is an output the connected app version cannot review.
+fn is_output_not_reviewable(violation: &LedgerViolation) -> bool {
+    matches!(
+        violation,
+        LedgerViolation::Limit(
+            LimitViolation::OutputExtensionUnsupported { .. }
+                | LimitViolation::DeclaredOutputUnreadable { .. }
+                | LimitViolation::TooManyDeclaredAccounts { .. }
+        )
+    )
+}
+
+/// The kind of a pre-flight refusal, from the most actionable of its violations, in the order the
+/// swift SDK classifies them:
+///
+/// 1. `AppTooOld` when updating the app is all that stands in the way: at least one violation is
+///    the app's age, and every other is too or is an output the app cannot review.
+/// 2. `UserAddressRefused` when any output's recorded user address is refused.
+/// 3. `TransactionNotSignable` when any output is a zero-valued output to another address, which no
+///    app version shows (`ZeroValuedOutputNotReviewed`). The swift SDK does not have this step
+///    yet: there it falls to step 6, unless an unreviewable output beside it makes it step 4.
+/// 4. `OutputNotReviewable` when any output cannot be reviewed on this app version.
+/// 5. `InvalidInput` when an account passed as a sibling is the account being spent.
+/// 6. `TransactionNotSignable` otherwise.
+fn validation_kind(violations: &[LedgerViolation]) -> Kind {
+    let any = |matches: fn(&LedgerViolation) -> bool| violations.iter().any(matches);
+    if any(is_app_age)
+        && violations
+            .iter()
+            .all(|violation| is_app_age(violation) || is_output_not_reviewable(violation))
+    {
+        Kind::AppTooOld
+    } else if any(|violation| {
+        matches!(
+            violation,
+            LedgerViolation::Plan(PlanError::UserAddressRefused { .. })
+        )
+    }) {
+        Kind::UserAddressRefused
+    } else if any(is_zero_valued_output_not_reviewed) {
+        Kind::TransactionNotSignable
+    } else if any(is_output_not_reviewable) {
+        Kind::OutputNotReviewable
+    } else if any(|violation| {
+        matches!(
+            violation,
+            LedgerViolation::Plan(PlanError::DeclaredAccountIsSpent { .. })
+        )
+    }) {
+        Kind::InvalidInput
+    } else {
+        Kind::TransactionNotSignable
+    }
 }
 
 /// A failure, as the Kotlin layer receives it.
@@ -131,6 +233,12 @@ impl LedgerError {
         LedgerError::new(Kind::InvalidInput).with_reason(reason)
     }
 
+    /// A PCZT that librustzcash's validation refuses: invalid input, never a malformed reply,
+    /// whichever stage of the session found it.
+    pub(crate) fn invalid_pczt() -> Self {
+        LedgerError::invalid_input(INVALID_PCZT)
+    }
+
     /// A reply that does not have the shape the protocol promises, with fixed text.
     pub(crate) fn malformed_reply(reason: &'static str) -> Self {
         LedgerError::new(Kind::MalformedReply).with_reason(reason)
@@ -141,43 +249,42 @@ impl LedgerError {
         LedgerError::new(Kind::DeviceMismatch).with_reason(reason)
     }
 
-    /// An app too old to sign PCZTs.
+    /// An app older than [`MIN_LEDGER_APP_VERSION`](super::session::MIN_LEDGER_APP_VERSION).
     pub(crate) fn app_too_old(version: (u8, u8, u8)) -> Self {
+        let (major, minor, patch) = super::session::MIN_LEDGER_APP_VERSION;
         LedgerError::new(Kind::AppTooOld).with_reason(format!(
-            "the Zcash app on the device is v{}.{}.{}, which predates PCZT signing",
+            "the Zcash app on the device is v{}.{}.{}, older than v{major}.{minor}.{patch}, the \
+             oldest this SDK signs with",
             version.0, version.1, version.2
         ))
+    }
+
+    /// A sibling account the device does not accept as an output's destination. The engine's
+    /// message names the index only.
+    pub(crate) fn from_other_account(error: &OtherAccountError) -> Self {
+        LedgerError::invalid_input(format!("invalid sibling account: {error}"))
     }
 
     /// Maps a signing-session failure. `restartable` is the session's own
     /// `LedgerSignSession::is_restartable` after the failure; construction failures pass `false`.
     pub(crate) fn from_session(error: &SessionError, restartable: bool) -> Self {
         let mapped = match error {
-            SessionError::Parse(_) => {
-                LedgerError::invalid_input("the transaction bytes are not a PCZT")
-            }
-            // A plan refused only because the connected app predates the instructions it needs,
-            // or would hash a displayed memo wrongly (fixed by updating the app to v3.9.4), is
-            // the app's age, not the transaction's shape. Every violation has to be an app-age
-            // one: if any other rule is broken too, updating the app would not make the
-            // transaction signable, so a mixed set stays `TransactionNotSignable`.
+            SessionError::Parse(_) => LedgerError::invalid_input(UNPARSED_PCZT),
+            // The PCZT itself is what librustzcash refuses, so no other verdict applies, even
+            // when the same pass found other violations too.
             SessionError::Validation(violations)
-                if !violations.is_empty()
-                    && violations.iter().all(|violation| {
-                        matches!(
-                            violation,
-                            LedgerViolation::Limit(
-                                LimitViolation::PcztUnsupported { .. }
-                                    | LimitViolation::IronwoodUnsupported { .. }
-                                    | LimitViolation::HashedMemoUnsupported { .. }
-                            )
-                        )
-                    }) =>
+                if violations
+                    .iter()
+                    .any(|v| matches!(v, LedgerViolation::Plan(PlanError::InvalidPczt(_)))) =>
             {
-                LedgerError::new(Kind::AppTooOld).with_reason(error.to_string())
+                LedgerError::invalid_pczt()
             }
-            SessionError::Validation(_)
-            | SessionError::Shape(_)
+            SessionError::Shape(ShapeError::InvalidPczt(_))
+            | SessionError::Apply(ApplyError::InvalidPczt(_)) => LedgerError::invalid_pczt(),
+            SessionError::Validation(violations) => {
+                LedgerError::new(validation_kind(violations)).with_reason(error.to_string())
+            }
+            SessionError::Shape(_)
             | SessionError::AccountMismatch { .. }
             | SessionError::NonCompliantPath { .. }
             | SessionError::TransparentKeyMismatch { .. }

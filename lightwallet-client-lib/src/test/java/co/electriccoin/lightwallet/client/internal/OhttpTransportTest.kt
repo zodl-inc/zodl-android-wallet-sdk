@@ -6,6 +6,7 @@ import co.electriccoin.lightwallet.client.OhttpCodecResponse
 import co.electriccoin.lightwallet.client.OhttpException
 import co.electriccoin.lightwallet.client.OhttpProfileInfo
 import co.electriccoin.lightwallet.client.OhttpSealedRequest
+import co.electriccoin.lightwallet.client.OhttpSuite
 import co.electriccoin.lightwallet.client.OhttpVerifiedKey
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
@@ -554,9 +555,11 @@ class OhttpTransportTest {
         val tooLarge = OhttpException("an answer larger than 10485760 bytes")
         val failing =
             object : co.electriccoin.lightwallet.client.OhttpCodec by codec {
-                override fun encapsulate(
+                override fun encapsulateFor(
+                    gatewayHost: String,
                     key: ByteArray,
                     request: OhttpCodecRequest,
+                    pinnedSuite: OhttpSuite,
                 ): OhttpSealedRequest = throw tooLarge
             }
         val transport =

@@ -6,6 +6,7 @@ import co.electriccoin.lightwallet.client.OhttpInternalException
 import co.electriccoin.lightwallet.client.OhttpRelayChoice
 import co.electriccoin.lightwallet.client.OhttpRequestTooLargeException
 import co.electriccoin.lightwallet.client.OhttpResponseTooLargeException
+import co.electriccoin.lightwallet.client.OhttpSuite
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -148,6 +149,23 @@ class OhttpTransportRelayListTest {
         assertEquals(listOf(probeB), codec.successProbes)
         assertEquals(listOf(probeC), codec.failureProbes)
         assertEquals(listOf(probeB), codec.answeredProbes)
+    }
+
+    @Test
+    fun `an excluded relay is no key source and never takes a post`() {
+        codec.excludedRelays += relayA
+        // The core's draw lands on the excluded relay (as a choice made just before the exclusion would).
+        codec.choices += relayA
+        sender.queueGet { "envelope".toByteArray() }
+        sender.queuePost { "answer".toByteArray() }
+
+        runBlocking { transport(initialKey = null).roundTrip(request, 10_000) }
+
+        // The key came through the next relay of the list, not the excluded stable one.
+        assertEquals(listOf("https://relay-list-b.example/ohttp-configs/signed"), sender.getCalls.map { it.first })
+        // The choice was made again with the excluded relay passed over.
+        assertEquals(listOf(relayB), posted())
+        assertEquals(setOf(relayA), codec.ineligibleSeen.last())
     }
 
     @Test
@@ -376,10 +394,12 @@ class OhttpTransportRelayListTest {
     fun `a call whose time runs out while sealing frees the opener and draws no relay`() {
         val slow =
             object : co.electriccoin.lightwallet.client.OhttpCodec by codec {
-                override fun encapsulate(
+                override fun encapsulateFor(
+                    gatewayHost: String,
                     key: ByteArray,
                     request: OhttpCodecRequest,
-                ) = codec.encapsulate(key, request).also { Thread.sleep(300) }
+                    pinnedSuite: OhttpSuite,
+                ) = codec.encapsulate(key, request, pinnedSuite).also { Thread.sleep(300) }
             }
         val transport =
             OhttpTransport(relayA, "ohttp-gateway-testnet.example", slow, sender, initialKey = FakeOhttpCodec.KEY)
@@ -400,9 +420,11 @@ class OhttpTransportRelayListTest {
         val tooLarge = OhttpRequestTooLargeException("over the cap")
         val failing =
             object : co.electriccoin.lightwallet.client.OhttpCodec by codec {
-                override fun encapsulate(
+                override fun encapsulateFor(
+                    gatewayHost: String,
                     key: ByteArray,
                     request: OhttpCodecRequest,
+                    pinnedSuite: OhttpSuite,
                 ) = throw tooLarge
             }
         val transport =

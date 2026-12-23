@@ -3,9 +3,13 @@
 package com.zodl.slipstream.internal.spend
 
 import cash.z.ecc.android.sdk.Broadcaster
+import cash.z.ecc.android.sdk.exception.TorUnavailableException
 import cash.z.ecc.android.sdk.internal.Backend
+import cash.z.ecc.android.sdk.internal.ext.asSeedSpendException
 import cash.z.ecc.android.sdk.internal.ext.clearContents
+import cash.z.ecc.android.sdk.internal.jni.SeedSpendException
 import cash.z.ecc.android.sdk.internal.transaction.submitTransaction
+import cash.z.ecc.android.sdk.model.Account
 import cash.z.ecc.android.sdk.model.CreatedTransaction
 import cash.z.ecc.android.sdk.model.FirstClassByteArray
 import cash.z.ecc.android.sdk.model.OvkPolicy
@@ -14,7 +18,6 @@ import cash.z.ecc.android.sdk.model.Proposal
 import cash.z.ecc.android.sdk.model.SdkFlags
 import cash.z.ecc.android.sdk.model.TransactionSizeBound
 import cash.z.ecc.android.sdk.model.TransactionSubmitResult
-import cash.z.ecc.android.sdk.model.UnifiedSpendingKey
 import cash.z.ecc.android.sdk.model.ZcashNetwork
 import cash.z.ecc.android.sdk.model.toBackendEncoding
 import cash.z.ecc.android.sdk.util.WalletClientFactory
@@ -60,8 +63,16 @@ internal class SlipstreamBroadcaster(
      * Injected so tests never trigger a real download.
      */
     private val ensureSaplingParams: suspend () -> Unit =
-        { SaplingParams.ensureDownloaded(saplingParamsDir, saplingParamsTorHttpClientProvider) }
+        { SaplingParams.ensureDownloaded(saplingParamsDir, saplingParamsTorHttpClientProvider) },
+    /** The same download, over Tor only: for a proposal that requires Tor. */
+    private val ensureSaplingParamsOverTor: suspend () -> Unit = { throw TorUnavailableException() },
+    private val torRouting: MigrationTorRouting =
+        MigrationTorRouting(planStore.migrationMarks, null, network, walletTip)
 ) : Broadcaster {
+    init {
+        torRouting.plannedBy { planStore.endpointsFor(it).isNotEmpty() }
+    }
+
     /**
      * Fetches the Sapling parameters first only when [proposal] needs Sapling proofs (see
      * [ensureSaplingParamsFor]): a gift card claim or any other Orchard-only send never downloads
@@ -69,22 +80,37 @@ internal class SlipstreamBroadcaster(
      */
     override suspend fun createProposedTransactions(
         proposal: Proposal,
-        usk: UnifiedSpendingKey,
+        account: Account,
+        seed: FirstClassByteArray,
         ovkPolicy: OvkPolicy,
         sizeBound: TransactionSizeBound
     ): List<CreatedTransaction> {
-        ensureSaplingParamsFor(backend, proposal, ensureSaplingParams)
-        val uskBytes = usk.copyBytes()
+        val requiresTor = planStore.migrationMarks.proposalRequiresTor(proposal)
+        ensureSaplingParamsFor(
+            backend,
+            proposal,
+            if (requiresTor) ensureSaplingParamsOverTor else ensureSaplingParams
+        )
         val txIds =
-            try {
-                backend.createProposedTransactions(
-                    proposal.toUnsafe(),
-                    uskBytes,
-                    discardOvk = ovkPolicy == OvkPolicy.Discard,
-                    sizeBound = sizeBound.toBackendEncoding()
-                )
-            } finally {
-                uskBytes.clearContents()
+            torRouting.creating {
+                planStore.migrationMarks.guardingCreation(proposal) {
+                    val seedBytes = seed.byteArray.copyOf()
+                    try {
+                        backend.createProposedTransactions(
+                            proposal.toUnsafe(),
+                            account.accountUuid.value,
+                            seedBytes,
+                            discardOvk = ovkPolicy == OvkPolicy.Discard,
+                            sizeBound = sizeBound.toBackendEncoding()
+                        )
+                    } catch (e: SeedSpendException) {
+                        throw e.asSeedSpendException() ?: e
+                    } finally {
+                        seedBytes.clearContents()
+                    }.also { ids ->
+                        planStore.migrationMarks.markTransactionsOf(proposal, ids.map(::FirstClassByteArray))
+                    }
+                }
             }
         val isMigration = planStore.migrationMarks.isMigrationProposal(proposal)
         val created =
@@ -109,13 +135,21 @@ internal class SlipstreamBroadcaster(
         transaction: CreatedTransaction,
         endpoint: LightWalletEndpoint
     ): TransactionSubmitResult {
-        val client = walletClientFactory.create(endpoint)
+        val requiresTor = torRouting.requiresTor(transaction.txId)
+        val client =
+            if (requiresTor) torRouting.torClient(endpoint) else walletClientFactory.create(endpoint)
         // Until this submission answers, another endpoint's refusal cannot reject the transaction.
         planStore.recordSubmitStarted(transaction.txId, endpoint)
         try {
             val result =
                 try {
-                    client.submitTransaction(transaction.raw, transaction.txId, sdkFlags, network, walletTip)
+                    client.submitTransaction(
+                        transaction.raw,
+                        transaction.txId,
+                        if (requiresTor) torRouting.torFlags else sdkFlags,
+                        network,
+                        walletTip = walletTip
+                    )
                 } catch (e: Throwable) {
                     // A submission that returned nothing, though its request may have been sent, does not accept the
                     // transaction and keeps it from being rejected.
@@ -142,10 +176,7 @@ internal class SlipstreamBroadcaster(
         isMigration: Boolean
     ): CreatedTransaction {
         planStore.markAwaitingSubmission(txId)
-        if (isMigration) {
-            planStore.migrationMarks.markTransactions(listOf(txId))
-            planStore.markMigration(txId)
-        }
+        if (isMigration) planStore.markMigration(txId)
         return transactionReader.readCreatedTransaction(txId)
     }
 }

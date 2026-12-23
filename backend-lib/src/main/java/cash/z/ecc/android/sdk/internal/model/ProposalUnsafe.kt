@@ -2,6 +2,8 @@ package cash.z.ecc.android.sdk.internal.model
 
 import cash.z.wallet.sdk.internal.ffi.ProposalOuterClass.FeeRule
 import cash.z.wallet.sdk.internal.ffi.ProposalOuterClass.Proposal
+import cash.z.wallet.sdk.internal.ffi.ProposalOuterClass.ProposedInput
+import cash.z.wallet.sdk.internal.ffi.ProposalOuterClass.ReceivedOutput
 import cash.z.wallet.sdk.internal.ffi.ProposalOuterClass.ValuePool
 
 /**
@@ -12,6 +14,16 @@ import cash.z.wallet.sdk.internal.ffi.ProposalOuterClass.ValuePool
 class ProposalUnsafe(
     private val inner: Proposal
 ) {
+    /** The value pools a proposal can draw from or send change to. */
+    enum class SourcePool(
+        internal val proto: ValuePool
+    ) {
+        TRANSPARENT(ValuePool.Transparent),
+        SAPLING(ValuePool.Sapling),
+        ORCHARD(ValuePool.Orchard),
+        IRONWOOD(ValuePool.Ironwood)
+    }
+
     init {
         require(inner.feeRule != FeeRule.FeeRuleNotSpecified) {
             "Fee rule must be specified"
@@ -52,8 +64,9 @@ class ProposalUnsafe(
     fun totalFeeRequired(): Long = inner.stepsList.fold(0) { acc, step -> acc + step.balance.feeRequired }
 
     /**
-     * Returns the sum of this proposal's payments to recipients: what its steps spend from the wallet's own
-     * notes, minus [totalFeeRequired] and minus the change that comes back to the wallet. Ephemeral outputs are
+     * Returns what this proposal's steps spend from the wallet's own notes, minus [totalFeeRequired] and minus
+     * the change that comes back to the wallet; for the proposals the SDK creates, this is what the proposal pays
+     * to its recipients (zero for a shielding proposal, whose shielded outputs are all change). Ephemeral outputs are
      * not counted as change, as a later step spends them; inputs that refer to an earlier step's outputs are not
      * counted as spent, as their value was already counted where it left the wallet's notes.
      *
@@ -84,4 +97,22 @@ class ProposalUnsafe(
                 input.hasReceivedOutput() && input.receivedOutput.valuePool == ValuePool.Orchard
             }
         }
+
+    /**
+     * Returns the value this proposal's steps draw directly from the wallet's own notes in [pool], before the fee.
+     * Inputs that refer to an earlier step's outputs are not counted, as their value was already counted where it left
+     * the wallet's notes.
+     */
+    fun valueDrawnFrom(pool: SourcePool): Long =
+        inner.stepsList
+            .flatMap { it.inputsList }
+            .filter { it.hasReceivedOutput() && it.receivedOutput.valuePool == pool.proto }
+            .sumOf { it.receivedOutput.value }
+
+    /** Returns the value that comes back to the wallet as change, ephemeral outputs excluded. */
+    fun changeValue(): Long =
+        inner.stepsList
+            .flatMap { it.balance.proposedChangeList }
+            .filter { !it.isEphemeral }
+            .sumOf { it.value }
 }

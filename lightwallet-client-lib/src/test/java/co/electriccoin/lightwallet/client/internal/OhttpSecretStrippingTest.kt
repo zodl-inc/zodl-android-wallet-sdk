@@ -117,4 +117,45 @@ class OhttpSecretStrippingTest {
         assert(logged[0].contains("Authorization"))
         assert(logged[0].contains("X-CMC_PRO_API_KEY"))
     }
+
+    @Test
+    fun `stripSecretsForGateway removes x-api-key and Authorization for swapkit_zodl_com`() {
+        val headers =
+            listOf(
+                "Content-Type" to "application/json",
+                "x-api-key" to "swapkit-key",
+                "Authorization" to "Bearer secret-token",
+                "X-API-KEY" to "swapkit-key",
+            )
+        val logged = mutableListOf<String>()
+        val stripped = stripSecretsForGateway("swapkit.zodl.com", headers) { logged.add(it) }
+
+        assertEquals(listOf("Content-Type"), stripped.map { it.first })
+        assertEquals(1, logged.size)
+        assert(logged[0].contains("x-api-key"))
+        assert(logged[0].contains("Authorization"))
+        assert(logged[0].contains("swapkit.zodl.com"))
+    }
+
+    @Test
+    fun `stripSecretsForGateway removes x-api-key for near_zodl_com and cmc_zodl_com`() {
+        val headers = listOf("x-api-key" to "key", "Accept" to "application/json")
+        for (host in listOf("near.zodl.com", "cmc.zodl.com")) {
+            val logged = mutableListOf<String>()
+            val stripped = stripSecretsForGateway(host, headers) { logged.add(it) }
+
+            assertEquals(host, listOf("Accept"), stripped.map { it.first })
+            assertEquals(host, 1, logged.size)
+        }
+    }
+
+    @Test
+    fun `stripSecretsForGateway keeps x-api-key for hosts that do not inject secrets`() {
+        val headers = listOf("x-api-key" to "key", "Accept" to "application/json")
+        val logged = mutableListOf<String>()
+        val stripped = stripSecretsForGateway("vote.zodl.com", headers) { logged.add(it) }
+
+        assertEquals(headers, stripped)
+        assertEquals(0, logged.size)
+    }
 }

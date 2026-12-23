@@ -1,11 +1,12 @@
 package cash.z.ecc.android.sdk.internal.transaction
 
 import cash.z.ecc.android.sdk.internal.SubmissionRefusal
+import cash.z.ecc.android.sdk.internal.SubmittabilityCheck
 import cash.z.ecc.android.sdk.internal.Twig
 import cash.z.ecc.android.sdk.internal.TypesafeBackend
 import cash.z.ecc.android.sdk.internal.checkSubmittable
-import cash.z.ecc.android.sdk.internal.consensusBranchIdForHeight
 import cash.z.ecc.android.sdk.internal.ext.toHexReversed
+import cash.z.ecc.android.sdk.internal.transactionSubmittability
 import cash.z.ecc.android.sdk.model.BlockHeight
 import cash.z.ecc.android.sdk.model.FirstClassByteArray
 import cash.z.ecc.android.sdk.model.SdkFlags
@@ -31,14 +32,18 @@ internal const val SUBMIT_REFUSED_EXPIRED = TransactionSubmitResult.Failure.CODE
  * locally: submitting it can only leak it. The next block is the one after the higher of that height
  * and the wallet's own tip ([walletTip], when it is known). Every network upgrade (NU7, NU8) changes
  * the consensus branch, so a transaction signed just before an activation and submitted just after it
- * is such a case. The branch of the next block comes from the Rust layer's consensus rules; when it
- * cannot be read the branch is not judged. When the height cannot be read nothing is submitted.
+ * is such a case. The transaction is read and judged by the Rust layer, which parses it with librustzcash;
+ * when it cannot be judged it is not refused. When the height cannot be read nothing is submitted.
+ * Production callers keep the default [submittability], the Rust layer's check bound to [network]; a plain JVM unit
+ * test, which has no native library, substitutes a stand-in.
  */
+@Suppress("LongParameterList")
 internal suspend fun CombinedWalletClient.submitTransaction(
     rawTransaction: FirstClassByteArray,
     txId: FirstClassByteArray,
     sdkFlags: SdkFlags,
     network: ZcashNetwork,
+    submittability: SubmittabilityCheck = { rawTx, next -> transactionSubmittability(network, rawTx, next) },
     walletTip: suspend () -> Long?
 ): TransactionSubmitResult {
     // The height read and the send are each the call that decides a failed submission; the later one wins.
@@ -48,7 +53,8 @@ internal suspend fun CombinedWalletClient.submitTransaction(
                 serviceMode = sdkFlags ifTor ServiceMode.Group("submit-${txId.byteArray.toHexReversed()}")
             )
         }
-    val refusal = submissionRefusal(rawTransaction, txId, network, serverHeight, walletTip())
+    val refusal =
+        submissionRefusal(rawTransaction, txId, serverHeight, walletTip(), submittability)
     return when {
         refusal == null -> {
             submitUnchecked(rawTransaction, txId, sdkFlags)
@@ -75,22 +81,20 @@ internal suspend fun CombinedWalletClient.submitTransaction(
 /**
  * The failure to return instead of submitting, or null when the transaction may be submitted. Judged at
  * the height after the higher of the server's latest block and the wallet's tip, so a server that lags
- * the wallet cannot make an old-branch transaction look valid. The consensus branch of that height comes
- * from [branchIdForHeight].
+ * the wallet cannot make an old-branch transaction look valid. The transaction is judged at that height by
+ * [submittability].
  */
-@Suppress("LongParameterList")
 internal fun submissionRefusal(
     rawTransaction: FirstClassByteArray,
     txId: FirstClassByteArray,
-    network: ZcashNetwork,
     serverHeight: Response<BlockHeightUnsafe>,
     walletTip: Long? = null,
-    branchIdForHeight: (BlockHeight) -> Long? = { consensusBranchIdForHeight(network, it) },
+    submittability: SubmittabilityCheck,
 ): TransactionSubmitResult.Failure? =
     when (serverHeight) {
         is Response.Success -> {
             val next = BlockHeight.new(maxOf(serverHeight.result.value, walletTip ?: 0L) + 1)
-            when (checkSubmittable(rawTransaction.byteArray, network, next, branchIdForHeight)) {
+            when (checkSubmittable(rawTransaction.byteArray, next, submittability)) {
                 SubmissionRefusal.WRONG_BRANCH -> {
                     refused(txId, SUBMIT_REFUSED_WRONG_BRANCH, "Built for another consensus branch than block $next")
                 }

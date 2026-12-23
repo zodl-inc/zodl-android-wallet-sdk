@@ -99,7 +99,10 @@ impl<R: CryptoRng + Send> SpendAuthSigner for SeedSpendAuthSigner<R> {
                 message: format!("failed to derive USK from seed: {e}"),
             }
         })?;
-        let ask = orchard::keys::SpendAuthorizingKey::from(usk.orchard());
+        let orchard_sk = usk.orchard().ok_or_else(|| VotingError::Internal {
+            message: "USK derived from seed has no Orchard component".to_string(),
+        })?;
+        let ask = orchard::keys::SpendAuthorizingKey::from(orchard_sk);
         let alpha = Option::<pallas::Scalar>::from(pallas::Scalar::from_repr(request.alpha))
             .ok_or_else(|| VotingError::InvalidInput {
                 message: "delegation signing request alpha is not a canonical scalar".to_string(),
@@ -553,7 +556,7 @@ mod tests {
         let sig = signer.sign(request).expect("signing succeeds");
         assert_ne!(sig, [0u8; 64]);
 
-        let ask = orchard::keys::SpendAuthorizingKey::from(usk.orchard());
+        let ask = orchard::keys::SpendAuthorizingKey::from(usk.orchard().unwrap());
         let rsk = ask.randomize(&alpha);
         let rk = VerificationKey::<SpendAuth>::from(&rsk);
         rk.verify(

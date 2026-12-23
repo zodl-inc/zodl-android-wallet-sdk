@@ -55,7 +55,18 @@ data class TransactionOverview(
      * [Zip318Kind.NOT_CLASSIFIED] means the wallet has not looked, not that the transaction is
      * not a migration, so it warrants no label at all.
      */
-    val zip318Kind: Zip318Kind
+    val zip318Kind: Zip318Kind,
+    /**
+     * The gross value this transaction paid to the account's own PQ transparent receivers, change included, or `null`
+     * when it paid none. Read from librustzcash's `v_transactions.pq_received`, the value of the PQ coins the
+     * transaction created for the account.
+     *
+     * It is not a marker of a move to post-quantum on its own: today a payment that spends PQ coins sends its change
+     * to a shielded pool, so only a move creates PQ coins for the account, but librustzcash can also send the
+     * transparent change of a transaction with PQ inputs to the account's PQ receiver, which would set this value on
+     * an ordinary send.
+     */
+    val tpqReceived: Zatoshi? = null
 ) {
     override fun toString() = "TransactionOverview"
 
@@ -96,7 +107,8 @@ data class TransactionOverview(
                 spentNoteCount = dbTransactionOverview.spentNoteCount,
                 poolCrossingValue = dbTransactionOverview.poolCrossingValue,
                 isTrusted = dbTransactionOverview.isTrusted,
-                zip318Kind = dbTransactionOverview.zip318Kind
+                zip318Kind = dbTransactionOverview.zip318Kind,
+                tpqReceived = dbTransactionOverview.tpqReceived
             )
     }
 

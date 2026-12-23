@@ -5,6 +5,8 @@ import cash.z.ecc.android.sdk.exception.TransactionEncoderException
 import cash.z.ecc.android.sdk.internal.Backend
 import cash.z.ecc.android.sdk.internal.jni.ProposalInsufficientFundsException
 import cash.z.ecc.android.sdk.internal.jni.ProposalRejectedException
+import cash.z.ecc.android.sdk.internal.jni.SeedSpendException
+import cash.z.ecc.android.sdk.internal.jni.TPQMoveRejectedException
 import cash.z.ecc.android.sdk.internal.model.ProposalUnsafe
 import cash.z.ecc.android.sdk.model.Account
 import cash.z.ecc.android.sdk.model.AccountUuid
@@ -16,6 +18,7 @@ import cash.z.ecc.android.sdk.model.ZcashNetwork
 import co.electriccoin.lightwallet.client.CombinedWalletClient
 import com.zodl.slipstream.internal.SlipstreamEngine
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import org.mockito.Mockito.mock
@@ -178,6 +181,21 @@ class SlipstreamSpendServiceErrorMappingTest {
         }
 
     @Test
+    fun proposeOrchardToIronwoodMigrationMapsATooLargeSweepToProposalTooLarge() =
+        runBlocking {
+            val tooLarge = ProposalRejectedException(ProposalRejectedException.TRANSACTION_TOO_LARGE)
+            val backend = mock(Backend::class.java)
+            `when`(backend.proposeOrchardToIronwoodMigration(account.accountUuid.value)).thenThrow(tooLarge)
+
+            val exception =
+                assertFailsWith<TransactionEncoderException.ProposalTooLargeException> {
+                    service(backend).proposeOrchardToIronwoodMigration(account)
+                }
+
+            assertSame(tooLarge, exception.rootCause)
+        }
+
+    @Test
     fun proposeTransferMapsEachRejectionToItsTypedException() =
         assertEachRejectionMaps(
             TransactionEncoderException.ProposalFromParametersException::class
@@ -239,6 +257,25 @@ class SlipstreamSpendServiceErrorMappingTest {
     }
 
     @Test
+    fun createProposedTransactionsMapsASeedMismatchToTheTypedException() =
+        runBlocking {
+            val backend = mock(Backend::class.java)
+            val proposal = proposal(transactionCount = 1)
+            val seed = byteArrayOf(5, 6, 7, 8)
+            val mismatch = SeedSpendException(SeedSpendException.SEED_MISMATCH, "another seed")
+            `when`(backend.proposalRequiresSaplingProofs(proposal.toUnsafe())).thenReturn(false)
+            `when`(backend.createProposedTransactions(proposal.toUnsafe(), account.accountUuid.value, seed))
+                .thenThrow(mismatch)
+
+            val thrown =
+                assertFailsWith<TransactionEncoderException.SeedMismatchException> {
+                    service(backend).createProposedTransactions(proposal, account, FirstClassByteArray(seed)).toList()
+                }
+
+            assertSame(mismatch, thrown.cause)
+        }
+
+    @Test
     fun createPcztFromProposalRejectsMultiStepProposalsBeforeTouchingTheBackend() =
         runBlocking {
             val backend = mock(Backend::class.java)
@@ -262,6 +299,48 @@ class SlipstreamSpendServiceErrorMappingTest {
             val pczt = service(backend).createPcztFromProposal(account.accountUuid, proposal)
 
             assertSame(pcztBytes, pczt.toByteArray())
+        }
+
+    @Test
+    fun theMoveFeeIsTheBackendAnswer() =
+        runBlocking<Unit> {
+            val backend = mock(Backend::class.java)
+            `when`(backend.getTPQMoveFee(account.accountUuid.value, DRAWS)).thenReturn(FEE)
+
+            assertEquals(Zatoshi(FEE), service(backend).quoteTPQMoveFee(account, DRAWS))
+        }
+
+    @Test
+    fun theMoveMapsARejectionToTheTypedExceptionOfItsReason() =
+        runBlocking<Unit> {
+            val backend = mock(Backend::class.java)
+            `when`(backend.proposeTPQMove(account.accountUuid.value, DRAWS))
+                .thenThrow(TPQMoveRejectedException(TPQMoveRejectedException.BELOW_FEE, null, "below the fee"))
+            `when`(backend.getTPQMoveFee(account.accountUuid.value, DRAWS))
+                .thenThrow(TPQMoveRejectedException(TPQMoveRejectedException.NOT_ACTIVE, null, "not active"))
+
+            assertFailsWith<TransactionEncoderException.TPQMigrationAmountBelowFeeException> {
+                service(backend).proposeTPQMove(account, DRAWS)
+            }
+            assertFailsWith<TransactionEncoderException.TPQMigrationNotActiveException> {
+                service(backend).quoteTPQMoveFee(account, DRAWS)
+            }
+        }
+
+    @Test
+    fun theMoveMapsOtherFailuresToTheParametersWrapperAndLetsCancellationThrough() =
+        runBlocking<Unit> {
+            val backend = mock(Backend::class.java)
+            `when`(backend.proposeTPQMove(account.accountUuid.value, DRAWS)).thenThrow(unrelated)
+            `when`(backend.getTPQMoveFee(account.accountUuid.value, DRAWS))
+                .thenThrow(CancellationException("cancelled"))
+
+            val failure =
+                assertFailsWith<TransactionEncoderException.ProposalFromParametersException> {
+                    service(backend).proposeTPQMove(account, DRAWS)
+                }
+            assertSame(unrelated, failure.rootCause)
+            assertFailsWith<CancellationException> { service(backend).quoteTPQMoveFee(account, DRAWS) }
         }
 
     private fun proposal(transactionCount: Int): Proposal {
@@ -290,6 +369,7 @@ class SlipstreamSpendServiceErrorMappingTest {
         const val RECIPIENT = "recipient"
         const val URI = "zcash:recipient?amount=1"
         const val FEE = 1_000L
+        val DRAWS = longArrayOf(-2L, -1L, -1L, -1L)
         val AMOUNT = Zatoshi(100_000L)
         val THRESHOLD = Zatoshi(100_000L)
     }

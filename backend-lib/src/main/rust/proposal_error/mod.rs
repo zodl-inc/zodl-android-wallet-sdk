@@ -35,7 +35,8 @@ pub(crate) enum ProposalRejection {
         required: Zatoshis,
     },
     /// The transaction would exceed the maximum size of a block, because it spends too many
-    /// notes.
+    /// notes, or, from NU7, a ZIP 218 shielded action limit of a block
+    /// (`ProposalError::ShieldedActionLimitExceeded`).
     TransactionTooLarge,
     /// A transaction of the proposal exceeds a count limit of the
     /// [`crate::size_bound::TransactionSizeBound`] the caller asked for, below consensus.
@@ -47,8 +48,14 @@ pub(crate) enum ProposalRejection {
     },
     /// A memo was given for a recipient that cannot receive one.
     TransparentMemo,
-    /// The recipient has no receiver this wallet is able to pay.
+    /// The recipient has no receiver this wallet is able to pay. Before NU8 that includes a
+    /// unified address whose only receiver is post-quantum.
     UnsupportedAddress,
+    /// A payment is below the smallest amount its output may carry: below the relay dust threshold
+    /// of ZIP 273 for a post-quantum output, or zero for a recipient paid only through a
+    /// transparent output (consensus forbids a zero-valued transparent output). Neither the
+    /// amount nor the payment's index is reported.
+    InvalidAmount,
     /// The wallet has not scanned enough of the chain to propose a transaction.
     SyncRequired,
     /// Any other failure.
@@ -65,6 +72,7 @@ impl ProposalRejection {
             ProposalRejection::TransactionTooLarge => Some("transaction_too_large"),
             ProposalRejection::TransparentMemo => Some("transparent_memo"),
             ProposalRejection::UnsupportedAddress => Some("unsupported_address"),
+            ProposalRejection::InvalidAmount => Some("invalid_amount"),
             ProposalRejection::SyncRequired => Some("sync_required"),
             ProposalRejection::InsufficientFunds { .. }
             | ProposalRejection::ExceedsSizeBound { .. }
@@ -112,6 +120,12 @@ impl fmt::Display for ProposalRejection {
             }
             ProposalRejection::UnsupportedAddress => {
                 write!(f, "The recipient has no receiver this wallet can pay")
+            }
+            ProposalRejection::InvalidAmount => {
+                write!(
+                    f,
+                    "The amount is below the smallest amount its output may carry"
+                )
             }
             ProposalRejection::SyncRequired => {
                 write!(f, "The wallet must sync before proposing a transaction")
@@ -164,8 +178,39 @@ where
 pub(crate) fn classify_proposal_error(error: ProposalError) -> ProposalRejection {
     match error {
         ProposalError::TransactionTooLarge { .. } => ProposalRejection::TransactionTooLarge,
+        // ZIP 218 caps the shielded actions of a block, so no block can hold such a
+        // transaction either.
+        ProposalError::ShieldedActionLimitExceeded(_) => ProposalRejection::TransactionTooLarge,
         ProposalError::Zip321(error) => classify_zip321_error(error),
+        // A post-quantum receiver is payable only by a version 7 transaction, and upstream raises
+        // this once NU8 is active for a proposal pinned to another version. The wallet never pins
+        // one, so no path reaches it today; before NU8 the input selector refuses the address
+        // instead (`GreedyInputSelectorError::UnsupportedAddress`, see [`classify`]).
+        ProposalError::PqReceiverRequiresV7(_) => ProposalRejection::UnsupportedAddress,
+        // The amount and the payment's index are the user's own payment, and stay out of the
+        // message.
+        ProposalError::PqPaymentBelowDustThreshold { .. } => ProposalRejection::InvalidAmount,
         other => ProposalRejection::Other(other.to_string()),
+    }
+}
+
+/// The [`ProposalRejection::TransactionTooLarge`] for a proposal failure that no block could hold,
+/// classified as [`classify_proposal_error`] classifies it: a transaction over the block's size
+/// ([`ProposalError::TransactionTooLarge`]) or, from NU7, over a ZIP 218 shielded action limit
+/// ([`ProposalError::ShieldedActionLimitExceeded`]). `None` for any other failure.
+///
+/// The Orchard to Ironwood migration sweeps report only this category as a typed rejection, so
+/// that the JNI layer throws it as the "too large" exception; every other failure of a sweep
+/// stays the lane's own text.
+pub(crate) fn too_large_rejection<DE, TE, SE, FE, CE, N>(
+    error: &DataApiError<DE, TE, SE, FE, CE, N>,
+) -> Option<ProposalRejection> {
+    match error {
+        DataApiError::Proposal(
+            ProposalError::TransactionTooLarge { .. }
+            | ProposalError::ShieldedActionLimitExceeded(_),
+        ) => Some(ProposalRejection::TransactionTooLarge),
+        _ => None,
     }
 }
 
@@ -174,6 +219,7 @@ pub(crate) fn classify_proposal_error(error: ProposalError) -> ProposalRejection
 pub(crate) fn classify_payment_error(error: PaymentError) -> ProposalRejection {
     match error {
         PaymentError::TransparentMemo => ProposalRejection::TransparentMemo,
+        PaymentError::ZeroValuedTransparentOutput => ProposalRejection::InvalidAmount,
         other => ProposalRejection::Other(other.to_string()),
     }
 }
@@ -183,6 +229,7 @@ pub(crate) fn classify_payment_error(error: PaymentError) -> ProposalRejection {
 pub(crate) fn classify_zip321_error(error: Zip321Error) -> ProposalRejection {
     match error {
         Zip321Error::TransparentMemo(_) => ProposalRejection::TransparentMemo,
+        Zip321Error::ZeroValuedTransparentOutput(_) => ProposalRejection::InvalidAmount,
         other => ProposalRejection::Other(other.to_string()),
     }
 }

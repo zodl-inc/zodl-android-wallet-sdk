@@ -2,6 +2,7 @@
 
 package com.zodl.slipstream.internal
 
+import cash.z.ecc.android.sdk.Ohttp
 import cash.z.ecc.android.sdk.Synchronizer.Status
 import cash.z.ecc.android.sdk.internal.Twig
 import cash.z.ecc.android.sdk.internal.model.ConfirmationsPolicy
@@ -9,7 +10,10 @@ import cash.z.ecc.android.sdk.model.AccountBalance
 import cash.z.ecc.android.sdk.model.AccountUuid
 import cash.z.ecc.android.sdk.model.BlockHeight
 import cash.z.ecc.android.sdk.model.PercentDecimal
+import co.electriccoin.lightwallet.client.ExperimentalPostQuantumOhttp
 import co.electriccoin.lightwallet.client.model.LightWalletEndpoint
+import co.electriccoin.lightwallet.client.model.OhttpEnvelopeV2State
+import com.zodl.slipstream.SlipstreamOhttpEnvelopeStateException
 import com.zodl.slipstream.SlipstreamSyncException
 import com.zodl.slipstream.model.SlipstreamSnapshot
 import kotlinx.coroutines.CancellationException
@@ -43,7 +47,12 @@ internal class SlipstreamEngine(
     /** The native binding; a test supplies a fake (see [EngineNative]). */
     private val native: EngineNative = EngineNative.Jni,
     /** The poll period; `HOSTING.md` section 9's 2 s in production, shorter in tests. */
-    private val pollIntervalMs: Long = POLL_INTERVAL_MS
+    private val pollIntervalMs: Long = POLL_INTERVAL_MS,
+    /**
+     * The exception of a sync failure at `chainTip` on the engine's network (testnet when `true`):
+     * [syncFailure] over `Ohttp.envelopeV2State` in production, over a fake state reader in tests.
+     */
+    private val failureOf: (chainTip: Long, isTestnet: Boolean) -> SlipstreamSyncException = ::productionSyncFailure
 ) {
     private var handle: Long = 0L
     private var gate = PollGate.INITIAL
@@ -306,7 +315,10 @@ internal class SlipstreamEngine(
         errorGate = next
         when (transition) {
             ErrorEpisodeTransition.ENTER -> {
-                val retry = onProcessorErrorHandler?.invoke(SlipstreamSyncException(snap.chainTip)) ?: false
+                val handler = onProcessorErrorHandler
+                val retry =
+                    handler != null &&
+                        handler(failureOf(snap.chainTip, networkId != MAINNET_ID))
                 if (retry) start(ufvk = null, birthday = lastStartBirthday)
             }
 
@@ -329,8 +341,55 @@ internal class SlipstreamEngine(
         }
 
     companion object {
+        /** `networkId` of mainnet (`FFI_JNI_CONTRACT.md` section 3.2); every other value is testnet. */
+        private const val MAINNET_ID = 1
+
         /** `HOSTING.md` section 9: a steady 1-2 s tick. */
         const val POLL_INTERVAL_MS = 2_000L
         const val STALL_LOG_SECONDS = 120L
+    }
+}
+
+/** [syncFailure] over `Ohttp.envelopeV2State`: the production [SlipstreamEngine] failure. */
+@OptIn(ExperimentalPostQuantumOhttp::class)
+private fun productionSyncFailure(
+    chainTip: Long,
+    isTestnet: Boolean
+): SlipstreamSyncException = syncFailure(chainTip, isTestnet) { Ohttp.envelopeV2State(it) }
+
+/**
+ * The exception an error episode dispatches: [SlipstreamOhttpEnvelopeStateException] when the network's
+ * version 2 OHTTP anti-rollback state ([envelopeV2State], read now) fails (unreadable, of the other network,
+ * a failing storage: the iOS twin's set), so that the app can offer the repair; the generic
+ * [SlipstreamSyncException] otherwise, also when the state cannot be read at all (the failure must still be
+ * dispatched).
+ */
+@OptIn(ExperimentalPostQuantumOhttp::class)
+@Suppress("TooGenericExceptionCaught", "SwallowedException", "ReturnCount")
+internal fun syncFailure(
+    chainTip: Long,
+    isTestnet: Boolean,
+    envelopeV2State: (Boolean) -> OhttpEnvelopeV2State
+): SlipstreamSyncException {
+    val state =
+        try {
+            envelopeV2State(isTestnet)
+        } catch (_: RuntimeException) {
+            // A fixed message: a native failure's text is not logged.
+            Twig.warn { "OHTTP version 2 state not readable at a sync failure" }
+            null
+        } catch (_: LinkageError) {
+            // A native library without the entry point: the failure is still dispatched.
+            Twig.warn { "OHTTP version 2 state not readable at a sync failure" }
+            null
+        }
+    return when (state) {
+        OhttpEnvelopeV2State.UNREADABLE, OhttpEnvelopeV2State.OTHER_NETWORK, OhttpEnvelopeV2State.STORAGE_FAILED -> {
+            SlipstreamOhttpEnvelopeStateException(chainTip, isTestnet, state)
+        }
+
+        else -> {
+            SlipstreamSyncException(chainTip)
+        }
     }
 }

@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use jni::JNIEnv;
-use jni::objects::{JObject, JThrowable};
+use jni::objects::{JObject, JThrowable, JValue};
 use std::any::Any;
 use std::thread;
 use tracing::error;
@@ -89,6 +89,15 @@ where
         error!("Unable to throw '{}': {}", class, e);
         let _ = env.exception_clear();
     }
+}
+
+/// Throws a new `class` built through its `(String)` constructor with `message`, through
+/// [`throw_object`] and so under its contract with `unwrap_exc_or`.
+pub fn throw_with_message(env: &mut JNIEnv, class: &str, message: &str) {
+    throw_object(env, class, |env| {
+        let message = env.new_string(message)?;
+        env.new_object(class, "(Ljava/lang/String;)V", &[JValue::Object(&message)])
+    });
 }
 
 // Tries to get meaningful description from panic-error.
