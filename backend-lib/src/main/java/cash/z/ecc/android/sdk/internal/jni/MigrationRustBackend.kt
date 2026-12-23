@@ -166,6 +166,21 @@ class MigrationRustBackend private constructor() {
         }
 
     /**
+     * The ids, in internal byte order, of the account's migration transactions that may be on the network and are
+     * neither mined nor expired: broadcast ones, and proven ones, since a send can precede the record of its result.
+     * The caller narrows these to the transactions it marked before sending. Empty without a migration.
+     */
+    @Throws(RuntimeException::class)
+    suspend fun unminedSendableTxIds(
+        dbDataPath: String,
+        networkId: Int,
+        accountUuidBytes: ByteArray
+    ): Array<ByteArray> =
+        withContext(SdkDispatchers.DATABASE_IO) {
+            unminedSendableTxIdsNative(dbDataPath, networkId, accountUuidBytes)
+        }
+
+    /**
      * Latest scanned block and the block [windowBlocks] below it, read via the BUNDLED SQLite the
      * engine uses (never framework SQLite — see blockRateSamplesNative's Rust doc for the SIGBUS
      * dual-instance hazard that forbids it). Returns `[latestHeight, latestTime, olderHeight,
@@ -362,6 +377,29 @@ class MigrationRustBackend private constructor() {
     ): ByteArray =
         withContext(SdkDispatchers.DATABASE_IO) {
             proposeImmediateSendMaxNative(dbDataPath, networkId, accountUuidBytes)
+        }
+
+    /**
+     * The Sapling counterpart of [proposeImmediateSendMax]: proposes an ordinary send-max transaction sweeping all
+     * spendable Sapling funds into this account's own Ironwood receiver, bypassing the migration engine (no
+     * `MigrationState` is read or written). Returns the proposal proto-encoded exactly like
+     * [proposeImmediateSendMax]'s. Unlike the Orchard sweep, it is bounded by the ZIP 273 default relay size
+     * rather than by the block size, and it fails before NU6.3 (Ironwood) is active or for an account without
+     * Sapling spending authority.
+     *
+     * @throws ProposalRejectedException with reason [ProposalRejectedException.TRANSACTION_TOO_LARGE]
+     * if the sweep would exceed the ZIP 273 relay size, or, from NU7, a ZIP 218 shielded action limit
+     * of a block
+     * @throws RuntimeException for any other failure
+     */
+    @Throws(RuntimeException::class)
+    suspend fun proposeImmediateSaplingSendMax(
+        dbDataPath: String,
+        networkId: Int,
+        accountUuidBytes: ByteArray
+    ): ByteArray =
+        withContext(SdkDispatchers.DATABASE_IO) {
+            proposeImmediateSaplingSendMaxNative(dbDataPath, networkId, accountUuidBytes)
         }
 
     /**
@@ -820,6 +858,14 @@ class MigrationRustBackend private constructor() {
 
         @JvmStatic
         @Throws(RuntimeException::class)
+        private external fun unminedSendableTxIdsNative(
+            dbDataPath: String,
+            networkId: Int,
+            accountUuidBytes: ByteArray
+        ): Array<ByteArray>
+
+        @JvmStatic
+        @Throws(RuntimeException::class)
         private external fun blockRateSamplesNative(
             dbDataPath: String,
             windowBlocks: Long
@@ -910,6 +956,14 @@ class MigrationRustBackend private constructor() {
         @JvmStatic
         @Throws(RuntimeException::class)
         private external fun proposeImmediateSendMaxNative(
+            dbDataPath: String,
+            networkId: Int,
+            accountUuidBytes: ByteArray
+        ): ByteArray
+
+        @JvmStatic
+        @Throws(RuntimeException::class)
+        private external fun proposeImmediateSaplingSendMaxNative(
             dbDataPath: String,
             networkId: Int,
             accountUuidBytes: ByteArray

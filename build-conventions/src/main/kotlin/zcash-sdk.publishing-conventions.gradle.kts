@@ -3,6 +3,7 @@ import com.vanniktech.maven.publish.AndroidSingleVariantLibrary
 import com.vanniktech.maven.publish.MavenPublishBaseExtension
 import com.vanniktech.maven.publish.MavenPublishPlugin
 import com.vanniktech.maven.publish.SonatypeHost
+import org.gradle.api.publish.maven.tasks.PublishToMavenRepository
 import java.util.Base64
 
 val publicationVariant = "release"
@@ -58,6 +59,12 @@ extensions.getByType<MavenPublishBaseExtension>().apply {
     }
 
     // signAllPublications()
+}
+
+// Nothing is uploaded to a remote repository unless the backend-lib release AAR of the same invocation
+// passes verification. publishToMavenLocal is not affected.
+tasks.withType(PublishToMavenRepository::class.java).configureEach {
+    dependsOn(":backend-lib:verifyReleaseAar")
 }
 
 plugins.apply("org.gradle.signing")

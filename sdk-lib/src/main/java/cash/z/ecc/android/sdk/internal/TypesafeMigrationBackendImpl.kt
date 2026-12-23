@@ -172,6 +172,12 @@ internal class TypesafeMigrationBackendImpl(
         account: AccountUuid
     ): ByteArray = rustBackend().proposeImmediateSendMax(dbDataPath, network.id, account.value)
 
+    override suspend fun proposeImmediateSaplingSendMax(
+        dbDataPath: String,
+        network: ZcashNetwork,
+        account: AccountUuid
+    ): ByteArray = rustBackend().proposeImmediateSaplingSendMax(dbDataPath, network.id, account.value)
+
     override suspend fun signAndStoreMigrationSchedule(
         dbDataPath: String,
         network: ZcashNetwork,

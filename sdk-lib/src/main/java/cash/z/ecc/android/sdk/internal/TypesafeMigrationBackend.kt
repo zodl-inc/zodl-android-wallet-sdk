@@ -185,6 +185,24 @@ internal interface TypesafeMigrationBackend {
     ): ByteArray
 
     /**
+     * The Sapling counterpart of [proposeImmediateSendMax]: sweeps all spendable Sapling funds into this account's own
+     * Ironwood receiver, bypassing the migration engine. Returns the raw proposal proto bytes, encoded exactly like
+     * [proposeImmediateSendMax]'s. Unlike the Orchard sweep, it is bounded by the ZIP 273 default relay size rather
+     * than by the block size, and it fails before NU6.3 (Ironwood) is active or for an account without Sapling
+     * spending authority.
+     *
+     * @throws cash.z.ecc.android.sdk.internal.jni.ProposalRejectedException with reason
+     * `transaction_too_large` if the sweep would exceed the ZIP 273 relay size, or, from NU7, a ZIP 218 shielded
+     * action limit of a block
+     * @throws RuntimeException for any other failure
+     */
+    suspend fun proposeImmediateSaplingSendMax(
+        dbDataPath: String,
+        network: ZcashNetwork,
+        account: AccountUuid
+    ): ByteArray
+
+    /**
      * Commits and signs the migration plan [proposalHandle] identifies (from the
      * [JniMigrationSchedule] the user reviewed). No schedule fields cross the boundary — the Rust
      * side signs exactly the identified plan or throws if it was superseded.

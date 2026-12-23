@@ -46,6 +46,33 @@ internal object EncryptedPreferenceKeys {
         )
 
     /**
+     * The migration transactions that must be sent over Tor, in the format of [PENDING_SUBMIT_MIGRATIONS].
+     * See [cash.z.ecc.android.sdk.internal.transaction.MigrationTransactionMarks].
+     */
+    val PENDING_SUBMIT_TOR_TRANSACTIONS =
+        StringPreferenceDefault(
+            key = PreferenceKey("pending_submit_tor_transactions"),
+            defaultValue = ""
+        )
+
+    /** The migration proposals that require Tor, in the format of [PENDING_SUBMIT_MIGRATION_PROPOSALS]. */
+    val PENDING_SUBMIT_TOR_PROPOSALS =
+        StringPreferenceDefault(
+            key = PreferenceKey("pending_submit_tor_proposals"),
+            defaultValue = ""
+        )
+
+    /**
+     * Creations of transactions that require Tor whose ids are not yet known to be marked, keyed by namespace and
+     * a random id. See [cash.z.ecc.android.sdk.internal.transaction.MigrationTransactionMarks].
+     */
+    val PENDING_SUBMIT_TOR_CREATIONS =
+        StringPreferenceDefault(
+            key = PreferenceKey("pending_submit_tor_creations"),
+            defaultValue = ""
+        )
+
+    /**
      * The endpoints that accepted each transaction among [PENDING_SUBMIT_PLANS], keyed as it is, in
      * its codec: a transaction one accepted is never
      * [cash.z.ecc.android.sdk.internal.transaction.PendingSubmitPlanStore.StoredSubmitPlan.Rejected],
