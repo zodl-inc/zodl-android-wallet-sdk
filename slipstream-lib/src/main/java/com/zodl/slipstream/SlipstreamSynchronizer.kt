@@ -1913,7 +1913,14 @@ class SlipstreamSynchronizer internal constructor(
                 return@launchGuarded
             }
             val serviceMode = sdkFlags ifTor ServiceMode.Group("enhance-${txId.txIdString()}")
-            when (val response = walletClient.fetchTransaction(txId.value.byteArray, serviceMode)) {
+            val response =
+                try {
+                    walletClient.fetchTransaction(txId.value.byteArray, serviceMode)
+                } finally {
+                    // One fetch per group: its connection is not kept for later.
+                    withContext(NonCancellable) { walletClient.closeGroup(serviceMode) }
+                }
+            when (response) {
                 is Response.Success -> {
                     backend.decryptAndStoreTransaction(response.result.data, minedHeight = null)
                 }

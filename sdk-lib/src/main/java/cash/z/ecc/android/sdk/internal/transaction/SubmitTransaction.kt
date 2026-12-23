@@ -19,6 +19,8 @@ import co.electriccoin.lightwallet.client.model.BlockHeightUnsafe
 import co.electriccoin.lightwallet.client.model.RawTransactionUnsafe
 import co.electriccoin.lightwallet.client.model.Response
 import co.electriccoin.lightwallet.client.model.SendResponseUnsafe
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlin.coroutines.cancellation.CancellationException
 
 /** Local result codes for a transaction the SDK refuses to submit. Nothing is sent. */
@@ -46,37 +48,48 @@ internal suspend fun CombinedWalletClient.submitTransaction(
     submittability: SubmittabilityCheck = { rawTx, next -> transactionSubmittability(network, rawTx, next) },
     walletTip: suspend () -> Long?
 ): TransactionSubmitResult {
-    // The height read and the send are each the call that decides a failed submission; the later one wins.
-    val serverHeight =
-        withOhttpDecisiveCall {
-            getLatestBlockHeight(
-                serviceMode = sdkFlags ifTor ServiceMode.Group("submit-${txId.byteArray.toHexReversed()}")
-            )
-        }
-    val refusal =
-        submissionRefusal(rawTransaction, txId, serverHeight, walletTip(), submittability)
-    return when {
-        refusal == null -> {
-            submitUnchecked(rawTransaction, txId, sdkFlags)
-        }
-
-        // A transaction that was mined but not scanned yet looks expired from here, and the server already has it.
-        // As everywhere else, the network is trusted over the local view: that send landed, so it is not a failure.
-        // Only a block of the main chain counts. A transaction the server holds in its mempool or in an orphaned
-        // block was refused for a reason (wrong branch, expired) that keeps it from ever being mined.
-        refusal.isLocalRefusal() && isTransactionMined(txId, sdkFlags) -> {
-            Twig.info {
-                "SUCCESS (verified mined): refused locally but already submitted: " +
-                    txId.byteArray.toHexReversed()
+    try {
+        val serverHeight =
+            withOhttpDecisiveCall {
+                getLatestBlockHeight(
+                    serviceMode = sdkFlags ifTor txId.submitGroup
+                )
             }
-            TransactionSubmitResult.Success(txId)
-        }
+        val refusal =
+            submissionRefusal(rawTransaction, txId, serverHeight, walletTip(), submittability)
+        return when {
+            refusal == null -> {
+                submitUnchecked(rawTransaction, txId, sdkFlags)
+            }
 
-        else -> {
-            refusal
+            // A transaction that was mined but not scanned yet looks expired from here, and the server already has it.
+            // As everywhere else, the network is trusted over the local view: that send landed, so it is not a failure.
+            // Only a block of the main chain counts. A transaction the server holds in its mempool or in an orphaned
+            // block was refused for a reason (wrong branch, expired) that keeps it from ever being mined.
+            refusal.isLocalRefusal() && isTransactionMined(txId, sdkFlags) -> {
+                Twig.info {
+                    "SUCCESS (verified mined): refused locally but already submitted: " +
+                        txId.byteArray.toHexReversed()
+                }
+                TransactionSubmitResult.Success(txId)
+            }
+
+            else -> {
+                refusal
+            }
+        }
+    } finally {
+        // The submission's connection (and circuit) is not reused after it: release it at once instead
+        // of keeping it open for as long as this client lives.
+        if (sdkFlags.isTorEnabled) {
+            withContext(NonCancellable) { closeGroup(txId.submitGroup) }
         }
     }
 }
+
+/** The Tor group of one transaction's submission: its height read, send and verification share one circuit. */
+internal val FirstClassByteArray.submitGroup: ServiceMode
+    get() = ServiceMode.Group("submit-${byteArray.toHexReversed()}")
 
 /**
  * The failure to return instead of submitting, or null when the transaction may be submitted. Judged at
@@ -159,8 +172,7 @@ private suspend fun CombinedWalletClient.submitUnchecked(
             submitTransaction(
                 tx = rawTransaction.byteArray,
                 serviceMode =
-                    sdkFlags ifTor
-                        ServiceMode.Group("submit-${txId.byteArray.toHexReversed()}")
+                    sdkFlags ifTor txId.submitGroup
             )
         }.toSubmitResult(txId)
 
@@ -194,8 +206,7 @@ private suspend fun CombinedWalletClient.fetchKnownTransaction(
             fetchTransaction(
                 txId = txId.byteArray,
                 serviceMode =
-                    sdkFlags ifTor
-                        ServiceMode.Group("submit-${txId.byteArray.toHexReversed()}")
+                    sdkFlags ifTor txId.submitGroup
             )
         when (response) {
             is Response.Success -> response.result
