@@ -8,12 +8,14 @@
 //! (`OhttpChannelFactory`) are unaffected: still encrypted, but the relay sees the device IP.
 
 use std::convert::TryInto;
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use anyhow::anyhow;
 use tonic::transport::{Channel, Uri};
-use tor_rtcompat::{PreferredRuntime, ToplevelBlockOn};
+use tor_rtcompat::{PreferredRuntime, SleepProvider, SleepProviderExt, ToplevelBlockOn};
 
 #[cfg(feature = "slipstream")]
 use slipstream_core::{Endpoint as EngineEndpoint, connector::TorConn, grpc::LwdClient};
@@ -25,7 +27,7 @@ use transparent::{
 use zcash_client_backend::{
     encoding::AddressCodec,
     proto::service::{self, compact_tx_streamer_client::CompactTxStreamerClient},
-    tor::{Client, DormantMode},
+    tor::{Client, DormantMode, Timeouts},
     wallet::WalletTransparentOutput,
 };
 use zcash_protocol::{
@@ -34,6 +36,69 @@ use zcash_protocol::{
     value::Zatoshis,
 };
 use zcash_script::script;
+
+/// Connect deadline of the FFI Tor client, per attempt: the Tor stream plus, for TLS endpoints, the
+/// handshake. zcash_client_backend's default is 30 s. A healthy circuit connects in a few seconds,
+/// so a stuck one is cut sooner and the call retries on a fresh circuit ([`CONNECT_ATTEMPTS`]).
+pub(crate) const TOR_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Whole-body deadline of one HTTP response over Tor. zcash_client_backend's default (60 s) needs
+/// about 0.85 MB/s to fetch the 50 MB Sapling spend parameters, which a slow circuit does not
+/// reach, so the download could never finish there. Callers that want less pass `timeoutMs`
+/// (`TorClient.httpGet`), which bounds the whole call.
+pub(crate) const TOR_RESPONSE_BODY_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// Deadline of one OHTTP-over-Tor connect to a gateway (two circuits, a key fetch and a relay TLS
+/// handshake). The engine's own connect retries inside it; this bounds the whole attempt.
+#[cfg(feature = "slipstream")]
+pub(crate) const GATEWAY_CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// Attempts of one lightwalletd connect, each on a fresh isolated circuit. With the deadlines
+/// above a connect gives up after at most 2 x 15 s (plain host) or 2 x 20 s (gateway), where it
+/// could take 90 s before.
+pub(crate) const CONNECT_ATTEMPTS: u32 = 2;
+
+/// The timeouts of the FFI Tor client: zcash_client_backend's defaults, but for
+/// [`TOR_CONNECT_TIMEOUT`] and [`TOR_RESPONSE_BODY_TIMEOUT`].
+pub(crate) fn client_timeouts() -> Timeouts {
+    Timeouts::default()
+        .with_connect(TOR_CONNECT_TIMEOUT)
+        .with_response_body(TOR_RESPONSE_BODY_TIMEOUT)
+}
+
+/// Runs `attempt` up to `attempts` times, each bounded by `per_attempt`, until one succeeds. The
+/// closure gets the attempt number (from 1) and must open a fresh circuit each time. Returns the
+/// last error. The total is bounded by `attempts * per_attempt`.
+pub(crate) async fn with_bounded_retry<R, T, F, Fut>(
+    runtime: &R,
+    attempts: u32,
+    per_attempt: Duration,
+    what: &str,
+    mut attempt: F,
+) -> anyhow::Result<T>
+where
+    R: SleepProvider,
+    F: FnMut(u32) -> Fut,
+    Fut: Future<Output = anyhow::Result<T>>,
+{
+    let mut last = anyhow!("{what}: no attempt made");
+    for n in 1..=attempts.max(1) {
+        match runtime.timeout(per_attempt, attempt(n)).await {
+            Ok(Ok(v)) => return Ok(v),
+            Ok(Err(e)) => last = e,
+            Err(_) => {
+                last = anyhow!(
+                    "{what}: attempt timed out after {} s",
+                    per_attempt.as_secs()
+                )
+            }
+        }
+        if n < attempts {
+            tracing::info!(attempt = n, error = %last, "{what}: retrying on a fresh circuit");
+        }
+    }
+    Err(last)
+}
 
 /// Second arti client used ONLY for OHTTP-gateway endpoints, bootstrapped lazily on first use
 /// from the same `tor_dir` (it runs read-only on arti's state lock, which the primary
@@ -60,13 +125,14 @@ impl TorRuntime {
     ) -> anyhow::Result<Self> {
         let runtime = PreferredRuntime::create()?;
         let client = runtime.block_on(async {
-            Client::create(
+            Client::create_with_timeouts(
                 tor_dir,
                 // Android apps are run in sandboxes, so we ca rely on them for enforcing
                 // that only the app can access its Tor data.
                 |permissions: &mut fs_mistrust::MistrustBuilder| {
                     permissions.dangerously_trust_everyone();
                 },
+                client_timeouts(),
             )
             .await
         })?;
@@ -129,13 +195,19 @@ impl TorRuntime {
         crate::slipstream::envelope::hand_off()?;
         let tor = self.ohttp_tor_conn()?;
         tracing::info!(gateway = %ep.host, "FFI Tor client: connecting via OHTTP over Tor");
-        let conn = self
-            .runtime
-            .block_on(async {
-                tor.connect_isolated(&crate::ohttp_config::installed_networks(), &ep)
+        let networks = crate::ohttp_config::installed_networks();
+        // `connect_isolated` draws a fresh isolated circuit on every call.
+        let conn = self.runtime.block_on(with_bounded_retry(
+            &self.runtime,
+            CONNECT_ATTEMPTS,
+            GATEWAY_CONNECT_TIMEOUT,
+            "OHTTP-over-Tor connect",
+            |_| async {
+                tor.connect_isolated(&networks, &ep)
                     .await
-            })
-            .map_err(|e| anyhow!("OHTTP-over-Tor connect: {e}"))?;
+                    .map_err(|e| anyhow!("OHTTP-over-Tor connect: {e}"))
+            },
+        ))?;
         Ok(LwdConn {
             runtime: self.runtime.clone(),
             _client: TorHandle::Engine(tor),
@@ -197,10 +269,6 @@ impl TorRuntime {
             return self.connect_ohttp_over_tor(&endpoint);
         }
 
-        let Self {
-            runtime, client, ..
-        } = self.isolated_client();
-
         // `allow_onion_services` used to be inferred internally by `zcash_client_backend` from
         // the endpoint host; it's now an explicit caller decision (upstream commit 6721534b76),
         // so re-derive the same `.onion` check here to keep supporting custom onion lightwalletd
@@ -210,11 +278,25 @@ impl TorRuntime {
             .map(|h| h.ends_with(".onion"))
             .unwrap_or(false);
 
-        let conn = runtime.block_on(async {
-            client
-                .connect_to_lightwalletd(endpoint, allow_onion_services)
-                .await
-        })?;
+        // Each attempt on an isolated client of its own, so a retry escapes a stuck circuit. The
+        // client's connect deadline (`TOR_CONNECT_TIMEOUT`) bounds each one.
+        let runtime = self.runtime.clone();
+        let (client, conn) = runtime.block_on(with_bounded_retry(
+            &runtime,
+            CONNECT_ATTEMPTS,
+            TOR_CONNECT_TIMEOUT + Duration::from_secs(5),
+            "lightwalletd connect over Tor",
+            |_| {
+                let client = self.client.isolated_client();
+                let endpoint = endpoint.clone();
+                async move {
+                    let conn = client
+                        .connect_to_lightwalletd(endpoint, allow_onion_services)
+                        .await?;
+                    Ok((client, conn))
+                }
+            },
+        ))?;
 
         Ok(LwdConn {
             runtime,
@@ -418,5 +500,91 @@ impl LwdConn {
             .clone()
             .block_on(async { lwd_call!(self.conn, get_tree_state(request)) })?
             .into_inner())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    fn runtime() -> PreferredRuntime {
+        // As in `tor_http.rs`: the runtime's TLS needs a process-wide rustls default.
+        #[cfg(feature = "slipstream")]
+        slipstream_core::tls::install_default_crypto_provider();
+        PreferredRuntime::create().expect("runtime")
+    }
+
+    #[test]
+    fn a_failed_attempt_is_retried_once() {
+        let rt = runtime();
+        let calls = AtomicU32::new(0);
+        let res = rt.block_on(with_bounded_retry(
+            &rt,
+            CONNECT_ATTEMPTS,
+            Duration::from_secs(5),
+            "t",
+            |n| {
+                calls.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    if n == 1 {
+                        Err(anyhow!("bad circuit"))
+                    } else {
+                        Ok(n)
+                    }
+                }
+            },
+        ));
+        assert_eq!(res.unwrap(), 2);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn a_stuck_attempt_is_cut_and_the_total_is_bounded() {
+        let rt = runtime();
+        let calls = AtomicU32::new(0);
+        let started = std::time::Instant::now();
+        let res: anyhow::Result<()> = rt.block_on(with_bounded_retry(
+            &rt,
+            CONNECT_ATTEMPTS,
+            Duration::from_millis(200),
+            "t",
+            |_| {
+                calls.fetch_add(1, Ordering::SeqCst);
+                std::future::pending()
+            },
+        ));
+        let took = started.elapsed();
+        assert!(res.unwrap_err().to_string().contains("timed out"));
+        assert_eq!(calls.load(Ordering::SeqCst), CONNECT_ATTEMPTS);
+        assert!(took >= Duration::from_millis(400), "{took:?}");
+        assert!(took < Duration::from_secs(3), "{took:?}");
+    }
+
+    #[test]
+    fn a_success_stops_at_once() {
+        let rt = runtime();
+        let calls = AtomicU32::new(0);
+        let res = rt.block_on(with_bounded_retry(
+            &rt,
+            3,
+            Duration::from_secs(5),
+            "t",
+            |n| {
+                calls.fetch_add(1, Ordering::SeqCst);
+                async move { Ok(n) }
+            },
+        ));
+        assert_eq!(res.unwrap(), 1);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn the_client_timeouts_bound_the_connect_and_allow_a_slow_body() {
+        // Timeouts has no getters; its Debug output is the only view of the values.
+        let t = format!("{:?}", client_timeouts());
+        assert!(t.contains("connect: 15s"), "{t}");
+        assert!(t.contains("response_body: 300s"), "{t}");
+        assert!(t.contains("request: 60s"), "{t}");
     }
 }
