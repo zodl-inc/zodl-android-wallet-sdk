@@ -209,14 +209,11 @@ pub(super) fn session_from_handle(handle: jlong) -> anyhow::Result<Arc<RoundSess
 }
 
 /// Resolves a `tor_runtime: jlong` JNI parameter to the live [`TorRuntime`] it
-/// points at.
-///
-/// Same pointer resolution as `lib.rs`'s `TorClient_httpGet` and friends, but
-/// with a shared borrow (`std::ptr::with_exposed_provenance` + `as_ref`): other
-/// calls borrow the same runtime at the same time, and nothing here needs to
-/// mutate it. Factored out here since this module needs it twice
-/// (`openRoundSessionNative` to build the session's route, `runRoundNative` to
-/// drive the async round-driver run).
+/// points at, borrowed shared (`std::ptr::with_exposed_provenance` + `as_ref`),
+/// like `shared_tor_runtime` in `lib.rs`: other Tor calls borrow the same
+/// runtime while a voting call holds it, so no `&mut` to it may be made.
+/// Used by `openRoundSessionNative` (the session's route), `runRoundNative` and
+/// `runShareTrackingSessionNative` (the executor that drives the run).
 ///
 /// # Safety
 ///
