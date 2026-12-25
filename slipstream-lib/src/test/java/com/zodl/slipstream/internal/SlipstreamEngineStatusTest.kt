@@ -105,8 +105,14 @@ class SlipstreamEngineStatusTest {
             )
         private val ticks = Channel<SlipstreamSnapshot>(Channel.UNLIMITED)
 
+        /** Ticks that ended with [SlipstreamEngine.isChainTipFresh] different from their own snapshot. */
+        val tipFreshMismatches = AtomicInteger()
+
         init {
-            engine.onTick = { ticks.send(it) }
+            engine.onTick = {
+                if (engine.isChainTipFresh.value != it.tipFresh) tipFreshMismatches.incrementAndGet()
+                ticks.send(it)
+            }
         }
 
         suspend fun awaitStatus(expected: Status) = withTimeout(WAIT_MS) { engine.status.first { it == expected } }
@@ -114,9 +120,7 @@ class SlipstreamEngineStatusTest {
         suspend fun awaitTipFresh(expected: Boolean) =
             withTimeout(WAIT_MS) { engine.isChainTipFresh.first { it == expected } }
 
-        fun lastTipFresh(): Boolean? = engine.lastSnapshot.value?.tipFresh
-
-        /** Waits for [count] ticks that start after this call (whatever was already recorded is dropped). */
+        /** Waits for [count] ticks that end after this call (whatever was already recorded is dropped). */
         suspend fun awaitTicks(count: Int) {
             var drained = ticks.tryReceive()
             while (drained.isSuccess) drained = ticks.tryReceive()
@@ -226,7 +230,8 @@ class SlipstreamEngineStatusTest {
 
                 h.native.snapshot = snapshotOf(ENGINE_STATE_SYNCING, fetched = 5, tipFresh = true)
                 h.awaitTipFresh(true)
-                assertEquals(true, h.lastTipFresh(), "published from the same snapshot")
+                h.awaitTicks(1)
+                assertEquals(0, h.tipFreshMismatches.get(), "every tick publishes its own snapshot's tipFresh")
 
                 h.engine.stop()
                 h.native.snapshot = snapshotOf(ENGINE_STATE_IDLE, fetched = 5, tipFresh = true)
@@ -236,7 +241,8 @@ class SlipstreamEngineStatusTest {
                 h.native.snapshot = snapshotOf(ENGINE_STATE_SYNCING, tipFresh = false)
                 h.engine.start(ufvk = null, birthday = 0)
                 h.awaitTipFresh(false)
-                assertEquals(false, h.lastTipFresh(), "published from the same snapshot")
+                h.awaitTicks(1)
+                assertEquals(0, h.tipFreshMismatches.get(), "every tick publishes its own snapshot's tipFresh")
             } finally {
                 h.close()
             }
