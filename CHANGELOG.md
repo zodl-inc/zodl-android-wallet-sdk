@@ -20,8 +20,27 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - `Synchronizer` declares `isChainTipFresh`: any implementer or test fake must now provide it.
+- A client from `Synchronizer.getTorHttpClient` now ends a request after 60 s in all, retries included
+  (`TorHttpConfig.timeoutMs`, default `TorHttpConfig.DEFAULT_TIMEOUT_MS`); before, only the Tor client's own per-phase
+  timeouts applied, which let a request run for minutes. For a longer limit, or none (`0`), set it in the `config`
+  block: `engine { (this as TorHttpConfig).timeoutMs = ... }`. `TorHttpConfig.SAPLING_PARAMS_TIMEOUT_MS` (10 minutes)
+  is the value the SDK uses for its own downloads of the Sapling parameters.
+- `Synchronizer.exchangeRateUsd`: a failed fetch of the rate is now retried, up to 3 attempts within 60 s in all, so
+  an error can take up to 60 s to be reported (before, the first failure was reported at once, and a stuck fetch had
+  no limit). When Tor has not started yet, starting it comes first and is not counted in the 60 s; it has a limit of
+  its own (see below).
+- `OrchardMigrationSdk.new` with `NetworkPrivacyOptions.useTor`: the migration now uses an isolated handle of the
+  same Tor client and Tor directory as the `Synchronizer`, instead of a client and directory of its own. Its streams
+  still never share a circuit with the wallet's; they now share the Tor client's directory cache and guards. The
+  setting stays independent of the app's Tor toggle. The migration's old Tor directory is deleted. No change at the
+  call site.
+- With Tor on, the first use of Tor gives up when the Tor network cannot be reached within 60 s (for example, a
+  network that blocks Tor); the next use tries again. Before, it waited for as long as the network blocked Tor.
 
 ### Fixed
+- Over Tor, the Sapling parameters (50 MB) can now be downloaded on a slow circuit: the download had to finish within
+  60 s, which a slow circuit does not reach, so creating a transaction that needs them failed there. It now has
+  10 minutes.
 - `OrchardMigrationSdk.getMigrationState` and `getMigrationStateUnreconciled` no longer throw
   `NoSuchMethodError` once a migration transfer has been recorded as invalid. They now return
   `MigrationState.RequiresAttention` with `AttentionReason.InvalidTransfer`, which carries the id of that

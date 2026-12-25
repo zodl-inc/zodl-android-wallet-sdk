@@ -22,7 +22,14 @@ class LazyTorClient(
     private val factory: suspend () -> TorClient
 ) : Disposable {
     private val mutex = Mutex()
+
+    // Written under [mutex]; read without it by [ifCreated].
+    @Volatile
     private var instance: TorClient? = null
+
+    // Set by [dispose] before it waits for [mutex], so that the calls of [getOrCreate] already
+    // waiting fail at once instead of each running [factory] (a bootstrap) before [dispose] gets it.
+    @Volatile
     private var disposed = false
 
     /**
@@ -41,16 +48,19 @@ class LazyTorClient(
      * Runs [action] against the underlying [TorClient] only if it has already been created,
      * without forcing creation as a side effect. Useful for best-effort operations, such as
      * toggling dormant mode, that are meaningless before the client exists.
+     *
+     * It does not wait for a creation in progress (it does not take [mutex], which [getOrCreate]
+     * holds while the Tor client bootstraps): a client still being created does not exist yet.
      */
     suspend fun ifCreated(action: suspend (TorClient) -> Unit) {
-        val current = mutex.withLock { instance }
-        current?.let { action(it) }
+        instance?.let { action(it) }
     }
 
-    override suspend fun dispose() =
+    override suspend fun dispose() {
+        disposed = true
         mutex.withLock {
             instance?.dispose()
             instance = null
-            disposed = true
         }
+    }
 }
