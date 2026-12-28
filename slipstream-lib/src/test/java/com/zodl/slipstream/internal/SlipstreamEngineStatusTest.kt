@@ -1,6 +1,7 @@
 package com.zodl.slipstream.internal
 
 import cash.z.ecc.android.sdk.Synchronizer.Status
+import cash.z.ecc.android.sdk.model.BlockHeight
 import co.electriccoin.lightwallet.client.ExperimentalPostQuantumOhttp
 import co.electriccoin.lightwallet.client.model.LightWalletEndpoint
 import co.electriccoin.lightwallet.client.model.OhttpEnvelopeV2State
@@ -104,13 +105,22 @@ class SlipstreamEngineStatusTest {
             )
         private val ticks = Channel<SlipstreamSnapshot>(Channel.UNLIMITED)
 
+        /** Ticks that ended with [SlipstreamEngine.isChainTipFresh] different from their own snapshot. */
+        val tipFreshMismatches = AtomicInteger()
+
         init {
-            engine.onTick = { ticks.send(it) }
+            engine.onTick = {
+                if (engine.isChainTipFresh.value != it.tipFresh) tipFreshMismatches.incrementAndGet()
+                ticks.send(it)
+            }
         }
 
         suspend fun awaitStatus(expected: Status) = withTimeout(WAIT_MS) { engine.status.first { it == expected } }
 
-        /** Waits for [count] ticks that start after this call (whatever was already recorded is dropped). */
+        suspend fun awaitTipFresh(expected: Boolean) =
+            withTimeout(WAIT_MS) { engine.isChainTipFresh.first { it == expected } }
+
+        /** Waits for [count] ticks that end after this call (whatever was already recorded is dropped). */
         suspend fun awaitTicks(count: Int) {
             var drained = ticks.tryReceive()
             while (drained.isSuccess) drained = ticks.tryReceive()
@@ -191,6 +201,48 @@ class SlipstreamEngineStatusTest {
                 h.native.snapshot = snapshotOf(ENGINE_STATE_SYNCING, fetched = 5)
                 h.awaitTicks(3)
                 assertEquals(Status.SYNCING, h.engine.status.value, "a quiet tick of a healthy pass")
+            } finally {
+                h.close()
+            }
+        }
+
+    /**
+     * MOB-2338: [SlipstreamEngine.isChainTipFresh] is the engine's own `tipFresh`, published on the same tick
+     * as the status and the network height. A persisted tip read at open fills the network height but is not
+     * fresh; the flag follows the engine latch up, holds while the engine is stopped, and drops when a restart
+     * re-masks it.
+     */
+    @Test
+    fun chain_tip_freshness_follows_the_engine_latch_not_the_persisted_tip() =
+        runBlocking {
+            val h = Harness()
+            try {
+                h.engine.open(totalMemoryBytes = 0)
+                assertEquals(BlockHeight.new(PERSISTED_TIP), h.engine.networkHeight.value, "persisted tip from open")
+                assertFalse(h.engine.isChainTipFresh.value, "a persisted tip is not fresh")
+
+                h.native.snapshot = snapshotOf(ENGINE_STATE_SYNCING)
+                h.engine.start(ufvk = null, birthday = 0)
+                h.engine.startPolling()
+                h.awaitStatus(Status.SYNCING)
+                h.awaitTicks(3)
+                assertFalse(h.engine.isChainTipFresh.value, "syncing against the persisted tip, no server yet")
+
+                h.native.snapshot = snapshotOf(ENGINE_STATE_SYNCING, fetched = 5, tipFresh = true)
+                h.awaitTipFresh(true)
+                h.awaitTicks(1)
+                assertEquals(0, h.tipFreshMismatches.get(), "every tick publishes its own snapshot's tipFresh")
+
+                h.engine.stop()
+                h.native.snapshot = snapshotOf(ENGINE_STATE_IDLE, fetched = 5, tipFresh = true)
+                h.awaitTicks(3)
+                assertTrue(h.engine.isChainTipFresh.value, "the latch holds while the engine is stopped")
+
+                h.native.snapshot = snapshotOf(ENGINE_STATE_SYNCING, tipFresh = false)
+                h.engine.start(ufvk = null, birthday = 0)
+                h.awaitTipFresh(false)
+                h.awaitTicks(1)
+                assertEquals(0, h.tipFreshMismatches.get(), "every tick publishes its own snapshot's tipFresh")
             } finally {
                 h.close()
             }
@@ -314,11 +366,14 @@ class SlipstreamEngineStatusTest {
         const val POLL_MS = 20L
         const val WAIT_MS = 10_000L
 
+        const val PERSISTED_TIP = 100L
+
         fun snapshotOf(
             state: Int,
-            fetched: Long = 0
+            fetched: Long = 0,
+            tipFresh: Boolean = false
         ) = SlipstreamSnapshot(
-            chainTip = 100,
+            chainTip = PERSISTED_TIP,
             fetchedBlocks = fetched,
             scannedBlocks = 0,
             enhancedTxs = 0,
@@ -330,7 +385,7 @@ class SlipstreamEngineStatusTest {
             isRecovering = false,
             progressPermille = 0,
             stalledSeconds = 0,
-            tipFresh = false,
+            tipFresh = tipFresh,
             txSetVersion = 0
         )
     }

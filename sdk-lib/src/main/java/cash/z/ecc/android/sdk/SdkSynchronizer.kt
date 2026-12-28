@@ -505,6 +505,12 @@ class SdkSynchronizer private constructor(
      */
     override val networkHeight: StateFlow<BlockHeight?> = processor.networkHeight
 
+    /**
+     * True once the latest block height has been fetched from lightwalletd during this
+     * synchronizer's lifetime; see [Synchronizer.isChainTipFresh].
+     */
+    override val isChainTipFresh: StateFlow<Boolean> = processor.isChainTipFresh
+
     override val fullyScannedHeight: StateFlow<BlockHeight?> = processor.fullyScannedHeight
 
     //
