@@ -86,18 +86,34 @@ class MigrationRustBackend private constructor() {
         }
 
     /**
-     * Locks whatever Orchard balance remains spendable for this account (dust below the
-     * migratable threshold, or a residual the user opted out of migrating) so ordinary note
-     * selection excludes it going forward. Returns the number of notes locked.
+     * Locks the balance that remains for this account in [pool] ([LOCK_POOL_ORCHARD] or
+     * [LOCK_POOL_SAPLING]), notes still confirming included, so ordinary note selection excludes
+     * it until [unlockRemainingBalance]. Returns the total zatoshi locked by this call.
      */
     @Throws(RuntimeException::class)
-    suspend fun lockRemainingOrchardBalance(
+    suspend fun lockRemainingBalance(
         dbDataPath: String,
         networkId: Int,
-        accountUuidBytes: ByteArray
+        accountUuidBytes: ByteArray,
+        pool: Int
+    ): Long =
+        withContext(SdkDispatchers.DATABASE_IO) {
+            lockRemainingBalanceNative(dbDataPath, networkId, accountUuidBytes, pool)
+        }
+
+    /**
+     * Releases the locks [lockRemainingBalance] placed for this account in [pool], and only those.
+     * Returns the number of outputs released.
+     */
+    @Throws(RuntimeException::class)
+    suspend fun unlockRemainingBalance(
+        dbDataPath: String,
+        networkId: Int,
+        accountUuidBytes: ByteArray,
+        pool: Int
     ): Int =
         withContext(SdkDispatchers.DATABASE_IO) {
-            lockRemainingOrchardBalanceNative(dbDataPath, networkId, accountUuidBytes)
+            unlockRemainingBalanceNative(dbDataPath, networkId, accountUuidBytes, pool)
         }
 
     /**
@@ -768,6 +784,12 @@ class MigrationRustBackend private constructor() {
         }
 
     companion object {
+        /** The pool code of Orchard, `ORCHARD_POOL_CODE` in `migration_residual.rs`. */
+        const val LOCK_POOL_ORCHARD = 0
+
+        /** The pool code of Sapling, `SAPLING_POOL_CODE` in `migration_residual.rs`. */
+        const val LOCK_POOL_SAPLING = 1
+
         suspend fun new(): MigrationRustBackend {
             RustBackend.loadLibrary()
 
@@ -816,10 +838,20 @@ class MigrationRustBackend private constructor() {
 
         @JvmStatic
         @Throws(RuntimeException::class)
-        private external fun lockRemainingOrchardBalanceNative(
+        private external fun lockRemainingBalanceNative(
             dbDataPath: String,
             networkId: Int,
-            accountUuidBytes: ByteArray
+            accountUuidBytes: ByteArray,
+            pool: Int
+        ): Long
+
+        @JvmStatic
+        @Throws(RuntimeException::class)
+        private external fun unlockRemainingBalanceNative(
+            dbDataPath: String,
+            networkId: Int,
+            accountUuidBytes: ByteArray,
+            pool: Int
         ): Int
 
         @JvmStatic

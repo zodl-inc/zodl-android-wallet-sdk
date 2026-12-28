@@ -1263,10 +1263,52 @@ interface OrchardMigrationSdk {
      * Backed by `zcash_client_backend`'s note-locking (`WalletWrite::lock_outputs`, librustzcash
      * PR #2716): the remaining spendable Orchard notes for this account are locked under a fixed,
      * well-known owner token with no practical expiry, so ordinary note selection (sends,
-     * shielding, any future migration round) excludes them by default. Calling this again is
-     * idempotent (same-owner re-locking just extends the existing lock).
+     * shielding, any future migration round) excludes them by default. Calling this again locks
+     * only notes that arrived since.
+     *
+     * Notes that something else has already locked, such as a scheduled migration run, are passed
+     * over and keep their own lock. The same as [lockRemainingBalance] with
+     * [TransactionPool.ORCHARD].
      */
     suspend fun lockRemainingOrchardBalance()
+
+    /**
+     * Locks the balance that remains in [source], so that sends, shielding and later migrations leave it out and its
+     * specific, and therefore identifying, amount is not revealed.
+     *
+     * - Only [source] is touched; notes and locks in every other pool stay as they are.
+     * - Every unspent note worth more than the ZIP 317 marginal fee is locked, notes still confirming included. Offer
+     *   this only when no migration of [source] is left to do, because it locks what that migration would move.
+     * - The lock never expires; only [unlockRemainingBalance] releases it.
+     * - Notes that something else has already locked are passed over and keep their own lock.
+     *
+     * Calling this again locks only notes that arrived since. It does nothing when there is nothing to lock.
+     *
+     * The default implementation keeps implementations written before this call existed source-compatible: it
+     * delegates [TransactionPool.ORCHARD] to [lockRemainingOrchardBalance] and fails for every other pool.
+     *
+     * @throws IllegalArgumentException if [source] is neither [TransactionPool.ORCHARD] nor [TransactionPool.SAPLING].
+     * @throws UnsupportedOperationException if the implementation cannot lock [source].
+     */
+    suspend fun lockRemainingBalance(source: TransactionPool) {
+        if (source != TransactionPool.ORCHARD) {
+            throw UnsupportedOperationException("This implementation cannot lock a remaining balance in $source")
+        }
+        lockRemainingOrchardBalance()
+    }
+
+    /**
+     * Releases the locks that [lockRemainingBalance] or [lockRemainingOrchardBalance] placed in [source], and only
+     * those: locks in every other pool, and locks that something else holds, stay. Does nothing when there are none.
+     * The released notes can be spent and migrated again.
+     *
+     * The default implementation cannot release anything, so it always fails.
+     *
+     * @throws IllegalArgumentException if [source] is neither [TransactionPool.ORCHARD] nor [TransactionPool.SAPLING].
+     * @throws UnsupportedOperationException if the implementation cannot release locks.
+     */
+    suspend fun unlockRemainingBalance(source: TransactionPool): Unit =
+        throw UnsupportedOperationException("This implementation cannot unlock a remaining balance in $source")
 
     // ── Debug ─────────────────────────────────────────────────────────────────
 

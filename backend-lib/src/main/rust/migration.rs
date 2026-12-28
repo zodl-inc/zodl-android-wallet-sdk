@@ -48,17 +48,16 @@ use std::num::NonZeroUsize;
 use std::ptr;
 
 use zcash_client_backend::data_api::wallet::input_selection::{LockFilter, LockedInputPolicy};
-use zcash_client_backend::data_api::{InputSource, OutputLockStore, WalletRead};
+use zcash_client_backend::data_api::{InputSource, WalletRead};
 use zcash_client_backend::keys::UnifiedSpendingKey;
-use zcash_client_backend::wallet::{LockOwner, OutputRef};
 use zcash_client_sqlite::AccountUuid;
 use zcash_client_sqlite::util::SystemClock;
+use zcash_protocol::ShieldedPool;
 use zcash_protocol::consensus::{
     BlockHeight, Network, NetworkConstants, Parameters, target_time_between,
 };
 use zcash_protocol::value::Zatoshis;
 use zcash_protocol::zip318::BlockSpacing;
-use zcash_protocol::{PoolType, ShieldedPool};
 
 use zcash_pool_migration::wallet::{WalletMigrationProver, WalletProveError};
 use zcash_pool_migration::{
@@ -76,6 +75,7 @@ use zcash_pool_migration::{
 };
 
 use crate::migration_engine::{Backend, EngineError};
+use crate::migration_residual::{ResidualPool, lock_residual, unlock_residual};
 use crate::utils::{catch_unwind, exception::unwrap_exc_or};
 use crate::zip317_fee::marginal_fee_zatoshis;
 
@@ -3696,24 +3696,19 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_
     unwrap_exc_or(&mut env, res, ptr::null_mut())
 }
 
-/// A fixed, well-known lock owner for the "Lock balance" dust-lock feature
-/// (`MigrationSdk.lockRemainingOrchardBalance`) — not a per-proposal lock, so a stable constant
-/// (not `LockOwner::random`) lets re-invoking the feature re-extend the same lock idempotently
-/// (see `WalletWrite::lock_outputs`'s doc comment on same-owner re-locking) and would let a future
-/// "undo" flow release it via this same token.
-const DUST_LOCK_OWNER: LockOwner = LockOwner::new(*b"zashi-migration-dust-lock-owner!");
+/// What [`lockRemainingBalanceNative`] and [`unlockRemainingBalanceNative`] return when they fail.
+/// Kotlin never sees it: a failed call throws.
+const RESIDUAL_CALL_FAILED: jint = -1;
 
-/// Locks whatever Orchard balance remains spendable for this account (dust below the migratable
-/// threshold, or a residual the user opted out of migrating) so ordinary note selection — sends,
-/// shielding, and any future migration round — excludes it by default (`LockFilter::Policy`
-/// applied at every real selection call site in this crate and `lib.rs`), per
-/// `MigrationSdk.lockRemainingOrchardBalance`'s contract. The lock has no natural expiry for this
-/// use (it should stay locked indefinitely, unlike a proposal's transient lock), so it's set to
-/// the maximum representable height.
+/// Locks the balance that remains for this account in `pool` (dust below the migratable threshold,
+/// or a residual the user opted out of migrating), so that ordinary note selection, meaning sends,
+/// shielding and any later migration, leaves it out. The lock has no expiry a chain height reaches:
+/// only [`unlockRemainingBalanceNative`] releases it. See [`lock_residual`] for which notes it
+/// takes.
 ///
-/// Returns the number of notes locked (0 if there was nothing left to lock).
+/// Returns the total value locked by this call, in zatoshi: 0 if there was nothing left to lock.
 #[unsafe(no_mangle)]
-pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_lockRemainingOrchardBalanceNative<
+pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_lockRemainingBalanceNative<
     'local,
 >(
     mut env: JNIEnv<'local>,
@@ -3721,40 +3716,47 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_
     db_data: JString<'local>,
     network_id: jint,
     account_uuid: JByteArray<'local>,
-) -> jint {
+    pool: jint,
+) -> jlong {
     let res = catch_unwind(&mut env, |env| {
+        let pool = ResidualPool::try_from(pool)?;
         let (_network, mut wallet, _store_conn) = open(system_rng(), env, db_data, network_id)?;
         let account = crate::account_id_from_jni(env, account_uuid)?;
-        let target = target_height(&wallet)?;
-
-        // Unfiltered: this must see (and re-lock) notes this same call already locked on a prior
-        // invocation, not just ones nothing has locked yet — same-owner re-locking is what makes
-        // repeated taps of "Lock balance" idempotent.
-        let received = wallet
-            .select_unspent_notes(
-                account,
-                &[ShieldedPool::Orchard],
-                target.into(),
-                &[],
-                LockFilter::Unfiltered,
-            )
-            .map_err(|e| anyhow!("Error reading remaining Orchard balance: {}", e))?;
-
-        let outputs: Vec<OutputRef> = received
-            .orchard()
-            .iter()
-            .map(|rn| OutputRef::new(*rn.txid(), PoolType::ORCHARD, u32::from(rn.output_index())))
-            .collect();
-        if outputs.is_empty() {
-            return Ok(0);
-        }
-
-        let locked = wallet
-            .lock_outputs(&outputs, DUST_LOCK_OWNER, BlockHeight::from(u32::MAX))
-            .map_err(|e| anyhow!("Error locking remaining Orchard balance: {:?}", e))?;
-        Ok(locked as jint)
+        // The target height is the block after the tip.
+        let chain_tip = target_height(&wallet)? - 1;
+        let locked = lock_residual(&mut wallet, account, pool, chain_tip)?;
+        Ok(jlong::try_from(locked.into_u64())?)
     });
-    unwrap_exc_or(&mut env, res, 0)
+    unwrap_exc_or(&mut env, res, jlong::from(RESIDUAL_CALL_FAILED))
+}
+
+/// Releases the locks [`lockRemainingBalanceNative`] placed for this account in `pool`. Locks in
+/// the other pool, and locks any other owner holds, stay.
+///
+/// Returns the number of outputs released: 0 if there was no such lock, including on a wallet that
+/// has no chain tip yet.
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_unlockRemainingBalanceNative<
+    'local,
+>(
+    mut env: JNIEnv<'local>,
+    _: JClass<'local>,
+    db_data: JString<'local>,
+    network_id: jint,
+    account_uuid: JByteArray<'local>,
+    pool: jint,
+) -> jint {
+    let res = catch_unwind(&mut env, |env| {
+        let pool = ResidualPool::try_from(pool)?;
+        let (_network, mut wallet, _store_conn) = open(system_rng(), env, db_data, network_id)?;
+        let account = crate::account_id_from_jni(env, account_uuid)?;
+        Ok(jint::try_from(unlock_residual(
+            &mut wallet,
+            account,
+            pool,
+        )?)?)
+    });
+    unwrap_exc_or(&mut env, res, RESIDUAL_CALL_FAILED)
 }
 
 /// Lists every account's UUID (16 raw bytes each) in the wallet database, independent of any
@@ -4085,8 +4087,8 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_
 /// re-filtering needed here.
 ///
 /// `LockFilter::Policy(&LockedInputPolicy::Exclude)` matches `migration_engine::Backend`'s own
-/// `spendable_orchard()` (the migration engine's real note-selection view), not the `Unfiltered`
-/// view [`lockRemainingOrchardBalanceNative`] uses — this answers "what could a NEW migration
+/// `spendable_orchard()` (the migration engine's real note-selection view), and the view
+/// [`lockRemainingBalanceNative`] locks from — this answers "what could a NEW migration
 /// actually move", so notes already locked by a prior "Lock balance" tap or an in-flight proposal
 /// correctly don't count toward it.
 ///

@@ -17,9 +17,20 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   intervals of the stop (120 s at the 75 s block spacing), and `false` again after a restart that follows a longer
   stop, until the new run fetches the tip. With the lightwalletd processor it turns `true` on the first fetch of
   the latest block height and stays `true`.
+- `OrchardMigrationSdk.lockRemainingBalance(source)`: locks what a migration leaves behind in Orchard or, newly, in
+  Sapling, notes still confirming included, so sends, shielding and later migrations leave it out. The lock never
+  expires and touches no other pool. Any other pool throws `IllegalArgumentException`. Other implementations keep
+  compiling; by default Orchard calls `lockRemainingOrchardBalance()` and every other pool throws
+  `UnsupportedOperationException`.
+- `OrchardMigrationSdk.unlockRemainingBalance(source)`: releases the locks `lockRemainingBalance` or
+  `lockRemainingOrchardBalance` placed in that pool, including ones placed by earlier releases, and no other lock.
+  Other implementations keep compiling; by default it throws `UnsupportedOperationException`.
 
 ### Changed
 - `Synchronizer` declares `isChainTipFresh`: any implementer or test fake must now provide it.
+- `OrchardMigrationSdk.lockRemainingOrchardBalance()` no longer fails when some Orchard notes are already locked by
+  something else, such as a scheduled migration run: it locks the other notes and leaves those as they are. No change
+  at the call site.
 - A client from `Synchronizer.getTorHttpClient` now ends a request after 60 s in all, retries included
   (`TorHttpConfig.timeoutMs`, default `TorHttpConfig.DEFAULT_TIMEOUT_MS`); before, only the Tor client's own per-phase
   timeouts applied, which let a request run for minutes. For a longer limit, or none (`0`), set it in the `config`
