@@ -3,6 +3,7 @@ package com.zodl.slipstream.internal.db
 import cash.z.ecc.android.sdk.internal.TypesafeBackend
 import cash.z.ecc.android.sdk.model.AccountUuid
 import cash.z.ecc.android.sdk.model.BlockHeight
+import cash.z.ecc.android.sdk.model.FirstClassByteArray
 import cash.z.ecc.android.sdk.model.TransactionOverview
 import cash.z.ecc.android.sdk.model.ZcashNetwork
 import com.zodl.slipstream.internal.SlipstreamEngine
@@ -50,6 +51,14 @@ internal class TransactionsController(
     fun forAccount(accountUuid: AccountUuid): Flow<List<TransactionOverview>> = visibleTransactions(accountUuid)
 
     /**
+     * The rows of [forAccount] that have no mined height, by the same re-query rule. For a caller that needs only
+     * those: every row carries the raw bytes of its transaction, and each collector holds its own rows, so another
+     * collector of [forAccount] costs another copy of the raw bytes of the whole history (MOB-3116).
+     */
+    fun unminedForAccount(accountUuid: AccountUuid): Flow<List<TransactionOverview>> =
+        visibleTransactions(accountUuid, RowScope.UNMINED)
+
+    /**
      * Rows are re-read only on [SlipstreamEngine.requeryTicks] (the section 5.4 rule, which keys on
      * `txSetVersion` and never fires for a bare chain-tip advance), but every row's
      * [cash.z.ecc.android.sdk.model.TransactionState] depends on the chain tip too: a received
@@ -74,9 +83,15 @@ internal class TransactionsController(
      * against that height rather than the live
      * tip: the tip runs far ahead of the scan after the engine resumes, and a send mined in a block
      * not scanned yet must stay Pending until the scan reaches it.
+     *
+     * A read returns new copies of all raw bytes. A collector may still hold the previous list, or drop a new one
+     * that equals it, so each read takes over the raw bytes the previous one already had (see [reusingRawOf]).
      */
     @OptIn(ExperimentalCoroutinesApi::class)
-    private fun visibleTransactions(accountUuid: AccountUuid?): Flow<List<TransactionOverview>> =
+    private fun visibleTransactions(
+        accountUuid: AccountUuid?,
+        scope: RowScope = RowScope.ALL
+    ): Flow<List<TransactionOverview>> =
         flow {
             val cache = ScannedHeightCache()
             val reads =
@@ -103,7 +118,8 @@ internal class TransactionsController(
                         // A scan advance alone re-reads only when the rows of the newest read still hold an
                         // unmined, not yet expired row (see needsReadOnScanAdvance).
                         if (!force && lastRead != null && !needsReadOnScanAdvance(lastRead, scannedHeight)) continue
-                        val read = RowsRead(reader.queryVisibleRows(isRecovering(), accountUuid), scannedHeight)
+                        val rows = reader.queryVisibleRows(isRecovering(), accountUuid, scope)
+                        val read = RowsRead(rows.reusingRawOf(lastRead?.rows.orEmpty()), scannedHeight)
                         lastRead = read
                         send(read)
                     }
@@ -169,6 +185,21 @@ internal class RowsRead(
     val rows: List<SlipstreamTransactionRow>,
     val scannedHeight: BlockHeight?
 )
+
+/**
+ * These rows with the raw bytes of [previous] in place of equal ones, so that two reads of an unchanged history share
+ * one copy of them (MOB-3116).
+ */
+internal fun List<SlipstreamTransactionRow>.reusingRawOf(
+    previous: List<SlipstreamTransactionRow>
+): List<SlipstreamTransactionRow> {
+    if (previous.isEmpty()) return this
+    val known = previous.associate { FirstClassByteArray(it.txId) to it.raw }
+    return map { row ->
+        val raw = known[FirstClassByteArray(row.txId)]
+        if (raw != null && raw.contentEquals(row.raw)) row.copy(raw = raw) else row
+    }
+}
 
 /**
  * Whether [TransactionsController] must re-read the rows because the engine's fully scanned

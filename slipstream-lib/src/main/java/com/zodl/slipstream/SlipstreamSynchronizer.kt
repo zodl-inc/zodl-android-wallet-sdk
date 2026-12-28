@@ -1837,7 +1837,8 @@ class SlipstreamSynchronizer internal constructor(
         flow {
             val marks = checkNotNull(planStore) { "Migration marks are unavailable" }.migrationMarks
             // Waits for the database, which the engine query below reads too.
-            val transactions = getTransactions(accountUuid)
+            awaitDbReady()
+            val transactions = transactionsController.unminedForAccount(accountUuid)
             val dbDataPath = getWalletDbPathForVoting()
             emitAll(
                 pendingMigrationFlow(transactions, marks) {

@@ -32,8 +32,17 @@ internal data class OutputProperty(
 internal fun interface VisibleTransactionRows {
     suspend fun queryVisibleRows(
         isRecovering: Boolean,
-        accountUuid: AccountUuid?
+        accountUuid: AccountUuid?,
+        scope: RowScope
     ): List<SlipstreamTransactionRow>
+}
+
+/** Which visible transactions a read returns. */
+internal enum class RowScope {
+    ALL,
+
+    /** Only the transactions without a mined height; the raw bytes of the mined ones are never loaded. */
+    UNMINED
 }
 
 private fun poolFromCode(poolCode: Int): TransactionPool =
@@ -62,10 +71,17 @@ internal class SlipstreamTransactionReader(
      */
     override suspend fun queryVisibleRows(
         isRecovering: Boolean,
-        accountUuid: AccountUuid?
+        accountUuid: AccountUuid?,
+        scope: RowScope
     ): List<SlipstreamTransactionRow> =
         withContext(Dispatchers.IO) {
-            SlipstreamNative.listTransactions(dbFile.absolutePath, isRecovering, accountUuid?.value).toList()
+            SlipstreamNative
+                .listTransactions(
+                    dbPath = dbFile.absolutePath,
+                    isRecovering = isRecovering,
+                    accountUuid = accountUuid?.value,
+                    unminedOnly = scope == RowScope.UNMINED
+                ).toList()
         }
 
     /**

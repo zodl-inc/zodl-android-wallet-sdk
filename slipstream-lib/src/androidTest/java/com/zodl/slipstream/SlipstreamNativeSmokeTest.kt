@@ -74,8 +74,10 @@ class SlipstreamNativeSmokeTest {
 
         val handle = SlipstreamNative.open(db.absolutePath, "zec.rocks", 443, true, 1, 0L)
         try {
-            val rows = SlipstreamNative.listTransactions(db.absolutePath, false, null)
-            assertTrue("no accounts yet -> no rows", rows.isEmpty())
+            for (unminedOnly in listOf(false, true)) {
+                val rows = SlipstreamNative.listTransactions(db.absolutePath, false, null, unminedOnly)
+                assertTrue("no accounts yet -> no rows", rows.isEmpty())
+            }
         } finally {
             SlipstreamNative.free(handle)
         }
