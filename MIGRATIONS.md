@@ -3,6 +3,26 @@ Troubleshooting Migrations
 
 Note: Going forward, migrations will be incorporated into the CHANGELOG.md.
 
+Migration to Slipstream 0.10.0 (Unreleased)
+---------------------------------
+Nothing changes at a call site. With Tor on, `SlipstreamSynchronizer` does its work in a new order; with Tor off, the
+order is as before.
+
+- **`SYNCED` comes before the last transaction details.** The status becomes `SYNCED` when the blocks are scanned, and
+  the shielded balances are ready then. The memos, sent outputs and fees of transactions that cannot spend a
+  transparent output of the wallet follow, and `getTransactions` emits again when some are stored. Code that reads
+  transactions once at `SYNCED` has to keep collecting:
+  ```
+  // Before: enough, because every detail was stored by then
+  synchronizer.status.first { it == Synchronizer.Status.SYNCED }
+  show(synchronizer.getTransactions(accountUuid).first())
+
+  // After: also show what arrives later
+  synchronizer.getTransactions(accountUuid).collect { show(it) }
+  ```
+  An app that stops the synchronizer at `SYNCED`, for example at the end of a background task, loses nothing: the rest
+  is fetched after a later sync that is left running. Until then those transactions show no memo, sent output or fee.
+
 Migration to the post-quantum sync engine (Unreleased)
 ---------------------------------
 Nothing changes at a call site; three things change around it.
