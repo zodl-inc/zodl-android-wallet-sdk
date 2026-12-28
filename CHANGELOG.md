@@ -38,6 +38,9 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   network that blocks Tor); the next use tries again. Before, it waited for as long as the network blocked Tor.
 
 ### Fixed
+- `SeedPhrase` now accepts 12- and 18-word recovery phrases as well as 24-word phrases.
+  This should only be used for importing older phrases for recovery purposes that were
+  generated elsewhere. `PersistableWallet.new` continues to generate 24-word phrases.
 - Over Tor, the Sapling parameters (50 MB) can now be downloaded on a slow circuit: the download had to finish within
   60 s, which a slow circuit does not reach, so creating a transaction that needs them failed there. It now has
   10 minutes.
