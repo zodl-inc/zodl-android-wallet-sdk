@@ -45,6 +45,7 @@ import cash.z.ecc.android.sdk.internal.model.LazyTorClient
 import cash.z.ecc.android.sdk.internal.model.TorClient
 import cash.z.ecc.android.sdk.internal.model.TorDormantMode
 import cash.z.ecc.android.sdk.internal.model.TorHttp
+import cash.z.ecc.android.sdk.internal.model.TorHttpConfig
 import cash.z.ecc.android.sdk.internal.model.TreeState
 import cash.z.ecc.android.sdk.internal.requireNotMainWalletAlias
 import cash.z.ecc.android.sdk.internal.storage.preference.EncryptedPreferenceProvider
@@ -387,6 +388,7 @@ class SlipstreamSynchronizer internal constructor(
     override val progress: Flow<PercentDecimal> = engine.progress
     override val areFundsSpendable: Flow<Boolean> = engine.areFundsSpendable
     override val networkHeight = engine.networkHeight
+    override val isChainTipFresh = engine.isChainTipFresh
     override val fullyScannedHeight = engine.fullyScannedHeight
     override val walletBalances = engine.walletBalances
 
@@ -597,6 +599,7 @@ class SlipstreamSynchronizer internal constructor(
                     )
                 }
             }
+        if (sdkFlags.isTorEnabled) prewarmTor()
         val inputs = prepareInputs
         if (inputs == null) {
             engine.startPolling()
@@ -1531,8 +1534,8 @@ class SlipstreamSynchronizer internal constructor(
      * Behavior-preserving beats silently-fixed - see `KOTLIN_ROSETTA.md` section 4.8.
      */
     override suspend fun validateConsensusBranch(): ConsensusMatchType {
-        val serviceMode =
-            sdkFlags ifTor ServiceMode.Group("SlipstreamSynchronizer.validateConsensusBranch")
+        // Identifies nothing of the wallet: the shared connection of non-identifying calls.
+        val serviceMode = sdkFlags ifTor ServiceMode.DefaultTor
         val serverBranchId =
             runCatchingCancellable {
                 (walletClient.getServerInfo(serviceMode) as? Response.Success)?.result?.consensusBranchId
@@ -1567,8 +1570,8 @@ class SlipstreamSynchronizer internal constructor(
     ): ServerValidation {
         val client = walletClientFactory.create(endpoint)
         try {
-            val serviceMode =
-                sdkFlags ifTor ServiceMode.Group("SlipstreamSynchronizer.validateServerEndpoint(${endpoint.host}:${endpoint.port})")
+            // Identifies nothing of the wallet: the shared connection of non-identifying calls.
+            val serviceMode = sdkFlags ifTor ServiceMode.DefaultTor
             val remoteInfo =
                 when (val response = client.getServerInfo(serviceMode)) {
                     is Response.Success -> response.result
@@ -1842,6 +1845,31 @@ class SlipstreamSynchronizer internal constructor(
         }
 
     /**
+     * With Tor on, bootstraps the SDK's Tor client in the background as soon as the synchronizer
+     * starts, and has it build the connections of the first wallet-identifying calls (each on its
+     * own isolated circuit) and the shared one of server probes to [defaultEndpoint]. Without it the
+     * first submission or lookup paid the bootstrap and the connect itself. Best effort: a failure is
+     * logged and every call still connects on its own.
+     */
+    @Suppress("TooGenericExceptionCaught")
+    private fun prewarmTor() {
+        scope.launch {
+            try {
+                val handle = lazyTorClient.getOrCreate().isolatedTorClient()
+                try {
+                    handle.prewarm("https://${defaultEndpoint.host}:${defaultEndpoint.port}")
+                } finally {
+                    withContext(NonCancellable) { handle.dispose() }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Twig.warn(e) { "Slipstream Tor prewarm failed" }
+            }
+        }
+    }
+
+    /**
      * Launches [block] on [scope], guarded against escaping exceptions: a [CancellationException]
      * is always rethrown (structured concurrency), any other exception is logged and forwarded to
      * [SlipstreamEngine.onCriticalErrorHandler] instead of propagating out of [scope]'s
@@ -1887,7 +1915,14 @@ class SlipstreamSynchronizer internal constructor(
                 return@launchGuarded
             }
             val serviceMode = sdkFlags ifTor ServiceMode.Group("enhance-${txId.txIdString()}")
-            when (val response = walletClient.fetchTransaction(txId.value.byteArray, serviceMode)) {
+            val response =
+                try {
+                    walletClient.fetchTransaction(txId.value.byteArray, serviceMode)
+                } finally {
+                    // One fetch per group: its connection is not kept for later.
+                    withContext(NonCancellable) { walletClient.closeGroup(serviceMode) }
+                }
+            when (response) {
                 is Response.Success -> {
                     backend.decryptAndStoreTransaction(response.result.data, minedHeight = null)
                 }
@@ -2535,9 +2570,13 @@ class SlipstreamSynchronizer internal constructor(
 
             /*
              * Tor is only needed for on-demand/background work, never on the cold-start critical
-             * path, so its creation (~1s) is deferred to first use via [LazyTorClient].
+             * path, so its creation (~1s) is deferred to first use via [LazyTorClient]. With Tor on,
+             * that first use is the prewarm the synchronizer starts in the background.
+             * One Tor client per Tor directory in the process (TorClient.shared): a helper wallet's
+             * synchronizer and the migration take isolated handles of the same client.
              */
-            val lazyTorClient = LazyTorClient { TorClient.new(Files.getTorDir(applicationContext), backend, ohttpClientTraceIdPrefix) }
+            val lazyTorClient =
+                LazyTorClient { TorClient.shared(Files.getTorDir(applicationContext), backend, ohttpClientTraceIdPrefix) }
             val exchangeRateFetcher =
                 if (isExchangeRateEnabled) {
                     UsdExchangeRateFetcher(
@@ -2556,6 +2595,8 @@ class SlipstreamSynchronizer internal constructor(
                     engine {
                         tor = isolatedTor
                         retryLimit = 1
+                        // The Sapling parameters (50 MB) are what this client fetches.
+                        timeoutMs = TorHttpConfig.SAPLING_PARAMS_TIMEOUT_MS
                     }
                 }
             }

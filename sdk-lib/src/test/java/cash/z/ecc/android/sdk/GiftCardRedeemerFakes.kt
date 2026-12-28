@@ -91,6 +91,7 @@ internal class FakeCardWallet(
             mapOf(AccountFixture.new().accountUuid to cardAccountBalance(available = spendable, pending = pending))
         )
     override val networkHeight: MutableStateFlow<BlockHeight?> = MutableStateFlow(CARD_WALLET_TIP)
+    override val isChainTipFresh: MutableStateFlow<Boolean> = MutableStateFlow(true)
     override val fullyScannedHeight: MutableStateFlow<BlockHeight?> = MutableStateFlow(CARD_WALLET_TIP)
 
     override suspend fun getAccounts(): List<Account> = accounts.value.orEmpty()

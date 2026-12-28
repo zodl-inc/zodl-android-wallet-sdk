@@ -23,6 +23,7 @@ import cash.z.ecc.android.sdk.internal.exchange.UsdExchangeRateFetcher
 import cash.z.ecc.android.sdk.internal.jni.RustBackend
 import cash.z.ecc.android.sdk.internal.model.LazyTorClient
 import cash.z.ecc.android.sdk.internal.model.TorClient
+import cash.z.ecc.android.sdk.internal.model.TorHttpConfig
 import cash.z.ecc.android.sdk.internal.model.TreeState
 import cash.z.ecc.android.sdk.internal.model.ext.toBlockHeight
 import cash.z.ecc.android.sdk.internal.storage.preference.EncryptedPreferenceProvider
@@ -147,6 +148,29 @@ interface Synchronizer {
      * is such a frequently used value that it is convenient to have the real-time value by itself.
      */
     val networkHeight: StateFlow<BlockHeight?>
+
+    /**
+     * Whether the chain tip in [networkHeight] is live: `true` once this synchronizer has obtained
+     * the chain tip from a server during its lifetime, `false` before that. Use it to tell
+     * "connecting to a server" apart from "syncing": [networkHeight] alone cannot, because it may
+     * already hold the tip persisted by an earlier run before any server has been reached.
+     *
+     * Starts `false` for every new synchronizer, including when [networkHeight] is already non-null.
+     *
+     * Slipstream engine: mirrors the engine's own tip freshness, read on the same poll tick (every
+     * 2 s) as [status] and [networkHeight], so the three are always consistent with each other. It
+     * turns `true` once the current engine run has fetched and stored the chain tip from the server,
+     * or once a sync pass completed (a pass cannot complete without fetching the tip). It then stays
+     * `true`, also while the engine is stopped (for example in the background) and across a restart
+     * that follows the stop within 1.6 target block intervals (120 s at the 75 s block spacing). A
+     * restart after a longer stop turns it `false` again until the new run has fetched the tip once
+     * more. It has no time-based fallback: a run that never reaches a server keeps it `false`.
+     *
+     * Lightwalletd processor: turns `true` the first time the latest block height has been fetched
+     * from lightwalletd, which is the only source of [networkHeight] there, and stays `true` for the
+     * rest of the synchronizer's lifetime.
+     */
+    val isChainTipFresh: StateFlow<Boolean>
 
     /**
      * The height to which the wallet has been fully scanned.
@@ -1919,7 +1943,7 @@ interface Synchronizer {
                     val lazyTorClient =
                         LazyTorClient {
                             val torDir = Files.getTorDir(applicationContext)
-                            TorClient.new(torDir, backendDeferred.await().second.backend, ohttpClientTraceIdPrefix)
+                            TorClient.shared(torDir, backendDeferred.await().second.backend, ohttpClientTraceIdPrefix)
                         }
 
                     val fetchExchangeChangeUsd =
@@ -1986,6 +2010,8 @@ interface Synchronizer {
                                 engine {
                                     tor = isolatedTor
                                     retryLimit = 1
+                                    // The Sapling parameters (50 MB) are what this client fetches.
+                                    timeoutMs = TorHttpConfig.SAPLING_PARAMS_TIMEOUT_MS
                                 }
                             }
                         }
