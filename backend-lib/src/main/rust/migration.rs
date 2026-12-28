@@ -3761,7 +3761,11 @@ const RESIDUAL_CALL_FAILED: jint = -1;
 /// only [`unlockRemainingBalanceNative`] releases it. See [`lock_residual`] for which notes it
 /// takes.
 ///
-/// Returns the total value locked by this call, in zatoshi: 0 if there was nothing left to lock.
+/// Fails, locking nothing, when `pool` is Orchard and the account's migration run still has
+/// transactions that are not proved.
+///
+/// Returns the total value locked by this call, in zatoshi: 0 if there was nothing left to lock,
+/// including on a wallet that has no chain tip yet.
 #[unsafe(no_mangle)]
 pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_lockRemainingBalanceNative<
     'local,
@@ -3777,11 +3781,12 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_
         let pool = ResidualPool::try_from(pool)?;
         let network = crate::parse_network(network_id)?;
         let db_path = crate::path_from_jni(env, db_data)?;
-        let (mut wallet, _store_conn) = open_at_for_write(system_rng(), &db_path, network)?;
+        let (mut wallet, mut store_conn) = open_at_for_write(system_rng(), &db_path, network)?;
         let account = crate::account_id_from_jni(env, account_uuid)?;
-        // The target height is the block after the tip.
-        let chain_tip = target_height(&wallet)? - 1;
-        let locked = lock_residual(&mut wallet, account, pool, chain_tip)?;
+        let pending_run =
+            Backend::new(&wallet, account, &mut store_conn, network)?.get_migration()?;
+        let chain_tip = wallet.chain_height()?;
+        let locked = lock_residual(&mut wallet, account, pool, pending_run.as_ref(), chain_tip)?;
         Ok(jlong::try_from(locked.into_u64())?)
     });
     unwrap_exc_or(&mut env, res, jlong::from(RESIDUAL_CALL_FAILED))

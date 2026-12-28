@@ -19,9 +19,10 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the latest block height and stays `true`.
 - `OrchardMigrationSdk.lockRemainingBalance(source)`: locks what a migration leaves behind in Orchard or, newly, in
   Sapling, notes still confirming included, so sends, shielding and later migrations leave it out. The wallet's own
-  change from a transaction not yet mined is not locked. The lock never expires and touches no other pool. Any other
-  pool throws `IllegalArgumentException`. Other implementations keep compiling; by default Orchard calls
-  `lockRemainingOrchardBalance()` and every other pool throws `UnsupportedOperationException`.
+  change from a transaction not yet mined is not locked. The lock never expires and touches no other pool. Locking
+  Orchard fails with a `RuntimeException`, and locks nothing, while a migration run still has transactions that are not
+  proved. Any other pool throws `IllegalArgumentException`. Other implementations keep compiling; by default Orchard
+  calls `lockRemainingOrchardBalance()` and every other pool throws `UnsupportedOperationException`.
 - `OrchardMigrationSdk.unlockRemainingBalance(source)`: releases the locks `lockRemainingBalance` or
   `lockRemainingOrchardBalance` placed in that pool, including ones placed by earlier releases, and no other lock.
   Other implementations keep compiling; by default it throws `UnsupportedOperationException`.
@@ -29,9 +30,11 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - `Synchronizer` declares `isChainTipFresh`: any implementer or test fake must now provide it.
 - `OrchardMigrationSdk.lockRemainingOrchardBalance()` no longer fails when some Orchard notes are already locked by
-  something else, such as a scheduled migration run: it locks the other notes and leaves those as they are. It also
-  waits up to 15 s for another write to the wallet database, such as the sync's, instead of failing with "database is
-  locked". No change at the call site.
+  something else, such as a proposal or a migration transfer that is already proved: it locks the other notes and leaves
+  those as they are. It now fails with a `RuntimeException`, and locks nothing, while a migration run still has
+  transactions that are not proved, because it would lock the notes they are about to spend. It also waits up to 15 s
+  per attempt for another write to the wallet database, such as the sync's, instead of failing with "database is
+  locked". Call it only when no migration run has transactions left to prove.
 - A client from `Synchronizer.getTorHttpClient` now ends a request after 60 s in all, retries included
   (`TorHttpConfig.timeoutMs`, default `TorHttpConfig.DEFAULT_TIMEOUT_MS`); before, only the Tor client's own per-phase
   timeouts applied, which let a request run for minutes. For a longer limit, or none (`0`), set it in the `config`

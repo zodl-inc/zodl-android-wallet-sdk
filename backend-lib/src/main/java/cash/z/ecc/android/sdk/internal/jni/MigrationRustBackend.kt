@@ -89,6 +89,9 @@ class MigrationRustBackend private constructor() {
      * Locks the balance that remains for this account in [pool] ([LOCK_POOL_ORCHARD] or
      * [LOCK_POOL_SAPLING]), notes still confirming included, so ordinary note selection excludes
      * it until [unlockRemainingBalance]. Returns the total zatoshi locked by this call.
+     *
+     * Locking [LOCK_POOL_ORCHARD] throws, and locks nothing, while the account's migration run
+     * still has transactions that are not proved.
      */
     @Throws(RuntimeException::class)
     suspend fun lockRemainingBalance(

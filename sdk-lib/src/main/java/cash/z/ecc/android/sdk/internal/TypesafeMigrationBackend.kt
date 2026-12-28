@@ -56,6 +56,8 @@ internal interface TypesafeMigrationBackend {
      * this call.
      *
      * @throws IllegalArgumentException if [source] is neither [TransactionPool.ORCHARD] nor [TransactionPool.SAPLING].
+     * @throws RuntimeException if [source] is [TransactionPool.ORCHARD] and the account's migration run still has
+     *   transactions that are not proved; nothing is locked then.
      */
     suspend fun lockRemainingBalance(
         dbDataPath: String,

@@ -1272,9 +1272,16 @@ interface OrchardMigrationSdk {
      * locked note that is not spendable yet, such as one still confirming, stays in the pending
      * amounts, and so in `total`, until it would be spendable.
      *
-     * Notes that something else has already locked, such as a scheduled migration run, are passed
-     * over and keep their own lock. The same as [lockRemainingBalance] with
-     * [TransactionPool.ORCHARD].
+     * Call this only once no migration run has a transaction left to prove. Until a transaction is
+     * proved, the notes it will spend look like a remaining balance, so while the pending run has
+     * such a transaction this fails and locks nothing. A run whose transactions are all proved,
+     * broadcast or mined, or that is finished or cancelled, does not prevent the lock.
+     *
+     * Notes that something else has already locked, such as a proposal or a migration transfer that
+     * is already proved, are passed over and keep their own lock. The same as [lockRemainingBalance]
+     * with [TransactionPool.ORCHARD].
+     *
+     * @throws RuntimeException if a migration run still has transactions that are not proved.
      */
     suspend fun lockRemainingOrchardBalance()
 
@@ -1286,8 +1293,12 @@ interface OrchardMigrationSdk {
      * - Every unspent note in a scanned block worth more than the ZIP 317 marginal fee is locked, notes still
      *   confirming included. The wallet's own change from a transaction not yet mined is not locked. Offer this only
      *   when no migration of [source] is left to do, because it locks what that migration would move.
+     * - Locking [TransactionPool.ORCHARD] fails, and locks nothing, while a migration run still has transactions that
+     *   are not proved, because the notes they will spend are not locked for them yet. Migration runs spend Orchard
+     *   only, so they never prevent locking [TransactionPool.SAPLING].
      * - The lock never expires; only [unlockRemainingBalance] releases it.
-     * - Notes that something else has already locked are passed over and keep their own lock.
+     * - Notes that something else has already locked, such as a proposal or a migration transfer that is already
+     *   proved, are passed over and keep their own lock.
      * - Once locked, value counts in `WalletBalance.locked` rather than `available` or `total`; a locked note that is
      *   not spendable yet, such as one still confirming, stays in the pending amounts, and so in `total`, until it
      *   would be spendable.
@@ -1299,6 +1310,8 @@ interface OrchardMigrationSdk {
      *
      * @throws IllegalArgumentException if [source] is neither [TransactionPool.ORCHARD] nor [TransactionPool.SAPLING].
      * @throws UnsupportedOperationException if the implementation cannot lock [source].
+     * @throws RuntimeException if [source] is [TransactionPool.ORCHARD] and a migration run still has transactions
+     *   that are not proved.
      */
     suspend fun lockRemainingBalance(source: TransactionPool) {
         if (source != TransactionPool.ORCHARD) {

@@ -14,6 +14,7 @@ use zcash_client_backend::{
     wallet::{LockOwner, OutputRef},
 };
 use zcash_client_sqlite::{AccountUuid, WalletDb, error::SqliteClientError, util::Clock};
+use zcash_pool_migration::engine::{MigrationState, MigrationTxState};
 use zcash_protocol::{
     PoolType, ShieldedPool,
     consensus::{self, BlockHeight},
@@ -71,10 +72,58 @@ impl TryFrom<jint> for ResidualPool {
     }
 }
 
+/// Whether the notes a migration spends are already held for it, so that [`lock_residual`] can
+/// tell them from a remaining balance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MigrationNotes {
+    /// At least one transaction is not proved yet. The engine locks a transaction's notes only
+    /// when it proves it, so until then they look like a remaining balance, and proving fails once
+    /// another owner has locked them.
+    Unclaimed,
+    /// Every transaction is proved, and so holds its own locks, or has already spent its notes.
+    Claimed,
+}
+
+impl From<MigrationTxState> for MigrationNotes {
+    fn from(state: MigrationTxState) -> Self {
+        match state {
+            MigrationTxState::Planned
+            | MigrationTxState::AwaitingSignature
+            | MigrationTxState::Signed => MigrationNotes::Unclaimed,
+            MigrationTxState::Proved
+            | MigrationTxState::Broadcast { .. }
+            | MigrationTxState::Mined { .. } => MigrationNotes::Claimed,
+        }
+    }
+}
+
+impl From<&MigrationState> for MigrationNotes {
+    /// Preparation transactions count as well as transfers. A run in a terminal status proves
+    /// nothing more, so it needs no notes whatever state its transactions stopped in.
+    fn from(run: &MigrationState) -> Self {
+        if run.is_terminal() {
+            return MigrationNotes::Claimed;
+        }
+        let unclaimed = run
+            .transactions()
+            .iter()
+            .any(|tx| MigrationNotes::from(tx.state()) == MigrationNotes::Unclaimed);
+        if unclaimed {
+            MigrationNotes::Unclaimed
+        } else {
+            MigrationNotes::Claimed
+        }
+    }
+}
+
 /// Why [`lock_residual`] locked nothing.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub(crate) enum LockResidualError<S> {
+    /// The account's migration run still has transactions to prove, and locking the pool it spends
+    /// from would take their notes.
+    #[error("the remaining balance cannot be locked while a migration has unproved transactions")]
+    MigrationUnfinished,
     /// The notes to lock could not be read.
     #[error("reading the remaining balance failed: {0}")]
     Selection(#[source] S),
@@ -93,7 +142,17 @@ pub(crate) enum LockResidualError<S> {
 /// fee that the account holds in `pool`, including notes still confirming at `chain_tip`, and
 /// returns their total value. The wallet's own change from a transaction not yet mined is not
 /// locked. Writes nothing and returns zero when there is no such note. Notes another owner has
-/// locked are passed over and stay theirs.
+/// locked are passed over and stay theirs. A wallet with no chain tip (`chain_tip` is `None`) has
+/// scanned nothing, so there is nothing to lock.
+///
+/// `pending_run` is the account's migration run as the migration store reports it
+/// ([`PoolMigrationRead::get_migration`]), or `None` when it has none. While that run has a
+/// transaction that is not proved yet, locking Orchard is refused with
+/// [`LockResidualError::MigrationUnfinished`], see [`MigrationNotes::Unclaimed`]. The store holds
+/// Orchard to Ironwood runs only, so a run never needs a Sapling note and does not block locking
+/// Sapling; a run that spends Sapling would need the same check.
+///
+/// [`PoolMigrationRead::get_migration`]: zcash_pool_migration::engine::PoolMigrationRead::get_migration
 ///
 /// [`OutputLockStore::lock_outputs`] reads the chain tip before it writes, so `wallet` must start
 /// its transactions `IMMEDIATE` (see [`crate::migration::open_at_for_write`]) to wait for a
@@ -102,12 +161,23 @@ pub(crate) fn lock_residual<W>(
     wallet: &mut W,
     account: AccountUuid,
     pool: ResidualPool,
-    chain_tip: BlockHeight,
+    pending_run: Option<&MigrationState>,
+    chain_tip: Option<BlockHeight>,
 ) -> Result<Zatoshis, LockResidualError<<W as InputSource>::Error>>
 where
     W: InputSource<AccountId = AccountUuid>
         + OutputLockStore<AccountId = AccountUuid, Error = <W as InputSource>::Error>,
 {
+    match (pool, pending_run.map(MigrationNotes::from)) {
+        (ResidualPool::Orchard, Some(MigrationNotes::Unclaimed)) => {
+            return Err(LockResidualError::MigrationUnfinished);
+        }
+        (ResidualPool::Orchard, Some(MigrationNotes::Claimed) | None)
+        | (ResidualPool::Sapling, _) => {}
+    }
+    let Some(chain_tip) = chain_tip else {
+        return Ok(Zatoshis::ZERO);
+    };
     let pool_type = PoolType::Shielded(pool.shielded_pool());
     let received = wallet
         .select_unspent_notes(
