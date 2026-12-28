@@ -30,6 +30,7 @@ import java.util.concurrent.atomic.AtomicReference
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 /**
@@ -55,7 +56,7 @@ class TransactionsControllerFlowTest {
         }
 
     private fun rows(trustStatus: Long?) =
-        VisibleTransactionRows { _, _ ->
+        VisibleTransactionRows { _, _, _ ->
             queries.incrementAndGet()
             listOf(receivedRow(MINED, trustStatus))
         }
@@ -116,6 +117,57 @@ class TransactionsControllerFlowTest {
             assertEquals(TransactionState.Pending, emissions.nextState())
             assertEquals(2, queries.get())
         }
+
+    /**
+     * MOB-3116: the app keeps the list it shows and drops a re-read that equals it, while the controller keeps its
+     * newest read. Without sharing, that held the raw bytes of the whole history twice.
+     */
+    @Test
+    fun a_re_read_shares_the_raw_bytes_of_the_previous_one() {
+        val source =
+            VisibleTransactionRows { _, _, _ ->
+                queries.incrementAndGet()
+                listOf(receivedRow(MINED, trustStatus = null).copy(raw = ByteArray(RAW_SIZE) { 7 }))
+            }
+        val controller = TransactionsController(source, engine, mock(TypesafeBackend::class.java))
+        withEmissions(controller.allTransactions, tip = MINED + 3) { emissions ->
+            val first = withTimeout(TIMEOUT_MS) { emissions.receive() }.single()
+            requeryTicks.emit(Unit)
+            val second = withTimeout(TIMEOUT_MS) { emissions.receive() }.single()
+
+            assertEquals(2, queries.get())
+            assertSame(first.raw?.byteArray, second.raw?.byteArray)
+        }
+    }
+
+    @Test
+    fun raw_bytes_are_reused_only_when_equal_and_of_the_same_transaction() {
+        val stored = receivedRow(MINED, trustStatus = null)
+        val previous = listOf(stored.copy(raw = byteArrayOf(1)))
+        val otherTransaction = stored.copy(txId = ByteArray(32) { 2 }, raw = byteArrayOf(1))
+        val changed = stored.copy(raw = byteArrayOf(2))
+
+        assertSame(otherTransaction, listOf(otherTransaction).reusingRawOf(previous).single())
+        assertSame(changed, listOf(changed).reusingRawOf(previous).single())
+        assertNull(listOf(stored).reusingRawOf(previous).single().raw)
+        assertSame(changed, listOf(changed).reusingRawOf(listOf(stored)).single())
+    }
+
+    /** MOB-3116: the pending-migration check must never load the mined history. */
+    @Test
+    fun the_unmined_flow_reads_only_unmined_rows() {
+        val scopes = mutableListOf<RowScope>()
+        val source =
+            VisibleTransactionRows { _, _, scope ->
+                scopes += scope
+                listOf(sentRow(minedHeight = null))
+            }
+        val controller = TransactionsController(source, engine, mock(TypesafeBackend::class.java))
+        withEmissions(controller.unminedForAccount(AccountUuid.new(ByteArray(16))), tip = SENT) { emissions ->
+            assertEquals(TransactionState.Pending, emissions.nextState())
+            assertEquals(listOf(RowScope.UNMINED), scopes)
+        }
+    }
 
     @Test
     fun account_scoped_flow_also_follows_the_tip() =
@@ -228,7 +280,7 @@ class TransactionsControllerFlowTest {
         val firstReadStarted = CompletableDeferred<Unit>()
         val releaseFirstRead = CompletableDeferred<Unit>()
         val source =
-            VisibleTransactionRows { _, _ ->
+            VisibleTransactionRows { _, _, _ ->
                 val read = queries.incrementAndGet()
                 val rowsAtStart = stored.get()
                 if (read == 1) {
@@ -266,7 +318,7 @@ class TransactionsControllerFlowTest {
     fun repeated_scan_advances_do_not_starve_the_first_read() {
         val stored = AtomicReference(listOf(sentRow(minedHeight = null)))
         val source =
-            VisibleTransactionRows { _, _ ->
+            VisibleTransactionRows { _, _, _ ->
                 queries.incrementAndGet()
                 delay(SLOW_READ_MS)
                 stored.get()
@@ -302,7 +354,7 @@ class TransactionsControllerFlowTest {
         val secondReadStarted = CompletableDeferred<Unit>()
         val releaseSecondRead = CompletableDeferred<Unit>()
         val source =
-            VisibleTransactionRows { _, _ ->
+            VisibleTransactionRows { _, _, _ ->
                 val read = queries.incrementAndGet()
                 val rowsAtStart = stored.get()
                 if (read == 2) {
@@ -430,7 +482,7 @@ class TransactionsControllerFlowTest {
 
     private fun controllerOver(stored: AtomicReference<List<SlipstreamTransactionRow>>): TransactionsController {
         val source =
-            VisibleTransactionRows { _, _ ->
+            VisibleTransactionRows { _, _, _ ->
                 queries.incrementAndGet()
                 stored.get()
             }
@@ -502,6 +554,7 @@ class TransactionsControllerFlowTest {
         private const val SENT = MINED + 100
         private const val EXPIRY = SENT + 40
         private const val SETTLE_MS = 200L
+        private const val RAW_SIZE = 16_000
         private const val SLOW_READ_MS = 300L
         private const val TIMEOUT_MS = 5_000L
         private const val TRUSTED = ConfirmationsPolicy.TRUSTED_CONFIRMATIONS

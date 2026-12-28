@@ -177,13 +177,14 @@ internal object SlipstreamNative {
     @Throws(RuntimeException::class)
     external fun free(handle: Long)
 
-    /** First of 5 typed host-read exports; production visible-transactions read, optionally account-scoped. Not part of [CONTRACT_VERSION]. */
+    /** First of 5 typed host-read exports; production visible-transactions read, optionally account-scoped or limited to unmined rows. Not part of [CONTRACT_VERSION]. */
     @JvmStatic
     @Throws(RuntimeException::class)
     external fun listTransactions(
         dbPath: String,
         isRecovering: Boolean,
-        accountUuid: ByteArray?
+        accountUuid: ByteArray?,
+        unminedOnly: Boolean
     ): Array<SlipstreamTransactionRow>
 
     /** `getTransactionRaw`: raw bytes + expiry height for one txid, or `null` if not stored. */

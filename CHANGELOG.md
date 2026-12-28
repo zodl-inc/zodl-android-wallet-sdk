@@ -128,6 +128,11 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   fails after the transactions were stored, it now throws `TransactionEncoderException.TransactionNotFoundException`
   with the original error as its `cause`. Before, the original error looked as if nothing had been created, although
   the SDK sends the stored transactions by itself. Do not create them again after this exception.
+- `SlipstreamSynchronizer` needs much less memory for a wallet with a long history, which could run out of Java heap
+  while syncing or right after a start, also offline. `Synchronizer.hasPendingMigration`, new in 9.1.0, kept its own
+  copy of the raw bytes of every transaction of the account; it now reads only the transactions not mined yet. A
+  re-read of an unchanged history in `allTransactions` and `getTransactions` now shares the raw bytes of the previous
+  one instead of keeping a second copy. No change at call sites.
 
 ## [9.1.0] - 2026-12-22
 
