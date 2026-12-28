@@ -212,6 +212,56 @@ class ResubmissionTickerTest {
     }
 
     @Test
+    fun a_retry_asked_for_soon_before_the_first_scan_does_not_shorten_the_wait_of_a_never_submitted_transaction() {
+        val fixture = Fixture()
+        fixture.add(1, UNSUBMITTED)
+
+        fixture.ticker.retrySoon()
+        fixture.runUntil(80)
+
+        assertEquals(listOf(60L), fixture.sentAt(1))
+    }
+
+    @Test
+    fun a_retry_asked_for_soon_during_the_wait_of_a_never_submitted_transaction_does_not_shorten_it() {
+        val fixture = Fixture()
+        fixture.add(1, UNSUBMITTED)
+        fixture.runUntil(20)
+
+        fixture.ticker.retrySoon()
+        fixture.runUntil(80)
+
+        assertEquals(listOf(60L), fixture.sentAt(1))
+    }
+
+    @Test
+    fun a_retry_asked_for_soon_after_a_restart_is_sent_at_once_for_a_submitted_transaction() {
+        val fixture = Fixture()
+        fixture.add(1, SUBMITTED)
+
+        fixture.ticker.retrySoon()
+        fixture.runUntil(10)
+
+        assertEquals(listOf(0L), fixture.sentAt(1))
+    }
+
+    /** A retry that is cancelled before an endpoint answered, as when the app goes to the background. */
+    @Test
+    fun a_retry_asked_for_soon_is_brought_forward_for_an_unsubmitted_transaction_with_an_attempt() {
+        val fixture = Fixture()
+        fixture.add(1, UNSUBMITTED)
+        fixture.runUntil(58)
+        fixture.onResubmit = { throw CancellationException("cancelled") }
+        assertFailsWith<CancellationException> { fixture.tickAt(60_000) }
+        fixture.onResubmit = {}
+
+        fixture.ticker.retrySoon()
+        fixture.runUntil(80)
+
+        assertEquals(listOf(60L, 80L), fixture.sentAt(1))
+    }
+
+    @Test
     fun a_retry_asked_for_while_disconnected_is_kept() {
         val fixture = Fixture()
         fixture.add(1, SUBMITTED)

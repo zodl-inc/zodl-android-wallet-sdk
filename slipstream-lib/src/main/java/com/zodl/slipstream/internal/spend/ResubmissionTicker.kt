@@ -90,7 +90,8 @@ internal class ResubmissionTicker(
 
     /**
      * Makes every transaction no endpoint accepted yet due at the next scan, but not sooner than
-     * [FIRST_RETRY_MS] after its last attempt.
+     * [FIRST_RETRY_MS] after its last attempt. One that was never submitted and has had no attempt keeps
+     * its first delay, because the host may be about to submit it.
      */
     fun retrySoon() {
         retrySoonRequested.set(true)
@@ -154,10 +155,12 @@ internal class ResubmissionTicker(
     }
 
     private fun bringForward() {
-        schedules.values.filter { it.phase != Phase.ACCEPTED }.forEach { schedule ->
-            val earliest = schedule.lastAttemptAt?.let { it + FIRST_RETRY_MS } ?: now()
-            schedule.nextAt = minOf(schedule.nextAt, earliest)
-        }
+        schedules.values
+            .filter { it.phase != Phase.ACCEPTED && (it.phase != Phase.UNSUBMITTED || it.lastAttemptAt != null) }
+            .forEach { schedule ->
+                val earliest = schedule.lastAttemptAt?.let { it + FIRST_RETRY_MS } ?: now()
+                schedule.nextAt = minOf(schedule.nextAt, earliest)
+            }
     }
 
     /**

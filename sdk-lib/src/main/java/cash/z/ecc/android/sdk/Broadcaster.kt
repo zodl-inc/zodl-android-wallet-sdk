@@ -15,7 +15,20 @@ import co.electriccoin.lightwallet.client.model.LightWalletEndpoint
  * Creates transactions without immediately submitting them, and submits stored
  * transaction bytes to a specific lightwalletd endpoint.
  *
- * Transactions created through this API wait for the caller to submit them.
+ * Creating a transaction is the commitment to send it. Create it only once the
+ * user has confirmed the payment, and [submit] it right away. If it is never
+ * submitted, typically because the app was killed in between, what happens
+ * depends on the engine:
+ * - Slipstream sends it by itself, to the synchronizer's default endpoint. The
+ *   first attempt comes about 1 minute after the wallet first sees it as unsent,
+ *   also after an app restart. The wallet must be open, and syncing or synced.
+ *   A ZIP 318 migration transaction is the exception: it is not sent this way.
+ * - The lightwalletd engine marks it as waiting and does not send it until the
+ *   caller submits it, also after an app restart. The mark is written right after
+ *   the transaction is stored. If the app is killed between the two, the
+ *   transaction has no mark, and the engine sends it by itself over the wallet's
+ *   own connection.
+ *
  * Once submitted, automatic retry uses the submitted endpoints instead of the
  * synchronizer's default endpoint.
  */
@@ -23,8 +36,8 @@ interface Broadcaster {
     /**
      * Creates and stores the transactions in [proposal] without submitting them.
      *
-     * Created transactions will not be automatically resubmitted until they are
-     * submitted through this API.
+     * Call it only once the user has confirmed the payment, and [submit] the result
+     * right away: the SDK may send a created transaction by itself (see [Broadcaster]).
      *
      * The keys come from [seed], as in [Synchronizer.createProposedTransactions]: the account's spending key and the
      * post-quantum keys of the post-quantum transparent coins the proposal spends.
@@ -66,8 +79,8 @@ interface Broadcaster {
     /**
      * Finalizes and stores a separately proven and signed PCZT without submitting it.
      *
-     * Created transactions will not be automatically resubmitted until they are
-     * submitted through this API.
+     * Call it only once the user has confirmed the payment, and [submit] the result
+     * right away: the SDK may send a created transaction by itself (see [Broadcaster]).
      */
     suspend fun createTransactionFromPczt(
         pcztWithProofs: Pczt,

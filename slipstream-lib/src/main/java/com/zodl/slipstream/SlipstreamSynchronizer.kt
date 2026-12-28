@@ -2124,8 +2124,8 @@ class SlipstreamSynchronizer internal constructor(
      * the native restart when the engine is already live. [SlipstreamEngine.startPolling] is
      * unconditional - it is an idempotent cancel-and-relaunch, and a migration [pause] no longer
      * suppresses polling at all. It also asks for an early retry of the transactions no server accepted
-     * yet, without waiting for a full sync. A no-op once [close] has already run - post-close lifecycle
-     * calls are no-ops.
+     * yet (see [ResubmissionTicker.retrySoon]), without waiting for a full sync. A no-op once [close] has
+     * already run - post-close lifecycle calls are no-ops.
      */
     override fun onForeground() {
         if (closed.get()) return
