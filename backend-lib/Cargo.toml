@@ -275,9 +275,9 @@ halo2_poseidon = "0.2"
 # from under it (the dual-instance SIGBUS/disk-I/O hazard; see
 # docs/slipstream/android/worklog/ARCHIVE-phases-0-9.md for the full writeup). The engine is
 # the `zodl-slipstream` crate, built against the same librustzcash generation as the rest of this graph (verify
-# with `cargo tree -d` after any bump). 0.10.0 is a release candidate, on the librustzcash
-# releases; it is neither on crates.io nor in the public repository and comes from the
-# `[patch.crates-io]` block at the end, which says what has to change before a public SDK release.
+# with `cargo tree -d` after any bump). 0.10.0 is built on the librustzcash releases;
+# it is not on crates.io yet and comes from its release tag in the public repository, through the
+# `[patch.crates-io]` block at the end.
 # 0.8.0 and later take a network's relay list in the sync engine as the SDK's own transport does (a
 # relay drawn per post, the key configuration through every relay in turn). The engine is taken at a
 # revision that carries its post-quantum work: the hybrid suite and its sender-context pool, the
@@ -423,15 +423,13 @@ crate-type = ["staticlib", "cdylib"]
 # NU7 generation; these revisions are the same versions moved to the NU8 releases. Cargo does not
 # apply a dependency's own patches, so the patches each of them needs are repeated here.
 #
-# zodl-slipstream 0.10.0 is only a release candidate in the private zodl-inc/slipstream-internal
-# repository: this revision is the head of its `candidate/0.10.0` branch, the one the iOS SDK
-# 9.2.0-rc.2 pins. The tag `zodl_slipstream-0.10.0-rc.1` is older and lacks the broadcast guard the
-# migration broadcasts take (`slipstream/broadcast_guard.rs`). As of 2026-12-28 there is no public tag
-# and no crates.io release of 0.10.0, so a PUBLIC SDK RELEASE IS BLOCKED until this entry moves to a
-# public tag, or is removed for a crates.io release. 0.10.0 is not planned for the next SDK release.
-# Cargo resolves every patch source and the lockfile pins it whatever features are on, so every build
-# of backend-lib needs a GitHub SSH key with access to that repository.
-zodl-slipstream = { git = "ssh://git@github.com/zodl-inc/slipstream-internal.git", rev = "5610b6f5afb4f8f1e5087f0ef898d1becbc456bf" }
+# zodl-slipstream 0.10.0 is not on crates.io yet, so it comes from its release tag in the public
+# zodl-inc/slipstream repository (tag `zodl_slipstream-0.10.0`, commit 0abeef6d503dd2c1fbfd7bc45938e61ca2a2f01f).
+# The release has the broadcast guard the migration broadcasts take (`slipstream/broadcast_guard.rs`).
+# Cargo resolves every patch source and the lockfile pins it whatever features are on; the repository is
+# public, so no SSH key or token is needed. Remove this patch once zodl-slipstream 0.10.0 or a later 0.10
+# release is on crates.io.
+zodl-slipstream = { git = "https://github.com/zodl-inc/slipstream", tag = "zodl_slipstream-0.10.0" }
 # pczt-ledger with the firmware pin at Zcash app v3.12.0 (the user-address and destination-account
 # output extensions and the ZeroValuedOutputNotReviewed refusal), moved to pczt 0.11 by pczt-ledger
 # PR #42 (MOB-2959/MOB-2962), pinned at that PR's merge commit into the repository's `feature/nu8`
