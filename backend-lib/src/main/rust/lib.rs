@@ -135,6 +135,7 @@ mod migration_engine;
 mod migration_gate;
 mod migration_keystone;
 mod migration_plan_cache;
+mod migration_residual;
 mod migration_send_max;
 mod ohttp;
 mod ohttp_config;

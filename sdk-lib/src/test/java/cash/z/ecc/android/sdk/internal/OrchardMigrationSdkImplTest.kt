@@ -39,8 +39,10 @@ import cash.z.ecc.android.sdk.internal.transaction.PendingSubmitPlanStore
 import cash.z.ecc.android.sdk.model.AccountUuid
 import cash.z.ecc.android.sdk.model.FirstClassByteArray
 import cash.z.ecc.android.sdk.model.Proposal
+import cash.z.ecc.android.sdk.model.TransactionPool
 import cash.z.ecc.android.sdk.model.TransactionSubmitResult
 import cash.z.ecc.android.sdk.model.UnifiedSpendingKey
+import cash.z.ecc.android.sdk.model.Zatoshi
 import cash.z.ecc.android.sdk.model.ZcashNetwork
 import co.electriccoin.lightwallet.client.model.BlockHeightUnsafe
 import co.electriccoin.lightwallet.client.model.LightWalletEndpoint
@@ -77,6 +79,9 @@ class OrchardMigrationSdkImplTest {
     private companion object {
         /** A chain tip past the testnet NU7 activation (4,465,026): the migration gate is open. */
         const val POST_NU7_TIP = 4_500_000L
+
+        /** The pools whose remaining balance can be locked. */
+        val LOCKABLE_POOLS = setOf(TransactionPool.ORCHARD, TransactionPool.SAPLING)
 
         /** Past the testnet NU8 activation ([TESTNET_NU8_HEIGHT]). */
         const val POST_NU8_TIP = 4_730_000L
@@ -1638,6 +1643,49 @@ class OrchardMigrationSdkImplTest {
             assertEquals(0, broadcaster.callCount)
         }
 
+    @Test
+    fun locking_a_remaining_balance_reaches_the_backend_with_its_pool() =
+        runBlocking {
+            for (pool in LOCKABLE_POOLS) {
+                val backend = FakeTypesafeMigrationBackend()
+                gatedSdk(POST_NU7_TIP, backend).lockRemainingBalance(pool)
+                assertEquals(listOf(pool), backend.lockedPools)
+                assertEquals(emptyList(), backend.unlockedPools)
+            }
+        }
+
+    @Test
+    fun unlocking_a_remaining_balance_reaches_the_backend_with_its_pool() =
+        runBlocking {
+            for (pool in LOCKABLE_POOLS) {
+                val backend = FakeTypesafeMigrationBackend()
+                gatedSdk(POST_NU7_TIP, backend).unlockRemainingBalance(pool)
+                assertEquals(listOf(pool), backend.unlockedPools)
+                assertEquals(emptyList(), backend.lockedPools)
+            }
+        }
+
+    @Test
+    fun locking_the_remaining_orchard_balance_locks_orchard() =
+        runBlocking {
+            val backend = FakeTypesafeMigrationBackend()
+            gatedSdk(POST_NU7_TIP, backend).lockRemainingOrchardBalance()
+            assertEquals(listOf(TransactionPool.ORCHARD), backend.lockedPools)
+        }
+
+    @Test
+    fun a_pool_with_no_remaining_balance_to_lock_never_reaches_the_backend() =
+        runBlocking {
+            val backend = FakeTypesafeMigrationBackend()
+            val sdk = gatedSdk(POST_NU7_TIP, backend)
+            for (pool in TransactionPool.entries - LOCKABLE_POOLS) {
+                assertFailsWith<IllegalArgumentException> { sdk.lockRemainingBalance(pool) }
+                assertFailsWith<IllegalArgumentException> { sdk.unlockRemainingBalance(pool) }
+            }
+            assertEquals(emptyList(), backend.lockedPools)
+            assertEquals(emptyList(), backend.unlockedPools)
+        }
+
     /** A chain tip well before the NU7 activation, so broadcasts are neither held back nor judged stale. */
     private class FixedChainTipEstimator(
         private val tip: Long,
@@ -1873,11 +1921,28 @@ class OrchardMigrationSdkImplTest {
             account: AccountUuid
         ): Int = error("Unused")
 
-        override suspend fun lockRemainingOrchardBalance(
+        val lockedPools = mutableListOf<TransactionPool>()
+        val unlockedPools = mutableListOf<TransactionPool>()
+
+        override suspend fun lockRemainingBalance(
             dbDataPath: String,
             network: ZcashNetwork,
-            account: AccountUuid
-        ): Int = error("Unused")
+            account: AccountUuid,
+            source: TransactionPool
+        ): Zatoshi {
+            lockedPools += source
+            return Zatoshi(0)
+        }
+
+        override suspend fun unlockRemainingBalance(
+            dbDataPath: String,
+            network: ZcashNetwork,
+            account: AccountUuid,
+            source: TransactionPool
+        ): Int {
+            unlockedPools += source
+            return 0
+        }
 
         var clearMigrationCallCount = 0
 

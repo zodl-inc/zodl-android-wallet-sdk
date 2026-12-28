@@ -1475,12 +1475,29 @@ internal class OrchardMigrationSdkImpl(
             migrationBackend.migratableOrchardTotal(dbDataPath, network, account)
         }
 
-    override suspend fun lockRemainingOrchardBalance() =
-        logged("lockRemainingOrchardBalance") {
+    override suspend fun lockRemainingOrchardBalance() = lockRemainingBalance(TransactionPool.ORCHARD)
+
+    override suspend fun lockRemainingBalance(source: TransactionPool) {
+        requireLockablePool(source)
+        logged("lockRemainingBalance") {
             val dbDataPath = dbDataPath()
             val account = account ?: noAccountAvailable()
-            migrationBackend.lockRemainingOrchardBalance(dbDataPath, network, account)
-            Unit
+            migrationBackend.lockRemainingBalance(dbDataPath, network, account, source)
+        }
+    }
+
+    override suspend fun unlockRemainingBalance(source: TransactionPool) {
+        requireLockablePool(source)
+        logged("unlockRemainingBalance") {
+            val dbDataPath = dbDataPath()
+            val account = account ?: noAccountAvailable()
+            migrationBackend.unlockRemainingBalance(dbDataPath, network, account, source)
+        }
+    }
+
+    private fun requireLockablePool(source: TransactionPool) =
+        require(source == TransactionPool.ORCHARD || source == TransactionPool.SAPLING) {
+            "A remaining balance cannot be locked in $source"
         }
 
     // ── Debug ─────────────────────────────────────────────────────────────────

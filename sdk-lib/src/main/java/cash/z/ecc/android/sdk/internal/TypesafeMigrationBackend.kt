@@ -15,6 +15,8 @@ import cash.z.ecc.android.sdk.internal.model.migration.JniTransferProposal
 import cash.z.ecc.android.sdk.internal.model.migration.JniUnsignedPreparationPczt
 import cash.z.ecc.android.sdk.internal.model.migration.JniUnsignedTransferPczt
 import cash.z.ecc.android.sdk.model.AccountUuid
+import cash.z.ecc.android.sdk.model.TransactionPool
+import cash.z.ecc.android.sdk.model.Zatoshi
 import cash.z.ecc.android.sdk.model.ZcashNetwork
 
 @Suppress("TooManyFunctions")
@@ -49,10 +51,32 @@ internal interface TypesafeMigrationBackend {
         account: AccountUuid
     ): Int
 
-    suspend fun lockRemainingOrchardBalance(
+    /**
+     * Locks the balance that remains in [source], notes still confirming included, and returns the total locked by
+     * this call.
+     *
+     * @throws IllegalArgumentException if [source] is neither [TransactionPool.ORCHARD] nor [TransactionPool.SAPLING].
+     * @throws RuntimeException if [source] is [TransactionPool.ORCHARD] and the account's migration run still has
+     *   transactions that are not proved; nothing is locked then.
+     */
+    suspend fun lockRemainingBalance(
         dbDataPath: String,
         network: ZcashNetwork,
-        account: AccountUuid
+        account: AccountUuid,
+        source: TransactionPool
+    ): Zatoshi
+
+    /**
+     * Releases the locks [lockRemainingBalance] placed in [source], and only those, and returns the number of outputs
+     * released.
+     *
+     * @throws IllegalArgumentException if [source] is neither [TransactionPool.ORCHARD] nor [TransactionPool.SAPLING].
+     */
+    suspend fun unlockRemainingBalance(
+        dbDataPath: String,
+        network: ZcashNetwork,
+        account: AccountUuid,
+        source: TransactionPool
     ): Int
 
     suspend fun clearMigration(
