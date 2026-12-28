@@ -1261,10 +1261,16 @@ interface OrchardMigrationSdk {
      * transaction that reveals its specific — and therefore identifying — amount.
      *
      * Backed by `zcash_client_backend`'s note-locking (`WalletWrite::lock_outputs`, librustzcash
-     * PR #2716): the remaining spendable Orchard notes for this account are locked under a fixed,
+     * PR #2716): every unspent Orchard note of this account in a scanned block that is worth more
+     * than the ZIP 317 marginal fee, notes still confirming included, is locked under a fixed,
      * well-known owner token with no practical expiry, so ordinary note selection (sends,
-     * shielding, any future migration round) excludes them by default. Calling this again locks
-     * only notes that arrived since.
+     * shielding, any future migration round) excludes it by default. The wallet's own change from
+     * a transaction not yet mined is not locked. Calling this again locks the notes that are not
+     * locked yet.
+     *
+     * Once locked, value counts in `WalletBalance.locked` rather than `available` or `total`; a
+     * locked note that is not spendable yet, such as one still confirming, stays in the pending
+     * amounts, and so in `total`, until it would be spendable.
      *
      * Notes that something else has already locked, such as a scheduled migration run, are passed
      * over and keep their own lock. The same as [lockRemainingBalance] with
@@ -1277,12 +1283,16 @@ interface OrchardMigrationSdk {
      * specific, and therefore identifying, amount is not revealed.
      *
      * - Only [source] is touched; notes and locks in every other pool stay as they are.
-     * - Every unspent note worth more than the ZIP 317 marginal fee is locked, notes still confirming included. Offer
-     *   this only when no migration of [source] is left to do, because it locks what that migration would move.
+     * - Every unspent note in a scanned block worth more than the ZIP 317 marginal fee is locked, notes still
+     *   confirming included. The wallet's own change from a transaction not yet mined is not locked. Offer this only
+     *   when no migration of [source] is left to do, because it locks what that migration would move.
      * - The lock never expires; only [unlockRemainingBalance] releases it.
      * - Notes that something else has already locked are passed over and keep their own lock.
+     * - Once locked, value counts in `WalletBalance.locked` rather than `available` or `total`; a locked note that is
+     *   not spendable yet, such as one still confirming, stays in the pending amounts, and so in `total`, until it
+     *   would be spendable.
      *
-     * Calling this again locks only notes that arrived since. It does nothing when there is nothing to lock.
+     * Calling this again locks the notes that are not locked yet. It does nothing when there is nothing to lock.
      *
      * The default implementation keeps implementations written before this call existed source-compatible: it
      * delegates [TransactionPool.ORCHARD] to [lockRemainingOrchardBalance] and fails for every other pool.

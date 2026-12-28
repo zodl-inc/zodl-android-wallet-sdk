@@ -89,10 +89,15 @@ pub(crate) enum LockResidualError<S> {
     TotalOverflow,
 }
 
-/// Locks every unspent, not-already-locked note worth more than the marginal fee that the account
-/// holds in `pool`, including notes still confirming at `chain_tip`, and returns their total value.
-/// Writes nothing and returns zero when there is no such note. Notes another owner has locked are
-/// passed over and stay theirs.
+/// Locks every unspent, not-already-locked note in a scanned block worth more than the marginal
+/// fee that the account holds in `pool`, including notes still confirming at `chain_tip`, and
+/// returns their total value. The wallet's own change from a transaction not yet mined is not
+/// locked. Writes nothing and returns zero when there is no such note. Notes another owner has
+/// locked are passed over and stay theirs.
+///
+/// [`OutputLockStore::lock_outputs`] reads the chain tip before it writes, so `wallet` must start
+/// its transactions `IMMEDIATE` (see [`crate::migration::open_at_for_write`]) to wait for a
+/// concurrent writer instead of failing at once.
 pub(crate) fn lock_residual<W>(
     wallet: &mut W,
     account: AccountUuid,

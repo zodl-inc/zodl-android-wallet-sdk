@@ -43,7 +43,7 @@ use jni::{
 };
 use prost::Message;
 use rand::CryptoRng;
-use rusqlite::Connection;
+use rusqlite::{Connection, TransactionBehavior};
 use std::num::NonZeroUsize;
 use std::ptr;
 
@@ -189,7 +189,35 @@ mod run_sizing_for_tests {
     }
 }
 
-pub(crate) type Wallet = zcash_client_sqlite::WalletDb<Connection, Network, SystemClock, SystemRng>;
+pub(crate) type Wallet<P = Network> =
+    zcash_client_sqlite::WalletDb<Connection, P, SystemClock, SystemRng>;
+
+/// Why the connections to the wallet database could not be opened.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub(crate) enum OpenError {
+    /// The wallet connection could not be opened.
+    #[error("Error opening wallet database connection: {0}")]
+    Wallet(#[source] rusqlite::Error),
+    /// The array module, which the wallet's queries need, could not be loaded.
+    #[error("Error loading SQLite array module: {0}")]
+    ArrayModule(#[source] rusqlite::Error),
+    /// The busy timeout of the wallet connection could not be set.
+    #[error("Error setting wallet busy_timeout: {0}")]
+    WalletBusyTimeout(#[source] rusqlite::Error),
+    /// Memory mapping could not be turned off on the wallet connection.
+    #[error("Error disabling wallet mmap: {0}")]
+    WalletMmap(#[source] rusqlite::Error),
+    /// The migration store connection could not be opened.
+    #[error("Error opening migration store connection: {0}")]
+    Store(#[source] rusqlite::Error),
+    /// The busy timeout of the migration store connection could not be set.
+    #[error("Error setting store busy_timeout: {0}")]
+    StoreBusyTimeout(#[source] rusqlite::Error),
+    /// Memory mapping could not be turned off on the migration store connection.
+    #[error("Error disabling store mmap: {0}")]
+    StoreMmap(#[source] rusqlite::Error),
+}
 
 /// Opens a fresh wallet-read connection plus a second, independent connection for the migration
 /// store (same on-disk file — SQLite supports multiple connections to one file; mirrors the old
@@ -200,11 +228,40 @@ pub(crate) type Wallet = zcash_client_sqlite::WalletDb<Connection, Network, Syst
 /// JNI-free (takes a plain path, not a `JString`) so it — and everything built on top of it — is
 /// callable directly from `cargo test` against a real wallet DB file, without an emulator or a
 /// Kotlin/JNI round-trip. See the `tests` module at the bottom of this file.
+///
+/// The wallet's transactions start `DEFERRED`; [`open_at_for_write`] is the `IMMEDIATE` variant.
 fn open_at(
     rng: SystemRng,
     db_path: &std::path::Path,
     network: Network,
 ) -> anyhow::Result<(Wallet, Connection)> {
+    Ok(open_at_with_behavior(
+        rng,
+        db_path,
+        network,
+        TransactionBehavior::Deferred,
+    )?)
+}
+
+/// Like [`open_at`], for an entry point whose wallet transaction reads before it writes: the
+/// wallet's transactions start `IMMEDIATE`, so they wait for a concurrent writer instead of
+/// failing at once, see [`crate::configure_wallet_connection`].
+pub(crate) fn open_at_for_write<P: Parameters>(
+    rng: SystemRng,
+    db_path: &std::path::Path,
+    network: P,
+) -> Result<(Wallet<P>, Connection), OpenError> {
+    open_at_with_behavior(rng, db_path, network, TransactionBehavior::Immediate)
+}
+
+/// Opens the two connections [`open_at`] describes; `behavior` is how the wallet connection's
+/// transactions start.
+fn open_at_with_behavior<P: Parameters>(
+    rng: SystemRng,
+    db_path: &std::path::Path,
+    network: P,
+    behavior: TransactionBehavior,
+) -> Result<(Wallet<P>, Connection), OpenError> {
     // Configured with the same anchor grid `lib.rs`'s `wallet_db` uses, so the boundaries this
     // migration draws its transfer anchors from are exactly the ones the scanning path retains
     // checkpoints for.
@@ -213,13 +270,12 @@ fn open_at(
     // block-write bursts on the same SQLite file, and rusqlite's default (0) turns a transient
     // write lock into an instant "database is locked" error — observed live 2026-07-28 as an
     // app crash from the 15s isSyncBlocked gate tick during a testnet min-difficulty burst.
-    let wallet_conn = Connection::open(db_path)
-        .map_err(|e| anyhow!("Error opening wallet database connection: {}", e))?;
-    rusqlite::vtab::array::load_module(&wallet_conn)
-        .map_err(|e| anyhow!("Error loading SQLite array module: {}", e))?;
+    let mut wallet_conn = Connection::open(db_path).map_err(OpenError::Wallet)?;
+    rusqlite::vtab::array::load_module(&wallet_conn).map_err(OpenError::ArrayModule)?;
     wallet_conn
         .busy_timeout(std::time::Duration::from_secs(15))
-        .map_err(|e| anyhow!("Error setting wallet busy_timeout: {}", e))?;
+        .map_err(OpenError::WalletBusyTimeout)?;
+    wallet_conn.set_transaction_behavior(behavior);
     // mmap disabled on BOTH connections: shrinking a file under a live mmap reader is reported
     // by the kernel as SIGBUS (observed live 2026-07-28: BUS_ADRERR read fault on the zc-io
     // thread during a signAndStore retry racing the synchronizer). The canonical producer of
@@ -233,17 +289,16 @@ fn open_at(
     // and these short-lived per-call connections gain nothing measurable from mmap.
     wallet_conn
         .pragma_update(None, "mmap_size", 0)
-        .map_err(|e| anyhow!("Error disabling wallet mmap: {}", e))?;
+        .map_err(OpenError::WalletMmap)?;
     let wallet = Wallet::from_connection(wallet_conn, network, SystemClock, rng)
         .with_anchor_retention_interval(retention_interval);
-    let store_conn = Connection::open(db_path)
-        .map_err(|e| anyhow!("Error opening migration store connection: {}", e))?;
+    let store_conn = Connection::open(db_path).map_err(OpenError::Store)?;
     store_conn
         .busy_timeout(std::time::Duration::from_secs(15))
-        .map_err(|e| anyhow!("Error setting store busy_timeout: {}", e))?;
+        .map_err(OpenError::StoreBusyTimeout)?;
     store_conn
         .pragma_update(None, "mmap_size", 0)
-        .map_err(|e| anyhow!("Error disabling store mmap: {}", e))?;
+        .map_err(OpenError::StoreMmap)?;
     // The pool-migration tables are created by `zcash_client_sqlite`'s own schema migrations
     // (`orchard_ironwood_migration_tables`, run as part of the wallet's normal `init_wallet_db`
     // call, see `lib.rs`), not by this crate — no separate init call needed here. All schema
@@ -3720,7 +3775,9 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_
 ) -> jlong {
     let res = catch_unwind(&mut env, |env| {
         let pool = ResidualPool::try_from(pool)?;
-        let (_network, mut wallet, _store_conn) = open(system_rng(), env, db_data, network_id)?;
+        let network = crate::parse_network(network_id)?;
+        let db_path = crate::path_from_jni(env, db_data)?;
+        let (mut wallet, _store_conn) = open_at_for_write(system_rng(), &db_path, network)?;
         let account = crate::account_id_from_jni(env, account_uuid)?;
         // The target height is the block after the tip.
         let chain_tip = target_height(&wallet)? - 1;

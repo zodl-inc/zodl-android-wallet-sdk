@@ -4,14 +4,22 @@
 //! pool it does not name is left alone.
 
 use std::collections::BTreeSet;
+use std::path::PathBuf;
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
 use rusqlite::Connection;
-use zcash_client_backend::data_api::{Account as _, wallet::ConfirmationsPolicy};
+use zcash_client_backend::data_api::{
+    Account as _,
+    testing::{AddressType, TestBuilder},
+    wallet::ConfirmationsPolicy,
+};
+use zcash_client_sqlite::testing::{BlockCache, db::TestDbFactory};
+use zcash_primitives::block::BlockHash;
 
 use super::*;
+use crate::migration::open_at_for_write;
 use crate::migration_engine::{
     ImmediateSweepError, propose_immediate_sapling_send_max, propose_immediate_send_max,
 };
@@ -19,6 +27,7 @@ use crate::send_max::tests::{
     Received, TestProposal, TestWallet, ironwood_active_network, receive, scan_from, spent_notes,
     spent_pools, unscanned_wallet, wallet_with,
 };
+use crate::system_rng;
 
 /// The owner of a lock some other flow holds, such as a scheduled migration run.
 const OTHER_OWNER: LockOwner = LockOwner::new([1; 32]);
@@ -261,19 +270,31 @@ fn an_immediate_sapling_sweep_leaves_the_orchard_lock() {
     assert_eq!(locked_pools(&st), vec![PoolType::ORCHARD]);
 }
 
-/// Another connection writing to the wallet database (the sync, say) delays an unlock instead of
-/// failing it.
-#[test]
-fn unlocking_waits_for_a_concurrent_writer() {
-    let mut st = two_pool_wallet();
-    lock(&mut st, ResidualPool::Sapling);
-    let conn = st.wallet().conn();
-    conn.busy_timeout(Duration::from_secs(15)).unwrap();
-    let path = conn
-        .path()
-        .expect("the test wallet is backed by a file")
-        .to_owned();
+/// A wallet with 500,000 zatoshi in two Sapling notes, in a database file that other connections
+/// can open; the wallets the other tests use are in memory.
+fn file_backed_sapling_wallet() -> TestWallet {
+    let mut st = TestBuilder::new()
+        .with_network(ironwood_active_network())
+        .with_data_store_factory(TestDbFactory::file_backed())
+        .with_block_cache(BlockCache::new())
+        .with_account_from_sapling_activation(BlockHash([0; 32]))
+        .build();
+    let height = receive(&mut st, Received::Sapling(300_000));
+    receive(&mut st, Received::Sapling(200_000));
+    scan_from(&mut st, height);
+    st
+}
 
+/// The path of the wallet's database file.
+fn db_path(st: &TestWallet) -> PathBuf {
+    let path = st.wallet().conn().path().unwrap_or_default();
+    assert!(!path.is_empty(), "the test wallet is backed by a file");
+    PathBuf::from(path)
+}
+
+/// Takes the write lock on the database at `path` from another connection, as the sync does, and
+/// releases it a second later. Returns once the lock is taken.
+fn hold_the_write_lock(path: PathBuf) -> thread::JoinHandle<()> {
     let (writing, writer_started) = mpsc::channel();
     let writer = thread::spawn(move || {
         let conn = Connection::open(path).expect("the second connection opens");
@@ -284,9 +305,73 @@ fn unlocking_waits_for_a_concurrent_writer() {
         conn.execute_batch("COMMIT").expect("the writer commits");
     });
     writer_started.recv().expect("the writer takes the lock");
+    writer
+}
+
+/// Another connection writing to the wallet database (the sync, say) delays a lock instead of
+/// failing it. The wallet is opened the way the JNI entry point opens it.
+#[test]
+fn locking_waits_for_a_concurrent_writer() {
+    let st = file_backed_sapling_wallet();
+    let path = db_path(&st);
+    let (mut wallet, _store_conn) =
+        open_at_for_write(system_rng(), &path, *st.network()).expect("the wallet opens");
+    let writer = hold_the_write_lock(path);
+
+    let total = lock_residual(&mut wallet, account(&st), ResidualPool::Sapling, tip(&st))
+        .expect("the lock waits for the writer");
+
+    assert_eq!(total, Zatoshis::const_from_u64(500_000));
+    assert_eq!(locked_pools(&st), vec![PoolType::SAPLING; 2]);
+    writer.join().expect("the writer thread finishes");
+}
+
+/// Another connection writing to the wallet database (the sync, say) delays an unlock instead of
+/// failing it.
+#[test]
+fn unlocking_waits_for_a_concurrent_writer() {
+    let mut st = file_backed_sapling_wallet();
+    lock(&mut st, ResidualPool::Sapling);
+    st.wallet()
+        .conn()
+        .busy_timeout(Duration::from_secs(15))
+        .unwrap();
+    let writer = hold_the_write_lock(db_path(&st));
 
     assert_eq!(unlock(&mut st, ResidualPool::Sapling), 2);
     writer.join().expect("the writer thread finishes");
+}
+
+#[test]
+fn unlocking_one_account_keeps_the_other_accounts_lock() {
+    let mut st = unscanned_wallet(ironwood_active_network());
+    let first = account(&st);
+    let (second, second_usk) = st.create_account_from_test_seed("second");
+    let height = receive(&mut st, Received::Sapling(300_000));
+    let second_fvk = second_usk
+        .sapling()
+        .unwrap()
+        .to_diversifiable_full_viewing_key();
+    st.generate_next_block(
+        &second_fvk,
+        AddressType::DefaultExternal,
+        Zatoshis::const_from_u64(200_000),
+    );
+    scan_from(&mut st, height);
+    let tip = tip(&st);
+    for (account, value) in [(first, 300_000), (second, 200_000)] {
+        assert_eq!(
+            lock_residual(st.wallet_mut(), account, ResidualPool::Sapling, tip).unwrap(),
+            Zatoshis::const_from_u64(value)
+        );
+    }
+    let second_lock = st.wallet().get_locked_outputs(second).unwrap();
+    assert_eq!(second_lock.len(), 1);
+
+    assert_eq!(unlock(&mut st, ResidualPool::Sapling), 1);
+
+    assert_eq!(locked(&st), Vec::new());
+    assert_eq!(st.wallet().get_locked_outputs(second).unwrap(), second_lock);
 }
 
 #[test]
