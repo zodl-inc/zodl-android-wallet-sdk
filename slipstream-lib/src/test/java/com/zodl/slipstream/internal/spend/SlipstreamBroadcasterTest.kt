@@ -6,6 +6,7 @@ import cash.z.ecc.android.sdk.internal.Backend
 import cash.z.ecc.android.sdk.internal.jni.SeedSpendException
 import cash.z.ecc.android.sdk.internal.model.ProposalUnsafe
 import cash.z.ecc.android.sdk.internal.transaction.MigrationTransactionMarks
+import cash.z.ecc.android.sdk.internal.transaction.SubmitDeadlines
 import cash.z.ecc.android.sdk.model.Account
 import cash.z.ecc.android.sdk.model.CreatedTransaction
 import cash.z.ecc.android.sdk.model.FirstClassByteArray
@@ -14,9 +15,17 @@ import cash.z.ecc.android.sdk.model.Proposal
 import cash.z.ecc.android.sdk.model.SdkFlags
 import cash.z.ecc.android.sdk.model.ZcashNetwork
 import cash.z.ecc.android.sdk.util.WalletClientFactory
+import co.electriccoin.lightwallet.client.CombinedWalletClient
+import co.electriccoin.lightwallet.client.model.LightWalletEndpoint
 import com.zodl.slipstream.internal.SlipstreamEngine
 import com.zodl.slipstream.internal.db.SlipstreamTransactionReader
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Test
 import org.mockito.Mockito.mock
 import org.mockito.Mockito.mockingDetails
@@ -26,8 +35,10 @@ import java.io.IOException
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertSame
+import kotlin.test.assertTrue
 
 /**
  * Regression coverage for the [SlipstreamBroadcaster.createProposedTransactions] wipe of its transient
@@ -154,13 +165,12 @@ class SlipstreamBroadcasterTest {
 
             assertSame(failure, thrown)
             assertEquals(0, fixture.creationsDiscardingTheOvk().size)
-            // Only the migration marks are read; nothing is recorded in the store.
             assertEquals(
                 emptyList(),
                 mockingDetails(fixture.planStore)
                     .invocations
                     .map { it.method.name }
-                    .filterNot { it == "getMigrationMarks" }
+                    .filterNot { it == "getMigrationMarks" || it == "getSubmitDeadlines" }
             )
         }
 
@@ -181,6 +191,71 @@ class SlipstreamBroadcasterTest {
             assertEquals(listOf(fixture.created), results)
             assertEquals(listOf(true), fixture.creationsDiscardingTheOvk())
         }
+
+    @Test
+    fun aTransactionIsInFlightWhileItIsSubmittedAndNotAfterTheSubmitThrew() =
+        runBlocking {
+            val failure = RuntimeException("no route to the server")
+            val fixture = SubmitFixture()
+            var wasInFlight = false
+            `when`(fixture.clients.create(ENDPOINT)).thenAnswer {
+                wasInFlight = fixture.isInFlight()
+                throw failure
+            }
+
+            val thrown =
+                assertFailsWith<RuntimeException> { fixture.broadcaster.submit(fixture.transaction, ENDPOINT) }
+
+            assertSame(failure, thrown)
+            assertTrue(wasInFlight)
+            assertFalse(fixture.isInFlight())
+            assertEquals(CLOCK, fixture.planStore.submissionState(fixture.transaction.txId).lastEndedAt)
+        }
+
+    @Test
+    fun aCancelledSubmitIsNoLongerInFlight() =
+        runBlocking {
+            val submitting = CompletableDeferred<Unit>()
+            val fixture =
+                SubmitFixture(
+                    walletTip = {
+                        submitting.complete(Unit)
+                        awaitCancellation()
+                    }
+                )
+            `when`(fixture.clients.create(ENDPOINT)).thenReturn(mock(CombinedWalletClient::class.java))
+
+            val submit = launch(Dispatchers.Default) { fixture.broadcaster.submit(fixture.transaction, ENDPOINT) }
+            withTimeout(TIMEOUT_MS) { submitting.await() }
+            assertTrue(fixture.isInFlight())
+            withTimeout(TIMEOUT_MS) { submit.cancelAndJoin() }
+
+            assertFalse(fixture.isInFlight())
+        }
+
+    /** A broadcaster over a real [SubmitPlanStore], for its `submit`. */
+    private class SubmitFixture(
+        walletTip: suspend () -> Long? = { null }
+    ) {
+        val clients: WalletClientFactory = mock(WalletClientFactory::class.java)
+        val planStore = SubmitPlanStore(SubmitPlanStoreRejectionTest.InMemoryPreferences(), now = { CLOCK })
+        val transaction = CreatedTransaction(FirstClassByteArray(TX_ID), FirstClassByteArray(RAW), expiryHeight = null)
+        val broadcaster =
+            SlipstreamBroadcaster(
+                backend = mock(Backend::class.java),
+                walletClientFactory = clients,
+                sdkFlags = SdkFlags(isTorEnabled = false, isExchangeRateEnabled = false),
+                network = ZcashNetwork.Mainnet,
+                walletTip = walletTip,
+                engine = mock(SlipstreamEngine::class.java),
+                planStore = planStore,
+                saplingParamsDir = File("unused"),
+                transactionReader = mock(SlipstreamTransactionReader::class.java),
+                ensureSaplingParams = {}
+            )
+
+        fun isInFlight() = planStore.submissionState(transaction.txId).isInFlight
+    }
 
     /**
      * Shared mocks/fixtures for the tests above, wired the same way
@@ -204,6 +279,7 @@ class SlipstreamBroadcasterTest {
         val planStore: SubmitPlanStore =
             mock(SubmitPlanStore::class.java).also {
                 `when`(it.migrationMarks).thenReturn(MigrationTransactionMarks(null, ""))
+                `when`(it.submitDeadlines).thenReturn(SubmitDeadlines(null, ""))
             }
         val transactionReader: SlipstreamTransactionReader = mock(SlipstreamTransactionReader::class.java)
 
@@ -266,5 +342,8 @@ class SlipstreamBroadcasterTest {
         const val FEE = 1_000L
         val TX_ID = byteArrayOf(1, 2, 3)
         val RAW = byteArrayOf(9, 9, 9)
+        val ENDPOINT = LightWalletEndpoint("a.z.cash", 443, true)
+        const val CLOCK = 42L
+        const val TIMEOUT_MS = 5_000L
     }
 }

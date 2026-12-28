@@ -28,6 +28,7 @@ import io.ktor.client.HttpClient
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import java.io.File
+import kotlin.time.Instant
 
 /**
  * R29 (`broadcaster`): a full local implementation of the public [Broadcaster] interface - the
@@ -83,7 +84,8 @@ internal class SlipstreamBroadcaster(
         account: Account,
         seed: FirstClassByteArray,
         ovkPolicy: OvkPolicy,
-        sizeBound: TransactionSizeBound
+        sizeBound: TransactionSizeBound,
+        submitDeadline: Instant?
     ): List<CreatedTransaction> {
         val requiresTor = planStore.migrationMarks.proposalRequiresTor(proposal)
         ensureSaplingParamsFor(
@@ -94,22 +96,25 @@ internal class SlipstreamBroadcaster(
         val txIds =
             torRouting.creating {
                 planStore.migrationMarks.guardingCreation(proposal) {
-                    val seedBytes = seed.byteArray.copyOf()
-                    try {
-                        backend.createProposedTransactions(
-                            proposal.toUnsafe(),
-                            account.accountUuid.value,
-                            seedBytes,
-                            discardOvk = ovkPolicy == OvkPolicy.Discard,
-                            sizeBound = sizeBound.toBackendEncoding()
-                        )
-                    } catch (e: SeedSpendException) {
-                        throw e.asSeedSpendException() ?: e
-                    } finally {
-                        seedBytes.clearContents()
-                    }.also { ids ->
-                        planStore.migrationMarks.markTransactionsOf(proposal, ids.map(::FirstClassByteArray))
-                    }
+                    planStore.submitDeadlines
+                        .guardingCreation(submitDeadline, ::toTransactionIds) {
+                            val seedBytes = seed.byteArray.copyOf()
+                            try {
+                                backend.createProposedTransactions(
+                                    proposal.toUnsafe(),
+                                    account.accountUuid.value,
+                                    seedBytes,
+                                    discardOvk = ovkPolicy == OvkPolicy.Discard,
+                                    sizeBound = sizeBound.toBackendEncoding()
+                                )
+                            } catch (e: SeedSpendException) {
+                                throw e.asSeedSpendException() ?: e
+                            } finally {
+                                seedBytes.clearContents()
+                            }
+                        }.also { ids ->
+                            planStore.migrationMarks.markTransactionsOf(proposal, toTransactionIds(ids))
+                        }
                 }
             }
         val isMigration = planStore.migrationMarks.isMigrationProposal(proposal)
@@ -121,20 +126,37 @@ internal class SlipstreamBroadcaster(
 
     override suspend fun createTransactionFromPczt(
         pcztWithProofs: Pczt,
-        pcztWithSignatures: Pczt
+        pcztWithSignatures: Pczt,
+        submitDeadline: Instant?
     ): List<CreatedTransaction> {
-        val txId = backend.extractAndStoreTxFromPczt(pcztWithProofs.toByteArray(), pcztWithSignatures.toByteArray())
+        val txId =
+            planStore.submitDeadlines.guardingCreation(submitDeadline, { listOf(FirstClassByteArray(it)) }) {
+                backend.extractAndStoreTxFromPczt(pcztWithProofs.toByteArray(), pcztWithSignatures.toByteArray())
+            }
         // A migration PCZT's transaction was marked by id when the PCZT was created (see MigrationTransactionMarks).
         val created = listOf(storeAsAwaitingSubmission(FirstClassByteArray(txId), isMigration = false))
         engine.notifyTxChange()
         return created
     }
 
-    @Suppress("TooGenericExceptionCaught")
     override suspend fun submit(
         transaction: CreatedTransaction,
         endpoint: LightWalletEndpoint
     ): TransactionSubmitResult {
+        planStore.beginSubmit(transaction.txId)
+        try {
+            return submitTo(endpoint, transaction)
+        } finally {
+            planStore.endSubmit(transaction.txId)
+        }
+    }
+
+    @Suppress("TooGenericExceptionCaught")
+    private suspend fun submitTo(
+        endpoint: LightWalletEndpoint,
+        transaction: CreatedTransaction
+    ): TransactionSubmitResult {
+        val submitDeadline = planStore.submitDeadlines.deadlineOf(transaction.txId)
         val requiresTor = torRouting.requiresTor(transaction.txId)
         val client =
             if (requiresTor) torRouting.torClient(endpoint) else walletClientFactory.create(endpoint)
@@ -148,6 +170,7 @@ internal class SlipstreamBroadcaster(
                         transaction.txId,
                         if (requiresTor) torRouting.torFlags else sdkFlags,
                         network,
+                        submitDeadline = submitDeadline,
                         walletTip = walletTip
                     )
                 } catch (e: Throwable) {
@@ -170,6 +193,8 @@ internal class SlipstreamBroadcaster(
             withContext(NonCancellable) { client.dispose() }
         }
     }
+
+    private fun toTransactionIds(ids: List<ByteArray>) = ids.map(::FirstClassByteArray)
 
     private suspend fun storeAsAwaitingSubmission(
         txId: FirstClassByteArray,

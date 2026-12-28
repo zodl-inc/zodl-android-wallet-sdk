@@ -21,10 +21,26 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   intervals of the stop (120 s at the 75 s block spacing), and `false` again after a restart that follows a longer
   stop, until the new run fetches the tip. With the lightwalletd processor it turns `true` on the first fetch of
   the latest block height and stays `true`.
+- `Broadcaster.createProposedTransactions` and `Broadcaster.createTransactionFromPczt` take a `submitDeadline`, such as
+  the deadline of a swap quote. The SDK stores it with the transactions and never sends them, for the first time or
+  again, in the last 5 minutes before it or later, also after a restart. An attempt still running is cut off 3 minutes
+  before it and returned as a transport failure. The default, `null`, sets no deadline and changes nothing.
+- `TransactionSubmitResult.Failure.isSubmitDeadlinePassed` (`CODE_SUBMIT_DEADLINE_PASSED`): the SDK refused to submit
+  the transaction because its submit deadline is near or past. The transaction is not reported as rejected for it.
+- `OrchardMigrationSdk.lockRemainingBalance(source)`: locks what a migration leaves behind in Orchard or, newly, in
+  Sapling, notes still confirming included, so sends, shielding and later migrations leave it out. The wallet's own
+  change from a transaction not yet mined is not locked. The lock never expires and touches no other pool. Locking
+  Orchard fails with a `RuntimeException`, and locks nothing, while a migration run still has transactions that are not
+  proved. Any other pool throws `IllegalArgumentException`. Other implementations keep compiling; by default Orchard
+  calls `lockRemainingOrchardBalance()` and every other pool throws `UnsupportedOperationException`.
+- `OrchardMigrationSdk.unlockRemainingBalance(source)`: releases the locks `lockRemainingBalance` or
+  `lockRemainingOrchardBalance` placed in that pool, including ones placed by earlier releases, and no other lock.
+  Other implementations keep compiling; by default it throws `UnsupportedOperationException`.
 
 ### Changed
-- `SlipstreamSynchronizer` runs `zodl-slipstream` 0.10.0 (was 0.9.0). With Tor on, a sync takes less time, and the
-  SDK's Tor circuits can use Tor's congestion control. No change at the call site.
+- `SlipstreamSynchronizer` runs `zodl-slipstream` 0.10.0 (was 0.9.0). Like 0.9.0, it comes from the engine's public
+  repository, at the release tag `zodl_slipstream-0.10.0`. With Tor on, a sync takes less time, and the SDK's Tor
+  circuits can use Tor's congestion control. No change at the call site.
 - With Tor on, `Synchronizer.status` of `SlipstreamSynchronizer` becomes `SYNCED` when the blocks are scanned. The
   memos, sent outputs and fees of transactions that cannot spend a transparent output of the wallet are stored after
   that, and `getTransactions` emits again when they are; before, they were stored first. Code that reads transactions,
@@ -34,6 +50,9 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - With Tor on, a transparent output that `SlipstreamSynchronizer` finds after the sync is locked until the server's
   answer shows whether it was spent, for at most 100 blocks. `AccountBalance.unshielded` counts it,
   `Synchronizer.proposeShielding` leaves it out, and `AccountBalance.unshieldedLocked` is its value.
+- Known issue: after a restore with Tor on, `AccountBalance.unshielded` of `SlipstreamSynchronizer`, and so a total
+  built from it, can be too high for a short time after `SYNCED`, until the server's answers show which of the outputs
+  found after the sync were already spent. It then corrects itself (MOB-3126).
 - `OrchardMigrationSdk.executeNextPendingTransfer`, `submitNoteSplit` and `storeSignedNoteSplitPczt` hold those later
   fetches of a `SlipstreamSynchronizer` of the same wallet back until they return, because the server could otherwise
   link the wallet's earlier transactions to the new one by their timing. With Tor on, a call can first wait for the
@@ -45,7 +64,17 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking: `SlipstreamAccountBalance` (`com.zodl.slipstream.model`) has a new required last `Long` parameter,
   `unshieldedLocked`,** the locked part of `unshielded`, which a shielding proposal leaves out. It has no default, so
   code that constructs one must pass it.
+- `Broadcaster.createProposedTransactions` and `Broadcaster.createTransactionFromPczt` have a new last parameter,
+  `submitDeadline`: any implementer or test fake must add it. Callers need no change.
 - `Synchronizer` declares `isChainTipFresh`: any implementer or test fake must now provide it.
+- `TransactionEncoderException.TransactionNotFoundException` can now carry a `cause`, when reading back the
+  transaction just stored fails.
+- `OrchardMigrationSdk.lockRemainingOrchardBalance()` no longer fails when some Orchard notes are already locked by
+  something else, such as a proposal or a migration transfer that is already proved: it locks the other notes and leaves
+  those as they are. It now fails with a `RuntimeException`, and locks nothing, while a migration run still has
+  transactions that are not proved, because it would lock the notes they are about to spend. It also waits up to 15 s
+  per attempt for another write to the wallet database, such as the sync's, instead of failing with "database is
+  locked". Call it only when no migration run has transactions left to prove.
 - A client from `Synchronizer.getTorHttpClient` now ends a request after 60 s in all, retries included
   (`TorHttpConfig.timeoutMs`, default `TorHttpConfig.DEFAULT_TIMEOUT_MS`); before, only the Tor client's own per-phase
   timeouts applied, which let a request run for minutes. For a longer limit, or none (`0`), set it in the `config`
@@ -62,8 +91,19 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   call site.
 - With Tor on, the first use of Tor gives up when the Tor network cannot be reached within 60 s (for example, a
   network that blocks Tor); the next use tries again. Before, it waited for as long as the network blocked Tor.
+- `SlipstreamSynchronizer`: a transaction that was created through `Broadcaster` but never submitted, for example
+  because the app was killed in between, is now reliably sent by the SDK while the wallet is open, also after an app
+  restart, unless its submit deadline is near or past (see Added). It goes to the synchronizer's default endpoint.
+  Before, this needed 5 minutes of unbroken `SYNCED`, so it almost never happened, and the documentation of
+  `Broadcaster` said that it never does. `SdkSynchronizer` (the lightwalletd engine) still waits for the caller to
+  submit the transaction. Callers of `Broadcaster.createProposedTransactions` and
+  `Broadcaster.createTransactionFromPczt` must create a transaction only once the user has confirmed the payment, and
+  submit it right away: creating it is the commitment to send it.
 
 ### Fixed
+- `SeedPhrase` now accepts 12- and 18-word recovery phrases as well as 24-word phrases.
+  This should only be used for importing older phrases for recovery purposes that were
+  generated elsewhere. `PersistableWallet.new` continues to generate 24-word phrases.
 - Over Tor, the Sapling parameters (50 MB) can now be downloaded on a slow circuit: the download had to finish within
   60 s, which a slow circuit does not reach, so creating a transaction that needs them failed there. It now has
   10 minutes.
@@ -77,6 +117,13 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   returns the height of the last bundled checkpoint that is not after the given date, found from the times stored in
   the checkpoints. A date less than an hour from a checkpoint's time no longer gives the Sapling activation height
   either, which could happen in every release that has the function.
+- `SlipstreamSynchronizer`: a transaction whose submission failed was almost never sent again while the wallet was
+  open, because every new block delayed the retry. It is now sent again after about 15 s, then after growing delays of
+  up to about 5 minutes. Once a server has accepted it, it is sent again only about every 5 minutes. This ends when it
+  is mined, expires, is refused for good, or gets too close to its submit deadline (see Added). `onForeground` brings
+  the next retry forward, unless a server has already accepted the transaction. A transaction that was created but
+  never submitted is first sent after about 1 minute, which `onForeground` does not shorten (see also Changed). No
+  retry starts during a migration pause or a `syncBurst`.
 
 ## [9.1.0] - 2026-12-22
 

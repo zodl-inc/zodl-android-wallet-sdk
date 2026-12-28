@@ -39,6 +39,7 @@ import kotlinx.coroutines.flow.flowOf
 import org.mockito.Mockito.mock
 import org.mockito.Mockito.`when`
 import kotlin.test.assertIs
+import kotlin.time.Instant
 
 /**
  * The card wallet: [status], one account holding [spendable] and [pending], [history]
@@ -129,7 +130,8 @@ internal class FakeCardWallet(
                 account: Account,
                 seed: FirstClassByteArray,
                 ovkPolicy: OvkPolicy,
-                sizeBound: TransactionSizeBound
+                sizeBound: TransactionSizeBound,
+                submitDeadline: Instant?
             ): List<CreatedTransaction> {
                 this@FakeCardWallet.ovkPolicy = ovkPolicy
                 creations++
@@ -139,7 +141,8 @@ internal class FakeCardWallet(
 
             override suspend fun createTransactionFromPczt(
                 pcztWithProofs: Pczt,
-                pcztWithSignatures: Pczt
+                pcztWithSignatures: Pczt,
+                submitDeadline: Instant?
             ): List<CreatedTransaction> = error("Not a gift card operation")
 
             override suspend fun submit(

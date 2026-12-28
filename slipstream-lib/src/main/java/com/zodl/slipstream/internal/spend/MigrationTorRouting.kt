@@ -3,6 +3,7 @@ package com.zodl.slipstream.internal.spend
 import cash.z.ecc.android.sdk.exception.TorUnavailableException
 import cash.z.ecc.android.sdk.internal.SubmittabilityCheck
 import cash.z.ecc.android.sdk.internal.transaction.MigrationTransactionMarks
+import cash.z.ecc.android.sdk.internal.transaction.SubmitDeadline
 import cash.z.ecc.android.sdk.internal.transaction.submitTransaction
 import cash.z.ecc.android.sdk.internal.transactionSubmittability
 import cash.z.ecc.android.sdk.model.FirstClassByteArray
@@ -65,32 +66,36 @@ internal class MigrationTorRouting(
      * A retry of [txId]: as [submitNew], but first requiring Tor, persistently, for an unplanned transaction while
      * a creation is unresolved. When that cannot be persisted it throws and nothing is sent.
      */
+    @Suppress("LongParameterList")
     suspend fun submit(
         endpoint: LightWalletEndpoint?,
         raw: FirstClassByteArray,
         txId: FirstClassByteArray,
+        submitDeadline: SubmitDeadline?,
         ordinary: suspend () -> TransactionSubmitResult
     ): TransactionSubmitResult {
         if (!requiresTor(txId) && !isPlanned(txId) && marks.hasUnresolvedCreation()) {
             marks.requireTor(listOf(txId))
         }
-        return submitNew(endpoint, raw, txId, ordinary)
+        return submitNew(endpoint, raw, txId, submitDeadline, ordinary)
     }
 
     /**
      * The first submission of a transaction just created: submits [raw] to [endpoint] over Tor if [txId] requires
-     * it, else as [ordinary] does.
+     * it, else as [ordinary] does. [submitDeadline] holds on the Tor route; [ordinary] applies it itself.
      */
+    @Suppress("LongParameterList")
     suspend fun submitNew(
         endpoint: LightWalletEndpoint?,
         raw: FirstClassByteArray,
         txId: FirstClassByteArray,
+        submitDeadline: SubmitDeadline?,
         ordinary: suspend () -> TransactionSubmitResult
     ): TransactionSubmitResult {
         if (!requiresTor(txId)) return ordinary()
         val client = torClient(endpoint ?: throw TorUnavailableException())
         return try {
-            client.submitTransaction(raw, txId, torFlags, network, submittability, walletTip)
+            client.submitTransaction(raw, txId, torFlags, network, submittability, submitDeadline, walletTip)
         } finally {
             withContext(NonCancellable) { client.dispose() }
         }

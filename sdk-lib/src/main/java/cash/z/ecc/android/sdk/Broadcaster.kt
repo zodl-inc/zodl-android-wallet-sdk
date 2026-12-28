@@ -10,12 +10,28 @@ import cash.z.ecc.android.sdk.model.Proposal
 import cash.z.ecc.android.sdk.model.TransactionSizeBound
 import cash.z.ecc.android.sdk.model.TransactionSubmitResult
 import co.electriccoin.lightwallet.client.model.LightWalletEndpoint
+import kotlin.time.Instant
 
 /**
  * Creates transactions without immediately submitting them, and submits stored
  * transaction bytes to a specific lightwalletd endpoint.
  *
- * Transactions created through this API wait for the caller to submit them.
+ * Creating a transaction is the commitment to send it. Create it only once the
+ * user has confirmed the payment, and [submit] it right away. If it is never
+ * submitted, typically because the app was killed in between, what happens
+ * depends on the engine:
+ * - Slipstream sends it by itself, to the synchronizer's default endpoint. The
+ *   first attempt comes about 1 minute after the wallet first sees it as unsent,
+ *   also after an app restart. The wallet must be open, and syncing or synced.
+ *   A ZIP 318 migration transaction is the exception: it is not sent this way.
+ * - The lightwalletd engine marks it as waiting and does not send it until the
+ *   caller submits it, also after an app restart. The mark is written right after
+ *   the transaction is stored. If the app is killed between the two, the
+ *   transaction has no mark, and the engine sends it by itself over the wallet's
+ *   own connection.
+ *
+ * Neither engine sends a transaction whose submit deadline is near or past.
+ *
  * Once submitted, automatic retry uses the submitted endpoints instead of the
  * synchronizer's default endpoint.
  */
@@ -23,8 +39,8 @@ interface Broadcaster {
     /**
      * Creates and stores the transactions in [proposal] without submitting them.
      *
-     * Created transactions will not be automatically resubmitted until they are
-     * submitted through this API.
+     * Call it only once the user has confirmed the payment, and [submit] the result
+     * right away: the SDK may send a created transaction by itself (see [Broadcaster]).
      *
      * The keys come from [seed], as in [Synchronizer.createProposedTransactions]: the account's spending key and the
      * post-quantum keys of the post-quantum transparent coins the proposal spends.
@@ -37,6 +53,10 @@ interface Broadcaster {
      *        Nothing is built when a transaction exceeds it, and
      *        [cash.z.ecc.android.sdk.exception.proposalTooLargeReason] on the failure returns the
      *        [TransactionEncoderException.ProposalTooLargeException] naming the exceeded cap.
+     * @param submitDeadline when the transactions must have reached the network, such as the deadline of a swap
+     *        quote. The SDK stores it with them and never sends them, for the first time or again, once it is near
+     *        (the last 5 minutes) or past: [submit] then returns a [TransactionSubmitResult.Failure] with
+     *        [TransactionSubmitResult.Failure.isSubmitDeadlinePassed]. `null` sets no deadline.
      *
      * @throws TransactionEncoderException.AnchorNotFoundException if the transactions could
      *         not be created because no anchor was computable at the height the proposal
@@ -55,23 +75,28 @@ interface Broadcaster {
      * @throws TransactionEncoderException.TransactionNotCreatedException if the transactions
      *         could not be created for another reason.
      */
+    @Suppress("LongParameterList")
     suspend fun createProposedTransactions(
         proposal: Proposal,
         account: Account,
         seed: FirstClassByteArray,
         ovkPolicy: OvkPolicy = OvkPolicy.Sender,
-        sizeBound: TransactionSizeBound = TransactionSizeBound.CONSENSUS
+        sizeBound: TransactionSizeBound = TransactionSizeBound.CONSENSUS,
+        submitDeadline: Instant? = null
     ): List<CreatedTransaction>
 
     /**
      * Finalizes and stores a separately proven and signed PCZT without submitting it.
      *
-     * Created transactions will not be automatically resubmitted until they are
-     * submitted through this API.
+     * Call it only once the user has confirmed the payment, and [submit] the result
+     * right away: the SDK may send a created transaction by itself (see [Broadcaster]).
+     *
+     * @param submitDeadline as in [createProposedTransactions].
      */
     suspend fun createTransactionFromPczt(
         pcztWithProofs: Pczt,
-        pcztWithSignatures: Pczt
+        pcztWithSignatures: Pczt,
+        submitDeadline: Instant? = null
     ): List<CreatedTransaction>
 
     /**

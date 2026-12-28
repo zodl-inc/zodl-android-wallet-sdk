@@ -105,6 +105,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.io.Closeable
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.Instant
 
 @Suppress("TooManyFunctions")
 interface Synchronizer {
@@ -2072,7 +2073,8 @@ interface Synchronizer {
                                 encoder,
                                 walletClient,
                                 sdkFlags,
-                                zcashNetwork
+                                zcashNetwork,
+                                pendingSubmitPlanStore.submitDeadlines::deadlineOf
                             ) { walletTipForSubmission(backend) }
                         val transactionSubmitter =
                             EndpointTransactionSubmitter(
@@ -2081,6 +2083,7 @@ interface Synchronizer {
                                 sdkFlags = sdkFlags,
                                 network = zcashNetwork,
                                 requiresTor = pendingSubmitPlanStore.migrationMarks::requiresTor,
+                                submitDeadline = pendingSubmitPlanStore.submitDeadlines::deadlineOf,
                                 walletTip = { walletTipForSubmission(backend) }
                             )
                         val submitPlanExecutor = SubmitPlanExecutor(transactionSubmitter, pendingSubmitPlanStore)
@@ -2227,14 +2230,16 @@ private object UnavailableBroadcaster : Broadcaster {
         account: Account,
         seed: FirstClassByteArray,
         ovkPolicy: OvkPolicy,
-        sizeBound: TransactionSizeBound
+        sizeBound: TransactionSizeBound,
+        submitDeadline: Instant?
     ): List<CreatedTransaction> = throw UnsupportedOperationException(
         "Synchronizer.broadcaster is unavailable for this Synchronizer implementation."
     )
 
     override suspend fun createTransactionFromPczt(
         pcztWithProofs: Pczt,
-        pcztWithSignatures: Pczt
+        pcztWithSignatures: Pczt,
+        submitDeadline: Instant?
     ): List<CreatedTransaction> = throw UnsupportedOperationException(
         "Synchronizer.broadcaster is unavailable for this Synchronizer implementation."
     )

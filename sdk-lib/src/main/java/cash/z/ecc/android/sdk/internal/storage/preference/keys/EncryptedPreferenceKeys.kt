@@ -73,6 +73,26 @@ internal object EncryptedPreferenceKeys {
         )
 
     /**
+     * The submit deadline of each transaction that has one, keyed as [PENDING_SUBMIT_PLANS] is. See
+     * [cash.z.ecc.android.sdk.internal.transaction.SubmitDeadlines].
+     */
+    val SUBMIT_DEADLINES =
+        StringPreferenceDefault(
+            key = PreferenceKey("submit_deadlines"),
+            defaultValue = ""
+        )
+
+    /**
+     * The running creations of transactions with a submit deadline, keyed by namespace and a random id. See
+     * [cash.z.ecc.android.sdk.internal.transaction.SubmitDeadlines].
+     */
+    val SUBMIT_DEADLINE_CREATIONS =
+        StringPreferenceDefault(
+            key = PreferenceKey("submit_deadline_creations"),
+            defaultValue = ""
+        )
+
+    /**
      * The endpoints that accepted each transaction among [PENDING_SUBMIT_PLANS], keyed as it is, in
      * its codec: a transaction one accepted is never
      * [cash.z.ecc.android.sdk.internal.transaction.PendingSubmitPlanStore.StoredSubmitPlan.Rejected],

@@ -649,13 +649,17 @@ sealed class TransactionEncoderException(
         private fun readResolve(): Any = MissingParamsException
     }
 
-    class TransactionNotFoundException(
-        transactionId: FirstClassByteArray
-    ) : TransactionEncoderException(
-            "Unable to find transactionId $transactionId in the repository. This means the wallet created a " +
-                "transaction and then returned a row ID that does not actually exist. This is a scenario where the " +
-                "wallet should have thrown an exception but failed to do so."
-        )
+    class TransactionNotFoundException
+        @JvmOverloads
+        constructor(
+            transactionId: FirstClassByteArray,
+            cause: Throwable? = null
+        ) : TransactionEncoderException(
+                "Unable to find transactionId $transactionId in the repository. This means the wallet created a " +
+                    "transaction and then returned a row ID that does not actually exist. This is a scenario " +
+                    "where the wallet should have thrown an exception but failed to do so.",
+                cause
+            )
 
     data class TransactionNotCreatedException(
         val rootCause: Throwable

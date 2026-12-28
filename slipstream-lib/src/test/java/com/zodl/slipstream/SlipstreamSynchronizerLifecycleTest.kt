@@ -94,6 +94,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -751,15 +752,194 @@ class SlipstreamSynchronizerLifecycleTest {
             runBlocking {
                 synchronizer.pause()
                 onTick(snapshot(state = 1))
-                verify(ticker, never()).onTick(isSynced = true, chainTip = 0L)
+                verify(ticker, after(SETTLE_MS).never()).onTick(Synchronizer.Status.SYNCED, 0L)
 
                 synchronizer.resume()
                 onTick(snapshot(state = 1))
-                verify(ticker).onTick(isSynced = true, chainTip = 0L)
+                verify(ticker, timeout(TIMEOUT_MS)).onTick(Synchronizer.Status.SYNCED, 0L)
             }
         } finally {
             InstanceGuard.release(key)
         }
+    }
+
+    @Test
+    fun a_hanging_resubmission_does_not_block_the_next_tick_and_is_not_started_twice() =
+        withHangingResubmission { _, onTick, passes ->
+            runBlocking {
+                withTimeout(TIMEOUT_MS) { repeat(3) { onTick(snapshot(state = 1, chainTip = CHAIN_TIP)) } }
+                delay(SETTLE_MS)
+            }
+
+            assertEquals(1, passes.started.get())
+            assertEquals(0, passes.cancelled.get())
+        }
+
+    @Test
+    fun on_background_cancels_a_running_resubmission() =
+        withHangingResubmission { synchronizer, onTick, passes ->
+            synchronizer.onBackground()
+            passes.awaitCancelled(1)
+
+            runBlocking { onTick(snapshot(state = 1, chainTip = CHAIN_TIP)) }
+            passes.awaitStarted(2)
+        }
+
+    @Test
+    fun pause_cancels_a_running_resubmission() =
+        withHangingResubmission { synchronizer, _, passes ->
+            synchronizer.pause()
+            passes.awaitCancelled(1)
+        }
+
+    @Test
+    fun close_cancels_a_running_resubmission() =
+        withHangingResubmission { synchronizer, _, passes ->
+            synchronizer.close()
+            passes.awaitCancelled(1)
+        }
+
+    @Test
+    fun a_background_sync_burst_cancels_a_running_resubmission_when_it_ends_and_starts_none() =
+        withHangingResubmission { synchronizer, onTick, passes ->
+            runBlocking {
+                synchronizer.syncBurst(timeout = TWO_SECONDS, targetCheckInterval = TICK) { true }
+            }
+            passes.awaitCancelled(1)
+
+            runBlocking {
+                synchronizer.syncBurst(timeout = TWO_SECONDS, targetCheckInterval = TICK) {
+                    onTick(snapshot(state = 1, chainTip = CHAIN_TIP))
+                    delay(SETTLE_MS)
+                    assertEquals(1, passes.started.get())
+                    true
+                }
+                onTick(snapshot(state = 1, chainTip = CHAIN_TIP))
+            }
+            passes.awaitStarted(2)
+        }
+
+    /** The poll loop [SlipstreamEngine.stopPolling] cancelled may still be finishing its last tick. */
+    @Test
+    fun a_tick_of_a_cancelled_poll_loop_starts_no_resubmission() {
+        val engine = mock(SlipstreamEngine::class.java)
+        val ticker = mock(ResubmissionTicker::class.java)
+        val key = newKey()
+        buildSynchronizer(engine = engine, key = key, resubmissionTicker = ticker)
+        try {
+            val onTick = captureOnTick(engine)
+            runBlocking {
+                launch {
+                    coroutineContext.job.cancel()
+                    onTick(snapshot(state = 1, chainTip = CHAIN_TIP))
+                }.join()
+
+                verify(ticker, after(SETTLE_MS).never()).onTick(Synchronizer.Status.SYNCED, CHAIN_TIP)
+            }
+        } finally {
+            InstanceGuard.release(key)
+        }
+    }
+
+    @Test
+    fun a_failed_resubmission_reaches_the_critical_error_handler_and_the_next_tick_retries() {
+        val engine = mock(SlipstreamEngine::class.java)
+        val failure = IllegalStateException("resubmission failed")
+        val handled = Channel<Throwable?>(Channel.UNLIMITED)
+        `when`(engine.onCriticalErrorHandler).thenReturn { handled.trySend(it).isSuccess }
+        val key = newKey()
+        buildSynchronizer(engine = engine, key = key, resubmissionTicker = resubmissionTicker { throw failure })
+        try {
+            val onTick = captureOnTick(engine)
+            runBlocking {
+                repeat(2) {
+                    onTick(snapshot(state = 1, chainTip = CHAIN_TIP))
+                    assertSame(failure, withTimeout(TIMEOUT_MS) { handled.receive() })
+                    delay(SETTLE_MS)
+                }
+            }
+        } finally {
+            InstanceGuard.release(key)
+        }
+    }
+
+    @Test
+    fun on_foreground_asks_for_an_early_retry() {
+        val ticker = mock(ResubmissionTicker::class.java)
+        val key = newKey()
+        val synchronizer = buildSynchronizer(key = key, resubmissionTicker = ticker)
+        try {
+            verify(ticker, never()).retrySoon()
+
+            synchronizer.onForeground()
+
+            verify(ticker).retrySoon()
+        } finally {
+            InstanceGuard.release(key)
+        }
+    }
+
+    /** What happened to the passes of [withHangingResubmission]. */
+    private class HangingPasses {
+        val started = AtomicInteger()
+        val cancelled = AtomicInteger()
+
+        fun awaitStarted(count: Int) = await { started.get() == count }
+
+        fun awaitCancelled(count: Int) = await { cancelled.get() == count }
+
+        private fun await(condition: () -> Boolean) =
+            runBlocking { withTimeout(TIMEOUT_MS) { while (!condition()) delay(POLL_MS) } }
+    }
+
+    /**
+     * Runs [test] on a synchronizer whose resubmission never returns, after a first tick started one. Its
+     * ticker scans on every tick.
+     */
+    private fun withHangingResubmission(
+        test: (
+            synchronizer: SlipstreamSynchronizer,
+            onTick: suspend (SlipstreamSnapshot) -> Unit,
+            passes: HangingPasses
+        ) -> Unit
+    ) {
+        val engine = mock(SlipstreamEngine::class.java)
+        val key = newKey()
+        val passes = HangingPasses()
+        val ticker =
+            resubmissionTicker {
+                passes.started.incrementAndGet()
+                try {
+                    awaitCancellation()
+                } finally {
+                    passes.cancelled.incrementAndGet()
+                }
+            }
+        val synchronizer = buildSynchronizer(engine = engine, key = key, resubmissionTicker = ticker)
+        try {
+            val onTick = captureOnTick(engine)
+            runBlocking { withTimeout(TIMEOUT_MS) { onTick(snapshot(state = 1, chainTip = CHAIN_TIP)) } }
+            passes.awaitStarted(1)
+            test(synchronizer, onTick, passes)
+        } finally {
+            synchronizer.close()
+            InstanceGuard.release(key)
+        }
+    }
+
+    /** A real ticker that calls [scan] on every tick, on a clock that is always past the next scan. */
+    private fun resubmissionTicker(scan: suspend () -> Unit): ResubmissionTicker {
+        val clock = AtomicLong()
+        return ResubmissionTicker(
+            findCandidates = {
+                scan()
+                emptyList()
+            },
+            resubmit = {},
+            notifyTxChange = {},
+            submissionState = { error("There are no candidates") },
+            now = { clock.addAndGet(ResubmissionTicker.SCAN_INTERVAL_MS) }
+        )
     }
 
     @Test
@@ -3011,6 +3191,7 @@ class SlipstreamSynchronizerLifecycleTest {
         private const val TIMEOUT_MS = 2_000L
         private const val SETTLE_MS = 300L
         private const val POLL_MS = 10L
+        private const val CHAIN_TIP = 3_000_000L
         private const val LATCH_TIMEOUT_SECONDS = 2L
         private const val STARTING_BIRTHDAY_VALUE = 2_000_000L
         private const val ACCOUNT_UUID_BYTES = 16
