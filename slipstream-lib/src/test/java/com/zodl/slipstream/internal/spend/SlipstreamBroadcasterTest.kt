@@ -6,6 +6,7 @@ import cash.z.ecc.android.sdk.internal.Backend
 import cash.z.ecc.android.sdk.internal.jni.SeedSpendException
 import cash.z.ecc.android.sdk.internal.model.ProposalUnsafe
 import cash.z.ecc.android.sdk.internal.transaction.MigrationTransactionMarks
+import cash.z.ecc.android.sdk.internal.transaction.SubmitDeadlines
 import cash.z.ecc.android.sdk.model.Account
 import cash.z.ecc.android.sdk.model.CreatedTransaction
 import cash.z.ecc.android.sdk.model.FirstClassByteArray
@@ -164,13 +165,12 @@ class SlipstreamBroadcasterTest {
 
             assertSame(failure, thrown)
             assertEquals(0, fixture.creationsDiscardingTheOvk().size)
-            // Only the migration marks are read; nothing is recorded in the store.
             assertEquals(
                 emptyList(),
                 mockingDetails(fixture.planStore)
                     .invocations
                     .map { it.method.name }
-                    .filterNot { it == "getMigrationMarks" }
+                    .filterNot { it == "getMigrationMarks" || it == "getSubmitDeadlines" }
             )
         }
 
@@ -279,6 +279,7 @@ class SlipstreamBroadcasterTest {
         val planStore: SubmitPlanStore =
             mock(SubmitPlanStore::class.java).also {
                 `when`(it.migrationMarks).thenReturn(MigrationTransactionMarks(null, ""))
+                `when`(it.submitDeadlines).thenReturn(SubmitDeadlines(null, ""))
             }
         val transactionReader: SlipstreamTransactionReader = mock(SlipstreamTransactionReader::class.java)
 

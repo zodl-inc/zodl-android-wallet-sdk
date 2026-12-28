@@ -244,13 +244,7 @@ internal class TransactionEncoderImpl(
                     ?: TransactionEncoderException.TransactionNotCreatedException(it)
             }
 
-        val txs =
-            transactionIds.map { transactionId ->
-                repository.findEncodedTransactionByTxId(transactionId)
-                    ?: throw TransactionEncoderException.TransactionNotFoundException(transactionId)
-            }
-
-        return txs
+        return transactionIds.map { readStoredTransaction(it) }
     }
 
     override suspend fun createPcztFromProposal(
@@ -341,9 +335,22 @@ internal class TransactionEncoderImpl(
                 throw PcztException.ExtractAndStoreTxFromPcztException(it.message, it.cause)
             }
 
-        return repository.findEncodedTransactionByTxId(txId)
-            ?: throw TransactionEncoderException.TransactionNotFoundException(txId)
+        return readStoredTransaction(txId)
     }
+
+    /**
+     * Reads back a transaction the backend has just stored. Every failure is a
+     * [TransactionEncoderException.TransactionNotFoundException], which tells the caller that the transaction may be
+     * in the wallet (see [SubmitDeadlines.guardingCreation]).
+     */
+    private suspend fun readStoredTransaction(txId: FirstClassByteArray): EncodedTransaction =
+        runCatching {
+            repository.findEncodedTransactionByTxId(txId)
+        }.getOrElse {
+            if (it is CancellationException) throw it
+            Twig.error(it) { "Caught exception while reading back a stored transaction." }
+            throw TransactionEncoderException.TransactionNotFoundException(txId, it)
+        } ?: throw TransactionEncoderException.TransactionNotFoundException(txId)
 
     /**
      * Utility function to help with validation.

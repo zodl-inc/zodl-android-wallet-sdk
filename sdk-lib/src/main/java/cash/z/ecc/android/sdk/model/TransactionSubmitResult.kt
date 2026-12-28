@@ -66,12 +66,23 @@ sealed class TransactionSubmitResult(
         val isExpired: Boolean
             get() = !grpcError && code == CODE_EXPIRED
 
+        /**
+         * True when the SDK itself refused to submit the transaction because its submit deadline
+         * ([cash.z.ecc.android.sdk.Broadcaster.createProposedTransactions]) is near or past. This attempt sent
+         * nothing, and the SDK does not send the transaction again. An earlier attempt may have reached a server.
+         */
+        val isSubmitDeadlinePassed: Boolean
+            get() = !grpcError && code == CODE_SUBMIT_DEADLINE_PASSED
+
         companion object {
             /** The local code of a refusal for [isWrongConsensusBranch]. Not a code any server returns. */
             const val CODE_WRONG_CONSENSUS_BRANCH = -9101
 
             /** The local code of a refusal for [isExpired]. Not a code any server returns. */
             const val CODE_EXPIRED = -9102
+
+            /** The local code of a refusal for [isSubmitDeadlinePassed]. Not a code any server returns. */
+            const val CODE_SUBMIT_DEADLINE_PASSED = -9103
         }
     }
 

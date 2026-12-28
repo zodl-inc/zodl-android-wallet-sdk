@@ -17,6 +17,12 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   intervals of the stop (120 s at the 75 s block spacing), and `false` again after a restart that follows a longer
   stop, until the new run fetches the tip. With the lightwalletd processor it turns `true` on the first fetch of
   the latest block height and stays `true`.
+- `Broadcaster.createProposedTransactions` and `Broadcaster.createTransactionFromPczt` take a `submitDeadline`, such as
+  the deadline of a swap quote. The SDK stores it with the transactions and never sends them, for the first time or
+  again, in the last 5 minutes before it or later, also after a restart. An attempt still running is cut off 3 minutes
+  before it and returned as a transport failure. The default, `null`, sets no deadline and changes nothing.
+- `TransactionSubmitResult.Failure.isSubmitDeadlinePassed` (`CODE_SUBMIT_DEADLINE_PASSED`): the SDK refused to submit
+  the transaction because its submit deadline is near or past. The transaction is not reported as rejected for it.
 - `OrchardMigrationSdk.lockRemainingBalance(source)`: locks what a migration leaves behind in Orchard or, newly, in
   Sapling, notes still confirming included, so sends, shielding and later migrations leave it out. The wallet's own
   change from a transaction not yet mined is not locked. The lock never expires and touches no other pool. Locking
@@ -28,7 +34,11 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Other implementations keep compiling; by default it throws `UnsupportedOperationException`.
 
 ### Changed
+- `Broadcaster.createProposedTransactions` and `Broadcaster.createTransactionFromPczt` have a new last parameter,
+  `submitDeadline`: any implementer or test fake must add it. Callers need no change.
 - `Synchronizer` declares `isChainTipFresh`: any implementer or test fake must now provide it.
+- `TransactionEncoderException.TransactionNotFoundException` can now carry a `cause`, when reading back the
+  transaction just stored fails.
 - `OrchardMigrationSdk.lockRemainingOrchardBalance()` no longer fails when some Orchard notes are already locked by
   something else, such as a proposal or a migration transfer that is already proved: it locks the other notes and leaves
   those as they are. It now fails with a `RuntimeException`, and locks nothing, while a migration run still has
@@ -53,11 +63,12 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   network that blocks Tor); the next use tries again. Before, it waited for as long as the network blocked Tor.
 - `SlipstreamSynchronizer`: a transaction that was created through `Broadcaster` but never submitted, for example
   because the app was killed in between, is now reliably sent by the SDK while the wallet is open, also after an app
-  restart. It goes to the synchronizer's default endpoint. Before, this needed 5 minutes of unbroken `SYNCED`, so it
-  almost never happened, and the documentation of `Broadcaster` said that it never does. `SdkSynchronizer` (the
-  lightwalletd engine) still waits for the caller to submit the transaction. Callers of
-  `Broadcaster.createProposedTransactions` and `Broadcaster.createTransactionFromPczt` must create a transaction only
-  once the user has confirmed the payment, and submit it right away: creating it is the commitment to send it.
+  restart, unless its submit deadline is near or past (see Added). It goes to the synchronizer's default endpoint.
+  Before, this needed 5 minutes of unbroken `SYNCED`, so it almost never happened, and the documentation of
+  `Broadcaster` said that it never does. `SdkSynchronizer` (the lightwalletd engine) still waits for the caller to
+  submit the transaction. Callers of `Broadcaster.createProposedTransactions` and
+  `Broadcaster.createTransactionFromPczt` must create a transaction only once the user has confirmed the payment, and
+  submit it right away: creating it is the commitment to send it.
 
 ### Fixed
 - `SeedPhrase` now accepts 12- and 18-word recovery phrases as well as 24-word phrases.
@@ -79,9 +90,10 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `SlipstreamSynchronizer`: a transaction whose submission failed was almost never sent again while the wallet was
   open, because every new block delayed the retry. It is now sent again after about 15 s, then after growing delays of
   up to about 5 minutes. Once a server has accepted it, it is sent again only about every 5 minutes. This ends when it
-  is mined, expires, or is refused for good. `onForeground` brings the next retry forward, unless a server has already
-  accepted the transaction. A transaction that was created but never submitted is first sent after about 1 minute,
-  which `onForeground` does not shorten (see also Changed). No retry starts during a migration pause or a `syncBurst`.
+  is mined, expires, is refused for good, or gets too close to its submit deadline (see Added). `onForeground` brings
+  the next retry forward, unless a server has already accepted the transaction. A transaction that was created but
+  never submitted is first sent after about 1 minute, which `onForeground` does not shorten (see also Changed). No
+  retry starts during a migration pause or a `syncBurst`.
 
 ## [9.1.0] - 2026-12-22
 

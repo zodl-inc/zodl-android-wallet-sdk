@@ -9,9 +9,11 @@ import cash.z.ecc.android.sdk.ext.fromHex
 import cash.z.ecc.android.sdk.ext.toHex
 import cash.z.ecc.android.sdk.internal.transaction.MigrationTransactionMarks
 import cash.z.ecc.android.sdk.internal.transaction.StoredRejection
+import cash.z.ecc.android.sdk.internal.transaction.SubmitDeadlines
 import cash.z.ecc.android.sdk.internal.transaction.isAcceptance
 import cash.z.ecc.android.sdk.internal.transaction.submitRejectionVerdict
 import cash.z.ecc.android.sdk.internal.transaction.toSubmitRejection
+import cash.z.ecc.android.sdk.internal.transaction.withoutDeadlineRefusal
 import cash.z.ecc.android.sdk.model.FirstClassByteArray
 import cash.z.ecc.android.sdk.model.SubmitRejection
 import cash.z.ecc.android.sdk.model.TransactionId
@@ -101,7 +103,9 @@ internal class SubmitPlanStore(
      */
     val migrationMarks: MigrationTransactionMarks = MigrationTransactionMarks(null, ""),
     /** Milliseconds of a monotonic clock that counts sleep, for [SubmissionState.lastEndedAt]. */
-    private val now: () -> Long = { SystemClock.elapsedRealtime() }
+    private val now: () -> Long = { SystemClock.elapsedRealtime() },
+    /** The submit deadlines of the wallet's transactions. In memory by default (tests). */
+    val submitDeadlines: SubmitDeadlines = SubmitDeadlines(null, "")
 ) {
     /**
      * What each endpoint last answered for each transaction in this process; see [recordSubmitOutcome].
@@ -186,7 +190,7 @@ internal class SubmitPlanStore(
     }
 
     /**
-     * Records [result], [endpoint]'s answer when [txId] was submitted to it, adding [endpoint] to the
+     * Records [answer], which [endpoint] gave when [txId] was submitted to it, adding [endpoint] to the
      * transaction's endpoints, and stores or clears the transaction's rejection by the same rule as
      * `sdk-lib`'s `PendingSubmitPlanStore` (see `submitRejectionVerdict`): rejected only once every
      * endpoint gave an explicit server answer, none accepted and every one refused for good.
@@ -196,15 +200,17 @@ internal class SubmitPlanStore(
      * either keeps the transaction pending, so it is resubmitted. A migration ([markMigration]) is
      * never rejected. An acceptance (a success, or an answer that the server already holds the transaction) is
      * persisted with the endpoint that gave it: a transaction an
-     * endpoint accepted, in this process or an earlier one, is never rejected.
+     * endpoint accepted, in this process or an earlier one, is never rejected. A refusal because of the submit
+     * deadline is not the endpoint's answer.
      */
     @Synchronized
     fun recordSubmitOutcome(
         txId: FirstClassByteArray,
         endpoint: LightWalletEndpoint,
-        result: TransactionSubmitResult,
+        answer: TransactionSubmitResult,
         isMigrationOrigin: Boolean = false
     ) {
+        val result = answer.withoutDeadlineRefusal()
         recordSubmitEndpoint(txId, endpoint)
         val key = txId.byteArray.toHex()
         val answers = outcomes.getOrPut(key) { mutableMapOf() }
@@ -280,10 +286,13 @@ internal class SubmitPlanStore(
     /**
      * [retainRejections], then forgets the shared [migrationMarks] nothing else erases once they are old
      * ([MigrationTransactionMarks.pruneStale]). Leaving the resubmission candidates does not forget a mark:
-     * migration transactions are not candidates, so they leave while still pending.
+     * migration transactions are not candidates, so they leave while still pending. A submit deadline is
+     * forgotten only a day after it has passed ([SubmitDeadlines.retain]), because a transaction can become a
+     * candidate again.
      */
     suspend fun retainTransactions(retained: Set<FirstClassByteArray>) {
         retainRejections(retained)
+        submitDeadlines.retain { it in retained }
         migrationMarks.pruneStale(plannedTransactions().mapTo(mutableSetOf(), migrationMarks::transactionKey))
     }
 
@@ -330,6 +339,7 @@ internal class SubmitPlanStore(
      */
     @Synchronized
     fun beginRetentionScan() {
+        submitDeadlines.beginRetentionScan()
         retentionScope =
             preferences.all.keys
                 .mapNotNull { key ->
@@ -351,6 +361,21 @@ internal class SubmitPlanStore(
                 val rejection = (value as? String)?.let(::decodeRejection)?.toSubmitRejection()
                 if (transactionId == null || rejection == null) null else transactionId to rejection
             }.toMap()
+
+    /**
+     * Whether the resubmission candidate [txId] must not be sent any more because of its submit deadline, also
+     * when that cannot be determined.
+     */
+    suspend fun isPastSubmitLimit(txId: FirstClassByteArray): Boolean =
+        submitDeadlines.isCandidateBlocked(txId) { isRecorded(txId) }
+
+    /** Whether this store or the migration marks know [txId] at all. */
+    suspend fun isRecorded(txId: FirstClassByteArray): Boolean {
+        val key = txId.byteArray.toHex()
+        return preferences.contains(key) ||
+            TRANSACTION_FACT_PREFIXES.any { preferences.contains(it + key) } ||
+            migrationMarks.isMigrationTransaction(txId)
+    }
 
     fun markAwaitingSubmission(txId: FirstClassByteArray) {
         val key = txId.byteArray.toHex()

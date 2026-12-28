@@ -4,6 +4,8 @@ package com.zodl.slipstream.internal.spend
 
 import cash.z.ecc.android.sdk.Synchronizer
 import cash.z.ecc.android.sdk.internal.Twig
+import cash.z.ecc.android.sdk.internal.transaction.SubmitDeadline
+import cash.z.ecc.android.sdk.internal.transaction.isSubmitDeadlineRefusal
 import cash.z.ecc.android.sdk.model.FirstClassByteArray
 import cash.z.ecc.android.sdk.model.TransactionSubmitResult
 import co.electriccoin.lightwallet.client.model.LightWalletEndpoint
@@ -48,6 +50,8 @@ internal fun isEligibleForResubmission(
  *   normally submits a transaction itself right after creating it;
  * - accepted by an endpoint: every [ACCEPTED_RETRY_MS].
  *
+ * A transaction past its submit limit ([isPastSubmitLimit]) is not sent, accepted or not.
+ *
  * Retries are sent during a scan, a read of the candidates at most every [SCAN_INTERVAL_MS], so one
  * can be sent that much later than its schedule says. [onTick] must not run concurrently with itself;
  * [retrySoon] may be called from any thread.
@@ -81,7 +85,12 @@ internal class ResubmissionTicker(
      * what was known before the scan: a transaction created while it runs is not a candidate yet, and
      * keeps its marks. Production: [SubmitPlanStore.beginRetentionScan].
      */
-    private val beforeScan: () -> Unit = {}
+    private val beforeScan: () -> Unit = {},
+    /**
+     * Whether a candidate must not be sent any more because of its submit deadline. It still counts as a candidate
+     * for [retainRejections]. Production: [SubmitPlanStore.isPastSubmitLimit].
+     */
+    private val isPastSubmitLimit: suspend (ResubmissionCandidate) -> Boolean = { false }
 ) {
     private val schedules = mutableMapOf<FirstClassByteArray, Schedule>()
     private val retrySoonRequested = AtomicBoolean(false)
@@ -171,6 +180,7 @@ internal class ResubmissionTicker(
     private suspend fun resubmitIfDue(candidate: ResubmissionCandidate): Boolean {
         val schedule = schedules.getValue(candidate.key())
         if (schedule.nextAt > now() || submissionState(candidate).isInFlight || isRejected(candidate)) return false
+        if (isPastSubmitLimit(candidate)) return false
         schedule.attempts++
         schedule.recordAttempt()
         resubmit(candidate)
@@ -237,20 +247,22 @@ internal class ResubmissionTicker(
  * none), until one accepts it, recording each endpoint's answer in [planStore] as `sdk-lib`'s
  * `SubmitPlanExecutor` does: a transaction submitted to several endpoints can only become rejected
  * once every one of them answered explicitly, so each must be asked again. A submission that throws
- * is recorded as unanswered and the next endpoint is tried; a cancellation is rethrown.
+ * is recorded as unanswered and the next endpoint is tried; a cancellation is rethrown. [submit] gets the
+ * transaction's submit deadline, and once that is near no endpoint is tried any more.
  */
 @Suppress("TooGenericExceptionCaught")
 internal suspend fun resubmitToPlanEndpoints(
     planStore: SubmitPlanStore,
     txId: FirstClassByteArray,
     defaultEndpoint: LightWalletEndpoint,
-    submit: suspend (LightWalletEndpoint) -> TransactionSubmitResult
+    submit: suspend (LightWalletEndpoint, SubmitDeadline?) -> TransactionSubmitResult
 ) {
+    val submitDeadline = planStore.submitDeadlines.deadlineOfCandidate(txId, planStore.isRecorded(txId))
     for (endpoint in planStore.endpointsFor(txId).ifEmpty { listOf(defaultEndpoint) }) {
         planStore.recordSubmitStarted(txId, endpoint)
         val result =
             try {
-                submit(endpoint)
+                submit(endpoint, submitDeadline)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -258,6 +270,6 @@ internal suspend fun resubmitToPlanEndpoints(
                 TransactionSubmitResult.NotAttempted(txId)
             }
         planStore.recordAnswer(txId, endpoint, result)
-        if (result is TransactionSubmitResult.Success) break
+        if (result is TransactionSubmitResult.Success || result.isSubmitDeadlineRefusal()) break
     }
 }

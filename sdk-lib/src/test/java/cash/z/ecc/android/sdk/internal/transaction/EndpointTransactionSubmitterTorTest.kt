@@ -108,6 +108,7 @@ class EndpointTransactionSubmitterTorTest {
                 sdkFlags = SdkFlags(isTorEnabled = false, isExchangeRateEnabled = false),
                 network = ZcashNetwork.Testnet,
                 requiresTor = { throw IllegalStateException("unreadable") },
+                submitDeadline = { null },
                 walletTip = { null }
             )
 
@@ -148,6 +149,7 @@ class EndpointTransactionSubmitterTorTest {
         sdkFlags = SdkFlags(isTorEnabled = false, isExchangeRateEnabled = false),
         network = ZcashNetwork.Testnet,
         requiresTor = { requiresTor },
+        submitDeadline = { null },
         walletTip = { null }
     )
 }

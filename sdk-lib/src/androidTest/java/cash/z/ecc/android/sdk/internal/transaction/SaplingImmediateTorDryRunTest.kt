@@ -276,6 +276,7 @@ class SaplingImmediateTorDryRunTest {
                     sdkFlags = flags(globalTor),
                     network = ZcashNetwork.Testnet,
                     requiresTor = store.migrationMarks::requiresTor,
+                    submitDeadline = store.submitDeadlines::deadlineOf,
                     walletTip = { null }
                 ),
             pendingSubmitPlanStore = store

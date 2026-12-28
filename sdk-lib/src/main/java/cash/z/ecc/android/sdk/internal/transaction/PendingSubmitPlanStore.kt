@@ -22,13 +22,16 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlin.coroutines.cancellation.CancellationException
+import kotlin.time.Instant
 
 @Suppress("TooManyFunctions")
 internal class PendingSubmitPlanStore(
     private val preferenceProvider: PreferenceProvider? = null,
     private val namespace: String = DEFAULT_NAMESPACE,
     /** The wallet's migration transactions: never rejected. Shared, through the preferences, with the migration SDK. */
-    val migrationMarks: MigrationTransactionMarks = MigrationTransactionMarks(preferenceProvider, namespace)
+    val migrationMarks: MigrationTransactionMarks = MigrationTransactionMarks(preferenceProvider, namespace),
+    /** The submit deadlines of the wallet's transactions. */
+    val submitDeadlines: SubmitDeadlines = SubmitDeadlines(preferenceProvider, namespace)
 ) {
     private val mutex = Mutex()
     private val namespacePrefix = namespace.takeIf { it.isNotBlank() }?.let { "$it:" }.orEmpty()
@@ -60,20 +63,30 @@ internal class PendingSubmitPlanStore(
      * they are marked, with its Tor requirement (see [MigrationTransactionMarks.markTransactionsOf]).
      * If the requirement cannot be read, or the creation intent cannot be persisted, nothing is created (see
      * [MigrationTransactionMarks.guardingCreation]).
+     * @param submitDeadline The deadline persisted for the transactions (see [SubmitDeadlines.guardingCreation]).
      */
     suspend fun createAndMarkAwaitingSubmitPlan(
         isMigration: Boolean = false,
         migrationProposal: Proposal? = null,
+        submitDeadline: Instant? = null,
         createTransactions: suspend () -> List<CreatedTransaction>
     ): List<CreatedTransaction> =
         mutex.withLock {
             loadFromPreferencesIfNeeded()
+            val createWithDeadline =
+                suspend {
+                    submitDeadlines.guardingCreation(
+                        deadline = submitDeadline,
+                        txIds = { created -> created.map { it.txId } },
+                        create = createTransactions
+                    )
+                }
             val transactions =
                 if (migrationProposal == null) {
-                    createTransactions()
+                    createWithDeadline()
                 } else {
                     migrationMarks.guardingCreation(migrationProposal) {
-                        createTransactions().also { created ->
+                        createWithDeadline().also { created ->
                             migrationMarks.markTransactionsOf(migrationProposal, created.map { it.txId })
                         }
                     }
@@ -261,15 +274,17 @@ internal class PendingSubmitPlanStore(
         }
 
     /**
-     * Records [result] for [endpoint] and redraws the transaction's verdict (see
-     * [recordSubmitOutcome]). Returns whether the stored verdict changed. Must hold [mutex].
+     * Records [answer] for [endpoint] and redraws the transaction's verdict (see
+     * [recordSubmitOutcome]). A refusal for the submit deadline is not the endpoint's answer. Returns whether the
+     * stored verdict changed. Must hold [mutex].
      */
     private fun recordOutcomeLocked(
         transactionId: String,
         endpoint: LightWalletEndpoint,
-        result: TransactionSubmitResult,
+        answer: TransactionSubmitResult,
         isMigration: Boolean
     ): Boolean {
+        val result = answer.withoutDeadlineRefusal()
         val outcomes = outcomesByTransactionId.getOrPut(transactionId) { mutableMapOf() }
         outcomes[endpoint] = result
         var acceptanceChanged = false
@@ -302,6 +317,15 @@ internal class PendingSubmitPlanStore(
         return changed || acceptanceChanged
     }
 
+    /**
+     * Whether the resubmission candidate [txId] must not be sent any more because of its submit deadline, also
+     * when that cannot be determined. A migration is sent without a plan here, so its mark counts as a record of it.
+     */
+    suspend fun isPastSubmitLimit(txId: FirstClassByteArray): Boolean =
+        submitDeadlines.isCandidateBlocked(txId) {
+            getSubmitPlan(txId) != null || migrationMarks.isMigrationTransaction(txId)
+        }
+
     private fun publishRejections() {
         rejectedKeys.value = rejectionsByTransactionId.filterKeys { ownsKey(it) }
     }
@@ -319,10 +343,13 @@ internal class PendingSubmitPlanStore(
     ): List<T> =
         mutex.withLock {
             loadFromPreferencesIfNeeded()
+            submitDeadlines.beginRetentionScan()
             loadTransactions().also { transactions ->
                 val txIds = transactions.map(transactionId)
                 requireTorAfterUnresolvedCreation(txIds)
                 retainLoadedPlansFor(txIds, retainMissing)
+                val candidates = txIds.toSet()
+                submitDeadlines.retain { it in candidates || retainMissing(it) }
             }
         }
 
@@ -528,6 +555,7 @@ internal class PendingSubmitPlanStore(
         ) {
             require(namespace.isNotBlank()) { "Refusing to erase every namespace" }
             MigrationTransactionMarks.eraseNamespace(preferenceProvider, namespace)
+            SubmitDeadlines.eraseNamespace(preferenceProvider, namespace)
             val prefix = "$namespace:"
             sharedPreferenceMutex.withLock {
                 preferenceProvider.eraseKeysWithPrefix(

@@ -86,7 +86,7 @@ class SlipstreamMigrationTorRouteTest {
             assertEquals(1, restarted.migrationTorStarts.get())
             // The route the background resubmission takes.
             val resubmitted =
-                restarted.torRouting.submit(endpoint, transaction.raw, txId) {
+                restarted.torRouting.submit(endpoint, transaction.raw, txId, null) {
                     fail("a migration that requires Tor must not take the ordinary route")
                 }
             assertTorFailure(resubmitted)
@@ -109,7 +109,7 @@ class SlipstreamMigrationTorRouteTest {
             val off = Wallet()
             val success = TransactionSubmitResult.Success(txId)
             // With Tor off the ordinary route would reach for the network, so it is stood in for here.
-            assertEquals(success, off.torRouting.submit(endpoint, transaction.raw, txId) { success })
+            assertEquals(success, off.torRouting.submit(endpoint, transaction.raw, txId, null) { success })
             assertEquals(0, off.migrationTorStarts.get())
 
             val on = Wallet(isTorEnabled = true)
