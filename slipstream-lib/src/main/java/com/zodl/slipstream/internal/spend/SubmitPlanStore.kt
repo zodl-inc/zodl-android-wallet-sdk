@@ -286,8 +286,9 @@ internal class SubmitPlanStore(
     /**
      * [retainRejections], then forgets the shared [migrationMarks] nothing else erases once they are old
      * ([MigrationTransactionMarks.pruneStale]). Leaving the resubmission candidates does not forget a mark:
-     * migration transactions are not candidates, so they leave while still pending. The submit deadline of a
-     * transaction is forgotten once it is not a candidate.
+     * migration transactions are not candidates, so they leave while still pending. A submit deadline is
+     * forgotten only a day after it has passed ([SubmitDeadlines.retain]), because a transaction can become a
+     * candidate again.
      */
     suspend fun retainTransactions(retained: Set<FirstClassByteArray>) {
         retainRejections(retained)

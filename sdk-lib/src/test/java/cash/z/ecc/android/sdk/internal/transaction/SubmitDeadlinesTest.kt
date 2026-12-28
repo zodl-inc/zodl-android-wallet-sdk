@@ -228,6 +228,7 @@ class SubmitDeadlinesTest {
         runBlocking<Unit> {
             create(txId(1), txId(2))
             deadlines(OTHER_NAMESPACE).guardingCreation(DEADLINE, txIds = { it }) { listOf(txId(3)) }
+            clock = LONG_AFTER_DEADLINE
 
             deadlines().retain { it == txId(1) }
 
@@ -237,9 +238,43 @@ class SubmitDeadlinesTest {
         }
 
     @Test
+    fun the_deadline_of_a_transaction_that_is_no_candidate_is_kept_for_a_day_after_it() =
+        runBlocking<Unit> {
+            create(txId(1), txId(2))
+            clock = DEADLINE + 24.hours
+            var isAsked = false
+            deadlines().retain {
+                isAsked = true
+                false
+            }
+            assertEquals(2, storedEntries(TRANSACTIONS))
+            assertFalse(isAsked, "a deadline that is not old is kept without looking for its transaction")
+
+            clock = LONG_AFTER_DEADLINE
+            deadlines().retain { it == txId(1) }
+            assertNotNull(deadlines().deadlineOf(txId(1)), "a candidate keeps its deadline")
+            assertNull(deadlines().deadlineOf(txId(2)))
+        }
+
+    @Test
+    fun housekeeping_keeps_a_deadline_that_cannot_be_decoded() =
+        runBlocking<Unit> {
+            create(txId(1))
+            val key = txId(1).byteArray.toHexReversed()
+            val stored = assertNotNull(preferences.getString(TRANSACTIONS))
+            preferences.putString(TRANSACTIONS, stored.replace(Regex("$key=.*"), "$key=soon"))
+            clock = LONG_AFTER_DEADLINE
+
+            deadlines().retain { false }
+
+            assertTrue(assertNotNull(deadlines().deadlineOf(txId(1))).isPastLimit)
+        }
+
+    @Test
     fun housekeeping_that_fails_forgets_nothing() =
         runBlocking<Unit> {
             create(txId(1), txId(2))
+            clock = LONG_AFTER_DEADLINE
 
             deadlines().retain { error("wallet store unavailable") }
 
@@ -250,6 +285,7 @@ class SubmitDeadlinesTest {
     fun housekeeping_keeps_a_transaction_created_after_the_candidates_were_read() =
         runBlocking<Unit> {
             val deadlines = deadlines()
+            clock = LONG_AFTER_DEADLINE
             deadlines.beginRetentionScan()
             deadlines.guardingCreation(DEADLINE, txIds = { it }) { listOf(txId(1)) }
             deadlines.retain { false }
@@ -344,6 +380,7 @@ class SubmitDeadlinesTest {
     private companion object {
         val START = Instant.parse("2026-12-28T10:00:00Z")
         val DEADLINE = START + 1.hours
+        val LONG_AFTER_DEADLINE = DEADLINE + 24.hours + 1.milliseconds
         const val NAMESPACE = "1_main"
         const val OTHER_NAMESPACE = "1_other"
         val TRANSACTIONS = EncryptedPreferenceKeys.SUBMIT_DEADLINES.key

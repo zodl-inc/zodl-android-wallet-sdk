@@ -1,8 +1,11 @@
 package com.zodl.slipstream.internal.spend
 
+import cash.z.ecc.android.sdk.Synchronizer
 import cash.z.ecc.android.sdk.fixture.AccountFixture
 import cash.z.ecc.android.sdk.internal.Backend
 import cash.z.ecc.android.sdk.internal.model.ProposalUnsafe
+import cash.z.ecc.android.sdk.internal.storage.preference.api.PreferenceProvider
+import cash.z.ecc.android.sdk.internal.storage.preference.model.entry.PreferenceKey
 import cash.z.ecc.android.sdk.internal.transaction.MigrationTransactionMarks
 import cash.z.ecc.android.sdk.internal.transaction.SubmitDeadlines
 import cash.z.ecc.android.sdk.model.CreatedTransaction
@@ -18,6 +21,8 @@ import co.electriccoin.lightwallet.client.CombinedWalletClient
 import co.electriccoin.lightwallet.client.model.LightWalletEndpoint
 import com.zodl.slipstream.internal.SlipstreamEngine
 import com.zodl.slipstream.internal.db.SlipstreamTransactionReader
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
@@ -71,9 +76,11 @@ class SlipstreamSubmitDeadlineTest {
             )
             assertNotNull(deadlines.deadlineOf(TX_ID))
 
+            clock = LONG_AFTER_DEADLINE
             deadlines.beginRetentionScan()
             deadlines.retain { false }
             assertNull(deadlines.deadlineOf(TX_ID))
+            clock = DEADLINE - 1.hours
             `when`(backend.extractAndStoreTxFromPczt(byteArrayOf(1), byteArrayOf(2))).thenReturn(TX_ID.byteArray)
             broadcaster().createTransactionFromPczt(Pczt(byteArrayOf(1)), Pczt(byteArrayOf(2)), DEADLINE)
             assertNotNull(deadlines.deadlineOf(TX_ID))
@@ -228,17 +235,68 @@ class SlipstreamSubmitDeadlineTest {
         }
 
     @Test
-    fun the_housekeeping_forgets_the_deadline_with_the_candidate() =
+    fun the_housekeeping_forgets_only_an_old_deadline_of_a_transaction_that_is_no_candidate() =
         runBlocking<Unit> {
             storeDeadline()
 
+            clock = LONG_AFTER_DEADLINE - 1.milliseconds
             planStore.beginRetentionScan()
+            planStore.retainTransactions(emptySet())
+            assertNotNull(deadlines.deadlineOf(TX_ID))
+            clock = LONG_AFTER_DEADLINE
             planStore.retainTransactions(setOf(TX_ID))
             assertNotNull(deadlines.deadlineOf(TX_ID))
-            planStore.beginRetentionScan()
             planStore.retainTransactions(emptySet())
             assertNull(deadlines.deadlineOf(TX_ID))
         }
+
+    @Test
+    fun a_transaction_that_is_a_candidate_again_is_not_sent_past_its_deadline_also_after_a_restart() =
+        runBlocking<Unit> {
+            val planPreferences = SubmitPlanStoreRejectionTest.InMemoryPreferences()
+            val sharedPreferences = FakePreferenceProvider()
+
+            fun newStore() =
+                SubmitPlanStore(
+                    planPreferences,
+                    now = { 0L },
+                    submitDeadlines = SubmitDeadlines(sharedPreferences, "1_main") { clock }
+                )
+
+            val store = newStore()
+            store.submitDeadlines.guardingCreation(DEADLINE, txIds = { it }) { listOf(TX_ID) }
+            store.recordAnswer(TX_ID, ENDPOINT, unanswered)
+            assertEquals(1, resubmissions(store))
+
+            store.beginRetentionScan()
+            store.retainTransactions(emptySet())
+            clock = DEADLINE
+
+            listOf(store, newStore()).forEach {
+                assertTrue(it.isPastSubmitLimit(TX_ID))
+                assertEquals(0, resubmissions(it))
+            }
+        }
+
+    /** How often [TX_ID], a candidate, is sent once its first retry is due. */
+    private suspend fun resubmissions(store: SubmitPlanStore): Int {
+        var elapsed = 0L
+        var sent = 0
+        val ticker =
+            ResubmissionTicker(
+                findCandidates = { listOf(ResubmissionCandidate(TX_ID.byteArray, RAW.byteArray)) },
+                resubmit = { sent++ },
+                notifyTxChange = {},
+                submissionState = { store.submissionState(TX_ID) },
+                now = { elapsed },
+                random = { 0.0 },
+                isPastSubmitLimit = { store.isPastSubmitLimit(TX_ID) }
+            )
+        ticker.onTick(Synchronizer.Status.SYNCED, chainTip = 100)
+        elapsed = ResubmissionTicker.FIRST_RETRY_MS
+        ticker.onTick(Synchronizer.Status.SYNCED, chainTip = 100)
+        return sent
+    }
 
     private suspend fun storeDeadline() {
         deadlines.guardingCreation(DEADLINE, txIds = { it }) { listOf(TX_ID) }
@@ -276,8 +334,31 @@ class SlipstreamSubmitDeadlineTest {
         assertTrue(result is TransactionSubmitResult.Failure && result.isSubmitDeadlinePassed, "was $result")
     }
 
+    private class FakePreferenceProvider : PreferenceProvider {
+        private val values = mutableMapOf<String, String?>()
+
+        override suspend fun hasKey(key: PreferenceKey): Boolean = values.containsKey(key.key)
+
+        override suspend fun putString(
+            key: PreferenceKey,
+            value: String?
+        ) {
+            values[key.key] = value
+        }
+
+        override suspend fun getString(key: PreferenceKey): String? = values[key.key]
+
+        override fun observe(key: PreferenceKey): Flow<Unit> = emptyFlow()
+
+        override suspend fun clearPreferences(): Boolean {
+            values.clear()
+            return true
+        }
+    }
+
     private companion object {
         val DEADLINE = Instant.parse("2026-12-28T10:00:00Z")
+        val LONG_AFTER_DEADLINE = DEADLINE + 24.hours + 1.milliseconds
         val TX_ID = FirstClassByteArray(byteArrayOf(1, 2, 3))
         val RAW = FirstClassByteArray(byteArrayOf(9, 9, 9))
         val SEED = byteArrayOf(5, 6, 7, 8)

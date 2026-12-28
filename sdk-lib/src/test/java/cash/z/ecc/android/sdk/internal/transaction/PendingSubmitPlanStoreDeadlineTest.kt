@@ -16,6 +16,7 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.hours
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Instant
 
 class PendingSubmitPlanStoreDeadlineTest {
@@ -83,9 +84,13 @@ class PendingSubmitPlanStoreDeadlineTest {
         }
 
     @Test
-    fun a_deadline_is_forgotten_with_its_candidate_and_kept_when_the_candidates_cannot_be_read() =
+    fun an_old_deadline_is_forgotten_with_its_candidate_and_kept_when_the_candidates_cannot_be_read() =
         runBlocking<Unit> {
             store.createAndMarkAwaitingSubmitPlan(submitDeadline = DEADLINE) { listOf(transaction) }
+            clock = DEADLINE + 24.hours
+            retain { emptyList() }
+            assertNotNull(store.submitDeadlines.deadlineOf(transaction.txId))
+            clock += 1.milliseconds
 
             assertFailsWith<IllegalStateException> { retain { error("wallet store unavailable") } }
             assertNotNull(store.submitDeadlines.deadlineOf(transaction.txId))

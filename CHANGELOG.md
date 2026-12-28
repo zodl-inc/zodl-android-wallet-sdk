@@ -37,6 +37,8 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `Broadcaster.createProposedTransactions` and `Broadcaster.createTransactionFromPczt` have a new last parameter,
   `submitDeadline`: any implementer or test fake must add it. Callers need no change.
 - `Synchronizer` declares `isChainTipFresh`: any implementer or test fake must now provide it.
+- `TransactionEncoderException.TransactionNotFoundException` can now carry a `cause`, when reading back the
+  transaction just stored fails.
 - `OrchardMigrationSdk.lockRemainingOrchardBalance()` no longer fails when some Orchard notes are already locked by
   something else, such as a proposal or a migration transfer that is already proved: it locks the other notes and leaves
   those as they are. It now fails with a `RuntimeException`, and locks nothing, while a migration run still has

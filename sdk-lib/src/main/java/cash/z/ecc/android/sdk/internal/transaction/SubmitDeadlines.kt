@@ -55,7 +55,7 @@ internal class SubmitDeadline(
  * The native code stores a transaction before its id is known here, so a creation with a deadline persists a marker
  * first ([guardingCreation]). A marker that was never removed (the process was killed, or the creation was cancelled)
  * gives its deadline to every resubmission candidate no submit plan knows ([deadlineOfCandidate]), for
- * [MAX_MARKER_AGE].
+ * [MAX_AGE_AFTER_DEADLINE].
  *
  * It fails closed: a write that does not reach the disk is thrown, a stored deadline that cannot be decoded counts as
  * long past, and when the stored text cannot be read at all the lookups throw.
@@ -159,19 +159,23 @@ internal class SubmitDeadlines(
     fun beginRetentionScan() = recordedSinceScan.clear()
 
     /**
-     * Forgets the deadlines of the transactions that are not candidates for resubmission any more ([isCandidate]), and
-     * the markers older than [MAX_MARKER_AGE]. A failure forgets nothing more and is only logged.
+     * Forgets the deadlines and the markers older than [MAX_AGE_AFTER_DEADLINE], but keeps the deadline of a
+     * transaction that is still a candidate for resubmission ([isCandidate]). Not being a candidate is not enough to
+     * forget a deadline, because the transaction can become one again, for example after a reorg. A deadline that
+     * cannot be decoded has no known age, so it is kept. A failure forgets nothing more and is only logged.
      */
     @Suppress("TooGenericExceptionCaught")
     suspend fun retain(isCandidate: suspend (FirstClassByteArray) -> Boolean) {
         try {
-            val stored = mutex.withLock { read(TRANSACTIONS).keys }
+            val cutoff = now() - MAX_AGE_AFTER_DEADLINE
+            val stored = mutex.withLock { read(TRANSACTIONS) }
             val stale =
                 stored
-                    .filter { it.startsWith(namespacePrefix) && it !in recordedSinceScan }
+                    .filterKeys { it.startsWith(namespacePrefix) && it !in recordedSinceScan }
+                    .filterValues { value -> decodeOrNull(value)?.let { it < cutoff } == true }
+                    .keys
                     .filter { key -> key.toTxIdOrNull()?.let { !isCandidate(it) } == true }
             update(TRANSACTIONS) { it - stale.toSet() }
-            val cutoff = now() - MAX_MARKER_AGE
             update(CREATIONS) { markers ->
                 markers.filterNot { (marker, value) ->
                     marker.startsWith(namespacePrefix) && marker !in activeCreations && lastRelevantAt(value) < cutoff
@@ -233,10 +237,10 @@ internal class SubmitDeadlines(
 
     companion object {
         /**
-         * How long a marker is kept after its deadline and its creation: far beyond the expiry of the transactions
-         * it stands for.
+         * How long a deadline is kept after it has passed, and a marker after its deadline and its creation: far
+         * beyond the expiry of the transactions they stand for.
          */
-        internal val MAX_MARKER_AGE = 24.hours
+        internal val MAX_AGE_AFTER_DEADLINE = 24.hours
 
         private val TRANSACTIONS = EncryptedPreferenceKeys.SUBMIT_DEADLINES.key
         private val CREATIONS = EncryptedPreferenceKeys.SUBMIT_DEADLINE_CREATIONS.key
@@ -268,8 +272,10 @@ internal class SubmitDeadlines(
 
         private fun encode(deadline: Instant): String = deadline.toEpochMilliseconds().toString()
 
-        private fun decode(value: String): Instant =
-            value.toLongOrNull()?.let(Instant::fromEpochMilliseconds) ?: Instant.DISTANT_PAST
+        private fun decode(value: String): Instant = decodeOrNull(value) ?: Instant.DISTANT_PAST
+
+        private fun decodeOrNull(value: String): Instant? =
+            value.toLongOrNull()?.let(Instant::fromEpochMilliseconds)
 
         private fun encodeMarker(
             recordedAt: Instant,
