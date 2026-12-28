@@ -4,6 +4,7 @@ package com.zodl.slipstream.internal.spend
 
 import cash.z.ecc.android.sdk.Broadcaster
 import cash.z.ecc.android.sdk.exception.TorUnavailableException
+import cash.z.ecc.android.sdk.exception.TransactionEncoderException
 import cash.z.ecc.android.sdk.internal.Backend
 import cash.z.ecc.android.sdk.internal.ext.asSeedSpendException
 import cash.z.ecc.android.sdk.internal.ext.clearContents
@@ -26,6 +27,8 @@ import com.zodl.slipstream.internal.SlipstreamEngine
 import com.zodl.slipstream.internal.db.SlipstreamTransactionReader
 import io.ktor.client.HttpClient
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.time.Instant
@@ -93,51 +96,60 @@ internal class SlipstreamBroadcaster(
             proposal,
             if (requiresTor) ensureSaplingParamsOverTor else ensureSaplingParams
         )
-        val txIds =
-            torRouting.creating {
-                planStore.migrationMarks.guardingCreation(proposal) {
-                    planStore.submitDeadlines
-                        .guardingCreation(submitDeadline, ::toTransactionIds) {
-                            val seedBytes = seed.byteArray.copyOf()
-                            try {
-                                backend.createProposedTransactions(
-                                    proposal.toUnsafe(),
-                                    account.accountUuid.value,
-                                    seedBytes,
-                                    discardOvk = ovkPolicy == OvkPolicy.Discard,
-                                    sizeBound = sizeBound.toBackendEncoding()
-                                )
-                            } catch (e: SeedSpendException) {
-                                throw e.asSeedSpendException() ?: e
-                            } finally {
-                                seedBytes.clearContents()
+        return reportingStoredTransactions { onStored ->
+            val txIds =
+                torRouting.creating {
+                    planStore.migrationMarks.guardingCreation(proposal) {
+                        planStore.submitDeadlines
+                            .guardingCreation(submitDeadline, ::toTransactionIds) {
+                                val seedBytes = seed.byteArray.copyOf()
+                                try {
+                                    backend
+                                        .createProposedTransactions(
+                                            proposal.toUnsafe(),
+                                            account.accountUuid.value,
+                                            seedBytes,
+                                            discardOvk = ovkPolicy == OvkPolicy.Discard,
+                                            sizeBound = sizeBound.toBackendEncoding()
+                                        ).also(onStored)
+                                } catch (e: SeedSpendException) {
+                                    throw e.asSeedSpendException() ?: e
+                                } finally {
+                                    seedBytes.clearContents()
+                                }
+                            }.also { ids ->
+                                planStore.migrationMarks.markTransactionsOf(proposal, toTransactionIds(ids))
                             }
-                        }.also { ids ->
-                            planStore.migrationMarks.markTransactionsOf(proposal, toTransactionIds(ids))
-                        }
+                    }
                 }
-            }
-        val isMigration = planStore.migrationMarks.isMigrationProposal(proposal)
-        val created =
-            txIds.map { txId -> storeAsAwaitingSubmission(FirstClassByteArray(txId), isMigration) }
-        engine.notifyTxChange()
-        return created
+            val isMigration = planStore.migrationMarks.isMigrationProposal(proposal)
+            val created =
+                txIds.map { txId -> storeAsAwaitingSubmission(FirstClassByteArray(txId), isMigration) }
+            engine.notifyTxChange()
+            created
+        }
     }
 
+    /**
+     * Marks no migration: a migration PCZT's transaction was marked by id when the PCZT was created (see
+     * `MigrationTransactionMarks`).
+     */
     override suspend fun createTransactionFromPczt(
         pcztWithProofs: Pczt,
         pcztWithSignatures: Pczt,
         submitDeadline: Instant?
-    ): List<CreatedTransaction> {
-        val txId =
-            planStore.submitDeadlines.guardingCreation(submitDeadline, { listOf(FirstClassByteArray(it)) }) {
-                backend.extractAndStoreTxFromPczt(pcztWithProofs.toByteArray(), pcztWithSignatures.toByteArray())
-            }
-        // A migration PCZT's transaction was marked by id when the PCZT was created (see MigrationTransactionMarks).
-        val created = listOf(storeAsAwaitingSubmission(FirstClassByteArray(txId), isMigration = false))
-        engine.notifyTxChange()
-        return created
-    }
+    ): List<CreatedTransaction> =
+        reportingStoredTransactions { onStored ->
+            val txId =
+                planStore.submitDeadlines.guardingCreation(submitDeadline, { listOf(FirstClassByteArray(it)) }) {
+                    backend
+                        .extractAndStoreTxFromPczt(pcztWithProofs.toByteArray(), pcztWithSignatures.toByteArray())
+                        .also { onStored(listOf(it)) }
+                }
+            val created = listOf(storeAsAwaitingSubmission(FirstClassByteArray(txId), isMigration = false))
+            engine.notifyTxChange()
+            created
+        }
 
     override suspend fun submit(
         transaction: CreatedTransaction,
@@ -191,6 +203,28 @@ internal class SlipstreamBroadcaster(
             return planStore.withVerdict(transaction.txId, result)
         } finally {
             withContext(NonCancellable) { client.dispose() }
+        }
+    }
+
+    /**
+     * Runs [create], which passes the ids of the transactions to its argument as soon as the backend has stored them.
+     * A failure after that is a [TransactionEncoderException.TransactionNotFoundException], so that the caller does not
+     * take it for a creation that stored nothing. Only the caller's own cancellation is rethrown as it is; a timeout
+     * inside [create] is a failure.
+     */
+    @Suppress("TooGenericExceptionCaught", "ThrowsCount")
+    private suspend fun <T> reportingStoredTransactions(
+        create: suspend (onStored: (List<ByteArray>) -> Unit) -> T
+    ): T {
+        var firstStored: ByteArray? = null
+        return try {
+            create { firstStored = it.firstOrNull() }
+        } catch (e: TransactionEncoderException.TransactionNotFoundException) {
+            throw e
+        } catch (e: Exception) {
+            val txId = firstStored ?: throw e
+            currentCoroutineContext().ensureActive()
+            throw TransactionEncoderException.TransactionNotFoundException(FirstClassByteArray(txId), e)
         }
     }
 

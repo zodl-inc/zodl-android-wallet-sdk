@@ -94,6 +94,10 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the next retry forward, unless a server has already accepted the transaction. A transaction that was created but
   never submitted is first sent after about 1 minute, which `onForeground` does not shorten (see also Changed). No
   retry starts during a migration pause or a `syncBurst`.
+- `SlipstreamSynchronizer`: when `Broadcaster.createProposedTransactions` or `Broadcaster.createTransactionFromPczt`
+  fails after the transactions were stored, it now throws `TransactionEncoderException.TransactionNotFoundException`
+  with the original error as its `cause`. Before, the original error looked as if nothing had been created, although
+  the SDK sends the stored transactions by itself. Do not create them again after this exception.
 
 ## [9.1.0] - 2026-12-22
 
