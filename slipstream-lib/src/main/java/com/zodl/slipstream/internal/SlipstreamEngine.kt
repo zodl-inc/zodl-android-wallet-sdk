@@ -203,7 +203,9 @@ internal class SlipstreamEngine(
      * Holds back the engine's fetches of the wallet's own transactions, for a broadcast: with Tor on they run after a
      * pass is reported complete, and the server could link a transaction sent next to them to the wallet. Suspends
      * until the fetches in progress have stopped (at most one slice of 256 transactions, or a [stop]); none runs until
-     * the returned guard is closed. `null` when the engine is not open: there is nothing to hold back.
+     * the returned guard is closed. `null` when the engine is not open: there is nothing to hold back, and an engine
+     * opened while the broadcast still runs takes a guard for it before it starts (see
+     * [cash.z.ecc.android.sdk.internal.MigrationBroadcastGuards.Registration.inheritActiveBroadcasts]).
      *
      * Only the waiter is taken on [SlipstreamDispatchers.SLIPSTREAM_IO]; the blocking wait runs beside it, so a stop, a
      * snapshot or a free is never queued behind it. The native work runs in [broadcastGuardScope], outside the
