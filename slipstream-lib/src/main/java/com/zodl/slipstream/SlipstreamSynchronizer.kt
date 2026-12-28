@@ -12,6 +12,7 @@
 package com.zodl.slipstream
 
 import android.content.Context
+import android.os.SystemClock
 import cash.z.ecc.android.sdk.Broadcaster
 import cash.z.ecc.android.sdk.CloseableSynchronizer
 import cash.z.ecc.android.sdk.Synchronizer
@@ -123,6 +124,7 @@ import co.electriccoin.lightwallet.client.model.Response
 import com.zodl.slipstream.internal.DataDbPath
 import com.zodl.slipstream.internal.InstanceGuard
 import com.zodl.slipstream.internal.PrepareInputs
+import com.zodl.slipstream.internal.SlipstreamDispatchers
 import com.zodl.slipstream.internal.SlipstreamEngine
 import com.zodl.slipstream.internal.SlipstreamKey
 import com.zodl.slipstream.internal.copyOwningSeed
@@ -160,6 +162,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -186,6 +189,7 @@ import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.transformWhile
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.updateAndGet
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -193,6 +197,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.time.Duration
 
 /**
@@ -339,6 +345,13 @@ class SlipstreamSynchronizer internal constructor(
                 PrepareState.Preparing
             }
         )
+
+    /**
+     * The running resubmission pass, at most one at a time (see [resubmitOnTick]), guarded by
+     * [resubmissionLock].
+     */
+    private var resubmissionJob: Job? = null
+    private val resubmissionLock = Any()
 
     /** The job running [runPrepare]; cancelled and joined as [close]'s first shutdown step. */
     private var prepareJob: Job? = null
@@ -584,21 +597,7 @@ class SlipstreamSynchronizer internal constructor(
      * this is just the loop's first start, not a restart.
      */
     init {
-        engine.onTick =
-            { snap ->
-                /*
-                 * The one network-active consumer of the tick cadence, and therefore the only part
-                 * of the poll loop a migration [pause] has to suppress - resubmitting a transaction
-                 * is exactly the traffic the pause decorrelates from a migration broadcast. The
-                 * reads the tick itself performs are local JNI calls and keep running.
-                 */
-                if (!migrationPaused.value) {
-                    resubmissionTicker.onTick(
-                        isSynced = engine.status.value == Synchronizer.Status.SYNCED,
-                        chainTip = snap.chainTip
-                    )
-                }
-            }
+        engine.onTick = { snap -> resubmitOnTick(snap.chainTip) }
         if (sdkFlags.isTorEnabled) prewarmTor()
         val inputs = prepareInputs
         if (inputs == null) {
@@ -616,6 +615,33 @@ class SlipstreamSynchronizer internal constructor(
                     }
                 }
         }
+    }
+
+    /**
+     * The one network-active consumer of the tick cadence, and therefore the only part of the poll loop
+     * a migration [pause] has to suppress - resubmitting a transaction is exactly the traffic the pause
+     * decorrelates from a migration broadcast. The reads the tick itself performs are local JNI calls
+     * and keep running. A [syncBurst], which never broadcasts, suppresses it too.
+     *
+     * The pass runs in its own coroutine, so that a hanging server does not hold up the poll loop. It is
+     * started under [resubmissionLock], and never by a tick whose poll loop is already cancelled, so
+     * that [cancelResubmission] after [SlipstreamEngine.stopPolling] or after setting [migrationPaused]
+     * leaves none running.
+     */
+    private suspend fun resubmitOnTick(chainTip: Long) {
+        val tickContext = currentCoroutineContext()
+        synchronized(resubmissionLock) {
+            if (!tickContext.isActive || migrationPaused.value || burstActive.get()) return
+            if (resubmissionJob?.isCompleted == false) return
+            resubmissionJob =
+                launchGuarded("resubmission", SlipstreamDispatchers.SLIPSTREAM_IO) {
+                    resubmissionTicker.onTick(status = engine.status.value, chainTip = chainTip)
+                }
+        }
+    }
+
+    private fun cancelResubmission() {
+        synchronized(resubmissionLock) { resubmissionJob?.cancel() }
     }
 
     /**
@@ -1874,14 +1900,15 @@ class SlipstreamSynchronizer internal constructor(
      * is always rethrown (structured concurrency), any other exception is logged and forwarded to
      * [SlipstreamEngine.onCriticalErrorHandler] instead of propagating out of [scope]'s
      * [SupervisorJob] as an unhandled crash. [operation] is a short, human-readable name for the
-     * log message only.
+     * log message only. [context] overrides [scope]'s dispatcher.
      */
     @Suppress("TooGenericExceptionCaught")
     private fun launchGuarded(
         operation: String,
+        context: CoroutineContext = EmptyCoroutineContext,
         block: suspend () -> Unit
-    ) {
-        scope.launch {
+    ): Job =
+        scope.launch(context) {
             try {
                 block()
             } catch (e: CancellationException) {
@@ -1891,7 +1918,6 @@ class SlipstreamSynchronizer internal constructor(
                 engine.onCriticalErrorHandler?.invoke(e)
             }
         }
-    }
 
     /**
      * R24: on-demand only - the engine performs in-pass enhancement itself; this is the explicit,
@@ -1970,6 +1996,7 @@ class SlipstreamSynchronizer internal constructor(
         launchGuarded("onBackground") {
             if (!awaitPrepared()) return@launchGuarded
             engine.stopPolling()
+            cancelResubmission()
             engine.stop()
             lazyTorClient.ifCreated { it.setDormant(TorDormantMode.SOFT) }
         }
@@ -1983,12 +2010,13 @@ class SlipstreamSynchronizer internal constructor(
      * the pause lasted, which - with an unbounded sync block, see
      * [cash.z.ecc.android.sdk.OrchardMigrationSdk.isSyncBlocked] - could be forever (MOB-1667).
      *
-     * What the pause does gate is [syncBurst] and the resubmission ticker (see `init`); the engine's
-     * own network session was never gated here at all.
+     * What the pause does gate is [syncBurst] and the resubmission (see [resubmitOnTick]), including a
+     * pass that is already running; the engine's own network session was never gated here at all.
      */
     override fun pause() {
         if (closed.get()) return
         migrationPaused.update { true }
+        cancelResubmission()
     }
 
     /**
@@ -2077,6 +2105,7 @@ class SlipstreamSynchronizer internal constructor(
             // between the burst and a later broadcast (privacy), and to spare the battery.
             !inForeground.get() -> {
                 engine.stopPolling()
+                cancelResubmission()
                 engine.stop()
                 lazyTorClient.ifCreated { it.setDormant(TorDormantMode.SOFT) }
             }
@@ -2094,12 +2123,14 @@ class SlipstreamSynchronizer internal constructor(
      * useful work instead of resuming it. [SlipstreamEngine.isRunning] guards against that - skip
      * the native restart when the engine is already live. [SlipstreamEngine.startPolling] is
      * unconditional - it is an idempotent cancel-and-relaunch, and a migration [pause] no longer
-     * suppresses polling at all. A no-op once [close] has already run - post-close lifecycle calls
-     * are no-ops.
+     * suppresses polling at all. It also asks for an early retry of the transactions no server accepted
+     * yet, without waiting for a full sync. A no-op once [close] has already run - post-close lifecycle
+     * calls are no-ops.
      */
     override fun onForeground() {
         if (closed.get()) return
         inForeground.set(true)
+        resubmissionTicker.retrySoon()
         // A burst owns the engine while it runs; its restore will apply this foregrounded state.
         if (burstActive.get()) return
         launchGuarded("onForeground") {
@@ -2264,6 +2295,7 @@ class SlipstreamSynchronizer internal constructor(
 
                     step("prepare-cancel") { prepareJob?.cancelAndJoin() }
                     step("stopPolling") { engine.stopPolling() }
+                    step("resubmission-cancel") { cancelResubmission() }
                     step("stop") { engine.stop() }
                     step("free") { engine.free() }
                     step("shutdown") { engine.shutdown() }
@@ -2703,6 +2735,8 @@ class SlipstreamSynchronizer internal constructor(
                         }
                     },
                     notifyTxChange = engine::notifyTxChange,
+                    submissionState = { planStore.submissionState(FirstClassByteArray(it.txId)) },
+                    now = { SystemClock.elapsedRealtime() },
                     isRejected = { planStore.rejectionFor(FirstClassByteArray(it.txId)) != null },
                     retainRejections = { candidates ->
                         planStore.retainTransactions(candidates.mapTo(mutableSetOf()) { FirstClassByteArray(it.txId) })

@@ -51,6 +51,13 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   returns the height of the last bundled checkpoint that is not after the given date, found from the times stored in
   the checkpoints. A date less than an hour from a checkpoint's time no longer gives the Sapling activation height
   either, which could happen in every release that has the function.
+- `SlipstreamSynchronizer`: a transaction whose submission failed was almost never sent again while the wallet was
+  open, because every new block delayed the retry. It is now sent again after about 15 s, then after growing delays of
+  up to about 5 minutes. Once a server has accepted it, it is sent again only about every 5 minutes. This ends when it
+  is mined, expires, or is refused for good. `onForeground` brings the next retry forward, unless a server has already
+  accepted the transaction. A transaction that was created but never submitted is first sent after about 1 minute, so
+  submit it right after creating it, as before. No retry starts during a migration pause or a `syncBurst`. No change
+  at call sites.
 
 ## [9.1.0] - 2026-12-22
 

@@ -130,10 +130,22 @@ internal class SlipstreamBroadcaster(
         return created
     }
 
-    @Suppress("TooGenericExceptionCaught")
     override suspend fun submit(
         transaction: CreatedTransaction,
         endpoint: LightWalletEndpoint
+    ): TransactionSubmitResult {
+        planStore.beginSubmit(transaction.txId)
+        try {
+            return submitTo(endpoint, transaction)
+        } finally {
+            planStore.endSubmit(transaction.txId)
+        }
+    }
+
+    @Suppress("TooGenericExceptionCaught")
+    private suspend fun submitTo(
+        endpoint: LightWalletEndpoint,
+        transaction: CreatedTransaction
     ): TransactionSubmitResult {
         val requiresTor = torRouting.requiresTor(transaction.txId)
         val client =
