@@ -38,6 +38,7 @@ import cash.z.ecc.android.sdk.internal.transaction.MigrationTransactionMarks
 import cash.z.ecc.android.sdk.internal.transaction.PendingSubmitPlanStore
 import cash.z.ecc.android.sdk.model.AccountUuid
 import cash.z.ecc.android.sdk.model.FirstClassByteArray
+import cash.z.ecc.android.sdk.model.Pczt
 import cash.z.ecc.android.sdk.model.Proposal
 import cash.z.ecc.android.sdk.model.TransactionPool
 import cash.z.ecc.android.sdk.model.TransactionSubmitResult
@@ -49,6 +50,7 @@ import co.electriccoin.lightwallet.client.model.LightWalletEndpoint
 import co.electriccoin.lightwallet.client.model.Response
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -1304,6 +1306,199 @@ class OrchardMigrationSdkImplTest {
             assertEquals(true, sentOverTor)
         }
 
+    /** One of the three methods that broadcast, called with a prepared transaction ready for it. */
+    private class BroadcastingCall(
+        val name: String,
+        val invoke: suspend (OrchardMigrationSdkImpl) -> TransferResult
+    )
+
+    private val broadcastingCalls =
+        listOf(
+            BroadcastingCall("executeNextPendingTransfer") { sdk ->
+                val outcome =
+                    sdk.executeNextPendingTransfer(NetworkPrivacyOptions(useTor = true), useEstimatedTip = false)
+                check(outcome is TransferAttemptOutcome.Executed) { "expected Executed, got $outcome" }
+                outcome.result
+            },
+            BroadcastingCall("submitNoteSplit") { sdk ->
+                sdk.submitNoteSplit(
+                    NoteSplitProposal(outputNotes = listOf(1_000_000L), fee = 10_000L, proposalHandle = 7L),
+                    UnifiedSpendingKey(JniUnifiedSpendingKey(ByteArray(32) { 1 })),
+                )
+            },
+            BroadcastingCall("storeSignedNoteSplitPczt") { sdk ->
+                sdk.storeSignedNoteSplitPczt(Pczt(ByteArray(4)), NetworkPrivacyOptions(useTor = true))
+            }
+        )
+
+    /** Counts the guards taken and released, and holds a taker up on [gate]. */
+    private class FakeBroadcastGuardSource(
+        private val gate: CompletableDeferred<Unit>? = null,
+        private val failure: Exception? = null
+    ) : BroadcastGuardSource {
+        val asked = CompletableDeferred<Unit>()
+        var taken = 0
+        var released = 0
+
+        val isHeld: Boolean get() = taken > released
+
+        override suspend fun acquire(): AutoCloseable {
+            asked.complete(Unit)
+            gate?.await()
+            failure?.let { throw it }
+            taken++
+            return AutoCloseable { released++ }
+        }
+    }
+
+    private fun guardedBackend(prepareNoteSplit: Boolean = true) =
+        FakeTypesafeMigrationBackend(
+            dueTransferResult =
+                JniDueTransferResult(
+                    status = 1,
+                    awaitingProofTransferId = null,
+                    prepared = preparedTransfer()
+                ),
+            signNoteSplitResult = preparedTransfer().takeIf { prepareNoteSplit },
+        )
+
+    private suspend fun withGuardSource(
+        source: BroadcastGuardSource,
+        alias: String = "OrchardMigrationSdkImplTest",
+        block: suspend () -> Unit
+    ) = MigrationBroadcastGuards.register(ZcashNetwork.Testnet, alias, source).use { block() }
+
+    @Test
+    fun every_broadcast_holds_the_guard_across_the_send_and_releases_it_after() =
+        broadcastingCalls.forEach { call ->
+            runBlocking {
+                val gate = CompletableDeferred<Unit>()
+                val broadcaster = GatedBroadcaster(gate = gate)
+                val source = FakeBroadcastGuardSource()
+                val sdk = sdkWith(AccountUuid.new(ByteArray(16)), guardedBackend(), broadcaster)
+
+                withGuardSource(source) {
+                    val result = async { call.invoke(sdk) }
+                    broadcaster.entered.await()
+                    assertTrue(source.isHeld, "${call.name}: held during the send")
+                    gate.complete(Unit)
+
+                    assertTrue(result.await() is TransferResult.Success, call.name)
+                    assertEquals(1, source.taken, call.name)
+                    assertFalse(source.isHeld, "${call.name}: released after the send")
+                }
+            }
+        }
+
+    @Test
+    fun a_failed_broadcasting_method_releases_the_guard() =
+        broadcastingCalls.forEach { call ->
+            runBlocking {
+                val source = FakeBroadcastGuardSource()
+                val broadcaster =
+                    MigrationTransactionBroadcaster { _, _, _, _ -> throw IllegalStateException("send failed") }
+                val sdk = sdkWith(AccountUuid.new(ByteArray(16)), guardedBackend(), broadcaster)
+
+                withGuardSource(source) { runCatching { call.invoke(sdk) } }
+
+                assertEquals(1, source.taken, call.name)
+                assertFalse(source.isHeld, call.name)
+            }
+        }
+
+    @Test
+    fun a_failed_prepare_releases_the_guard() =
+        runBlocking {
+            val source = FakeBroadcastGuardSource()
+            val broadcaster = GatedBroadcaster()
+            val sdk =
+                sdkWith(AccountUuid.new(ByteArray(16)), guardedBackend(prepareNoteSplit = false), broadcaster)
+
+            withGuardSource(source) {
+                broadcastingCalls.drop(1).forEach { call ->
+                    assertFailsWith<IllegalStateException>(call.name) { call.invoke(sdk) }
+                    assertFalse(source.isHeld, call.name)
+                }
+            }
+
+            assertEquals(2, source.taken)
+            assertEquals(0, broadcaster.callCount)
+        }
+
+    @Test
+    fun a_cancelled_send_releases_the_guard() =
+        broadcastingCalls.forEach { call ->
+            runBlocking {
+                val broadcaster = GatedBroadcaster(gate = CompletableDeferred())
+                val source = FakeBroadcastGuardSource()
+                val sdk = sdkWith(AccountUuid.new(ByteArray(16)), guardedBackend(), broadcaster)
+
+                withGuardSource(source) {
+                    val sending = launch { call.invoke(sdk) }
+                    broadcaster.entered.await()
+                    sending.cancelAndJoin()
+                }
+
+                assertEquals(1, source.taken, call.name)
+                assertFalse(source.isHeld, call.name)
+            }
+        }
+
+    /** Nothing is prepared before the guard is there: a wait given up leaves no in-flight mark and sends nothing. */
+    @Test
+    fun a_wait_for_the_guard_that_is_cancelled_sends_nothing_and_does_not_block_the_next_call() =
+        broadcastingCalls.forEach { call ->
+            runBlocking {
+                val broadcaster = GatedBroadcaster()
+                val source = FakeBroadcastGuardSource(gate = CompletableDeferred())
+                val backend = guardedBackend()
+                val sdk = sdkWith(AccountUuid.new(ByteArray(16)), backend, broadcaster)
+
+                withGuardSource(source) {
+                    val waiting = launch { call.invoke(sdk) }
+                    source.asked.await()
+                    waiting.cancelAndJoin()
+                }
+
+                assertEquals(0, broadcaster.callCount, call.name)
+                assertEquals(0, backend.recordTransferResultCallCount, call.name)
+                assertTrue(call.invoke(sdk) is TransferResult.Success, "${call.name}: the next call sends")
+                assertEquals(1, broadcaster.callCount, call.name)
+            }
+        }
+
+    @Test
+    fun a_guard_that_cannot_be_taken_sends_nothing() =
+        broadcastingCalls.forEach { call ->
+            runBlocking {
+                val broadcaster = GatedBroadcaster()
+                val sdk = sdkWith(AccountUuid.new(ByteArray(16)), guardedBackend(), broadcaster)
+
+                withGuardSource(FakeBroadcastGuardSource(failure = IllegalStateException("no guard"))) {
+                    assertFailsWith<IllegalStateException>(call.name) { call.invoke(sdk) }
+                }
+
+                assertEquals(0, broadcaster.callCount, call.name)
+            }
+        }
+
+    @Test
+    fun a_wallet_without_a_registered_engine_broadcasts_without_a_wait() =
+        broadcastingCalls.forEach { call ->
+            runBlocking {
+                val broadcaster = GatedBroadcaster()
+                val otherWallet = FakeBroadcastGuardSource(gate = CompletableDeferred())
+                val sdk = sdkWith(AccountUuid.new(ByteArray(16)), guardedBackend(), broadcaster)
+
+                withGuardSource(otherWallet, alias = "another_wallet") {
+                    assertTrue(call.invoke(sdk) is TransferResult.Success, call.name)
+                }
+
+                assertEquals(1, broadcaster.callCount, call.name)
+                assertFalse(otherWallet.asked.isCompleted, call.name)
+            }
+        }
+
     private fun sdkWith(
         account: AccountUuid,
         fakeBackend: FakeTypesafeMigrationBackend,
@@ -2179,7 +2374,7 @@ class OrchardMigrationSdkImplTest {
             network: ZcashNetwork,
             account: AccountUuid,
             signedPczt: ByteArray
-        ): JniPreparedTransfer = error("Unused")
+        ): JniPreparedTransfer = signNoteSplitResult ?: error("Unused")
 
         override suspend fun createUnsignedTransferPczts(
             dbDataPath: String,

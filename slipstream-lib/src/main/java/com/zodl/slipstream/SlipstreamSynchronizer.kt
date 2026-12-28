@@ -31,6 +31,7 @@ import cash.z.ecc.android.sdk.internal.Backend
 import cash.z.ecc.android.sdk.internal.FastestServerFetcher
 import cash.z.ecc.android.sdk.internal.Files
 import cash.z.ecc.android.sdk.internal.ImportAccountErrors
+import cash.z.ecc.android.sdk.internal.MigrationBroadcastGuards
 import cash.z.ecc.android.sdk.internal.TorOhttpSender
 import cash.z.ecc.android.sdk.internal.Twig
 import cash.z.ecc.android.sdk.internal.TypesafeBackendImpl
@@ -591,6 +592,10 @@ class SlipstreamSynchronizer internal constructor(
     // Settable, but never invoked - the engine owns reorg recovery internally; there is no host-visible chain-error event.
     override var onChainErrorHandler: ((BlockHeight, BlockHeight) -> Any)? = null
 
+    /** Lets the wallet's migration broadcasts hold back [engine]; closed once the engine is freed (see [close]). */
+    private val broadcastGuardRegistration =
+        MigrationBroadcastGuards.register(network, alias, engine::broadcastGuard)
+
     /*
      * The Android [Synchronizer] interface has no public `start()`; `new` auto-starts the poll
      * loop as part of construction, and [onForeground]/[onBackground] only pause/resume it
@@ -790,7 +795,8 @@ class SlipstreamSynchronizer internal constructor(
      * The heavy tail [Companion.newLocked] used to run inline, reordered the way the iOS twin's
      * `Initializer.initialize` already runs it - data-DB provisioning FIRST, network anchor second:
      * fallback checkpoint -> `initDataDb` -> publish [PrepareState.DbReady] -> anchor resolution ->
-     * `createAccount` -> `engine.open` -> `engine.start` -> the poll loop's first start. Post-tail
+     * `createAccount` -> `engine.open` -> [inheritActiveBroadcasts] -> `engine.start` -> the poll loop's
+     * first start. Post-tail
      * state is identical to what `new()` used to return; the reorder is safe because `initDataDb`
      * consumes no anchor input, and the anchor's three derived facts are consumed only by the steps
      * that follow it.
@@ -845,12 +851,22 @@ class SlipstreamSynchronizer internal constructor(
         inputs.birthdayResolved?.complete(startsAtBirthday)
 
         engine.open(totalMemoryBytes = inputs.totalMemoryBytes)
+        inheritActiveBroadcasts()
         /*
          * `ufvk` stays non-null even though the account row already exists: `FFI_JNI_CONTRACT.md`
          * section 3.5's `start(ufvk != null)` is a no-op when an account is already present.
          */
         engine.start(inputs.ufvk, provisioning.startBirthday.value)
         engine.startPolling()
+    }
+
+    /**
+     * [prepare]'s step between the engine's open and its start: migration broadcasts of this wallet that are already
+     * under way hold back the new engine too. Without the guard the wallet still syncs, so a failure is only logged.
+     */
+    private suspend fun inheritActiveBroadcasts() {
+        runCatchingCancellable { broadcastGuardRegistration.inheritActiveBroadcasts() }
+            .onFailure { Twig.warn(it) { "The new Slipstream engine does not hold back for a running broadcast" } }
     }
 
     /**
@@ -2307,6 +2323,7 @@ class SlipstreamSynchronizer internal constructor(
             this.shutdownJob = shutdownJob
             InstanceGuard.markShuttingDown(key, shutdownJob)
             shutdownJob.invokeOnCompletion {
+                broadcastGuardRegistration.close()
                 InstanceGuard.release(key)
                 scope.cancel()
             }

@@ -7,15 +7,14 @@ import co.electriccoin.lightwallet.client.model.LightWalletEndpoint
 import co.electriccoin.lightwallet.client.model.OhttpEnvelopeV2State
 import com.zodl.slipstream.SlipstreamOhttpEnvelopeStateException
 import com.zodl.slipstream.SlipstreamSyncException
-import com.zodl.slipstream.model.SlipstreamEvent
 import com.zodl.slipstream.model.SlipstreamSnapshot
-import com.zodl.slipstream.model.SlipstreamWalletSummary
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Test
@@ -35,62 +34,11 @@ import kotlin.test.assertTrue
  */
 @OptIn(ExperimentalPostQuantumOhttp::class)
 class SlipstreamEngineStatusTest {
-    private class FakeNative : EngineNative {
-        @Volatile
-        var snapshot: SlipstreamSnapshot = snapshotOf(ENGINE_STATE_IDLE)
-
-        @Volatile
-        var startThrows = false
-
-        val starts = AtomicInteger()
-
-        override suspend fun ensureLoaded() = Unit
-
-        override fun open(
-            dbPath: String,
-            serverHost: String,
-            serverPort: Int,
-            useTls: Boolean,
-            networkId: Int,
-            totalMemoryBytes: Long
-        ): Long = HANDLE
-
-        override fun start(
-            handle: Long,
-            ufvk: String?,
-            birthdayHeight: Long,
-            torDir: String?
-        ): Boolean {
-            starts.incrementAndGet()
-            check(!startThrows) { "slipstream start failed" }
-            return true
-        }
-
-        override fun stop(handle: Long): Boolean = true
-
-        override fun stopForWalletChange(handle: Long): Boolean = true
-
-        override fun snapshot(handle: Long): SlipstreamSnapshot = snapshot
-
-        override fun drainEvents(handle: Long): Array<SlipstreamEvent> = emptyArray()
-
-        override fun walletSummary(
-            handle: Long,
-            trustedConfirmations: Int,
-            untrustedConfirmations: Int,
-            allowZeroConfShielding: Boolean
-        ): SlipstreamWalletSummary? = null
-
-        override fun notifyTxChange(handle: Long): Boolean = true
-
-        override fun free(handle: Long) = Unit
-    }
-
     private class Harness(
         networkId: Int = 1,
         envelopeV2State: (Boolean) -> OhttpEnvelopeV2State = { OhttpEnvelopeV2State.OFF }
     ) {
-        val native = FakeNative()
+        val native = FakeEngineNative()
         private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val engine =
             SlipstreamEngine(
@@ -334,6 +282,40 @@ class SlipstreamEngineStatusTest {
             }
         }
 
+    /**
+     * With Tor on, the engine fetches memos, sent outputs and fees after it reported the pass done: a raised
+     * `txSetVersion` must re-read the transactions while the status stays SYNCED, once for each raise.
+     */
+    @Test
+    fun transaction_data_that_arrives_after_the_sync_is_done_requeries_the_transactions() =
+        runBlocking {
+            val h = Harness()
+            val requeries = Channel<Unit>(Channel.UNLIMITED)
+            val collector = launch(Dispatchers.Default) { h.engine.requeryTicks.collect { requeries.send(it) } }
+            try {
+                h.engine.open(totalMemoryBytes = 0)
+                h.native.snapshot = snapshotOf(ENGINE_STATE_DONE, txSetVersion = 1)
+                h.engine.start(ufvk = null, birthday = 0)
+                h.engine.startPolling()
+                h.awaitStatus(Status.SYNCED)
+                h.awaitTicks(3)
+                delay(SETTLE_MS)
+                while (requeries.tryReceive().isSuccess) Unit
+
+                h.awaitTicks(3)
+                assertTrue(requeries.tryReceive().isFailure, "nothing changed")
+
+                h.native.snapshot = snapshotOf(ENGINE_STATE_DONE, txSetVersion = 2)
+                withTimeout(WAIT_MS) { requeries.receive() }
+                h.awaitTicks(3)
+                assertTrue(requeries.tryReceive().isFailure, "one re-read for one change")
+                assertEquals(Status.SYNCED, h.engine.status.value)
+            } finally {
+                collector.cancel()
+                h.close()
+            }
+        }
+
     /** The exception an engine's first error episode dispatches with [stateNow], and the networks read. */
     private suspend fun dispatchedFailure(
         stateNow: OhttpEnvelopeV2State,
@@ -362,31 +344,8 @@ class SlipstreamEngineStatusTest {
     }
 
     private companion object {
-        const val HANDLE = 7L
         const val POLL_MS = 20L
+        const val SETTLE_MS = 200L
         const val WAIT_MS = 10_000L
-
-        const val PERSISTED_TIP = 100L
-
-        fun snapshotOf(
-            state: Int,
-            fetched: Long = 0,
-            tipFresh: Boolean = false
-        ) = SlipstreamSnapshot(
-            chainTip = PERSISTED_TIP,
-            fetchedBlocks = fetched,
-            scannedBlocks = 0,
-            enhancedTxs = 0,
-            currentRangeEnd = 0,
-            state = state,
-            passTotalBlocks = 0,
-            spendableHint = false,
-            rangesCompleted = 0,
-            isRecovering = false,
-            progressPermille = 0,
-            stalledSeconds = 0,
-            tipFresh = tipFresh,
-            txSetVersion = 0
-        )
     }
 }

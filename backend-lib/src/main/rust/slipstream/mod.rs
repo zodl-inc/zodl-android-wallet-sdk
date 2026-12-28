@@ -20,7 +20,8 @@
 //! "Never pass one handle to two FFI calls concurrently." Kotlin enforces this with a
 //! single dedicated dispatcher thread (`SlipstreamDispatchers.SLIPSTREAM_IO`). This crate
 //! assumes that discipline; `start`/`stop` are bounded REAL waits (task-join + writer
-//! drain, worst ~20 s) and MUST NOT be called on the Android main thread.
+//! drain, worst ~20 s) and MUST NOT be called on the Android main thread. The one call that must
+//! stay OFF that thread is `broadcastGuardWait`, which takes no handle (`broadcast_guard.rs`).
 //!
 //! ## Status
 //! NOT compiled on an Android toolchain; never built via cargo-ndk. Every JNI descriptor
@@ -39,10 +40,16 @@
 //! way `snapshot`/`walletSummary` do. Not part of HOSTING.md or the JNI binding contract's
 //! v0.6.0 function table; documented alongside it (FFI_JNI_CONTRACT.md §2/§4.2/§9.3).
 //!
+//! `broadcast_guard` (`broadcast_guard.rs`) binds the engine's v0.10.0 broadcast guard in 3 exports
+//! (`broadcastGuardWaiter`, `broadcastGuardWait`, `broadcastGuardRelease`): the host holds it while
+//! it broadcasts a migration transaction, so the engine fetches none of the wallet's own
+//! transactions meanwhile.
+//!
 //! `readQuery` (`read_query.rs`) is the DEBUG-ONLY host DB-read lane that predates
 //! `host_read` (worklog `08-engine-sigbus-android.md`) — kept wired for
 //! `Synchronizer.debugQuery` only; production reads no longer use it.
 
+mod broadcast_guard;
 pub(crate) mod envelope;
 mod health;
 mod host_read;
@@ -725,7 +732,7 @@ pub extern "C" fn Java_com_zodl_slipstream_SlipstreamNative_version<'local>(
         let stamp = format!(
             "slipstream-android {} (engine {})",
             option_env!("SLIPSTREAM_AAR_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")),
-            option_env!("SLIPSTREAM_ENGINE_TAG").unwrap_or("v0.8.0+1f7e4aae"),
+            option_env!("SLIPSTREAM_ENGINE_TAG").unwrap_or("v0.10.0+0abeef6d"),
         );
         Ok(env.new_string(stamp)?.into_raw())
     });
@@ -1233,7 +1240,7 @@ mod tests {
 
     /// A JNI handle around a fresh engine handle in `state`, with no pass and no wallet file:
     /// the stops and the start's quiesce touch neither the network nor the database.
-    fn handle_in(state: SyncState) -> JniSlipstreamHandle {
+    pub(super) fn handle_in(state: SyncState) -> JniSlipstreamHandle {
         let runtime = Builder::new_multi_thread()
             .worker_threads(1)
             .enable_all()

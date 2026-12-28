@@ -8,6 +8,10 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `AccountBalance.unshieldedLocked`: the part of `unshielded` that is locked for now and that
+  `Synchronizer.proposeShielding` leaves out; see the locked outputs under Changed. `null` while it is not known, and
+  always with `SdkSynchronizer`. Offer shielding for `unshielded` minus this value, not for `unshielded`. No change at
+  call sites that construct or copy an `AccountBalance` by name.
 - `Synchronizer.isChainTipFresh: StateFlow<Boolean>` tells whether the chain tip in `networkHeight` is live.
   It is `false` for a new synchronizer, also when `networkHeight` already holds the tip persisted by an earlier
   run, and turns `true` once the synchronizer has obtained the chain tip from a server. Use it to show
@@ -34,6 +38,32 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Other implementations keep compiling; by default it throws `UnsupportedOperationException`.
 
 ### Changed
+- `SlipstreamSynchronizer` runs `zodl-slipstream` 0.10.0 (was 0.9.0). Like 0.9.0, it comes from the engine's public
+  repository, at the release tag `zodl_slipstream-0.10.0`. With Tor on, a sync takes less time, and the SDK's Tor
+  circuits can use Tor's congestion control. No change at the call site.
+- With Tor on, `Synchronizer.status` of `SlipstreamSynchronizer` becomes `SYNCED` when the blocks are scanned. The
+  memos, sent outputs and fees of transactions that cannot spend a transparent output of the wallet are stored after
+  that, and `getTransactions` emits again when they are; before, they were stored first. Code that reads transactions,
+  memos or recipients once at `SYNCED` must keep collecting `getTransactions`. A synchronizer closed or stopped at
+  `SYNCED` fetches what is left after a later sync. With Tor off, `SYNCED` still comes after them. See
+  `MIGRATIONS.md`.
+- With Tor on, a transparent output that `SlipstreamSynchronizer` finds after the sync is locked until the server's
+  answer shows whether it was spent, for at most 100 blocks. `AccountBalance.unshielded` counts it,
+  `Synchronizer.proposeShielding` leaves it out, and `AccountBalance.unshieldedLocked` is its value.
+- Known issue: after a restore with Tor on, `AccountBalance.unshielded` of `SlipstreamSynchronizer`, and so a total
+  built from it, can be too high for a short time after `SYNCED`, until the server's answers show which of the outputs
+  found after the sync were already spent. It then corrects itself (MOB-3126).
+- `OrchardMigrationSdk.executeNextPendingTransfer`, `submitNoteSplit` and `storeSignedNoteSplitPczt` hold those later
+  fetches of a `SlipstreamSynchronizer` of the same wallet back until they return, because the server could otherwise
+  link the wallet's earlier transactions to the new one by their timing. With Tor on, a call can first wait for the
+  fetches in progress to stop, at most 256 transactions. An app that puts a time limit on a call must allow for that. A
+  call cancelled while it waits sends nothing, and so does one that throws because the fetches cannot be held back.
+- With Tor on or off, a request of `SlipstreamSynchronizer` for the history of a transparent address that fails in
+  transport is sent once more and is then left for a later sync, and the sync goes on. `SYNCED` can therefore come with
+  the history of an address not read yet.
+- **Breaking: `SlipstreamAccountBalance` (`com.zodl.slipstream.model`) has a new required last `Long` parameter,
+  `unshieldedLocked`,** the locked part of `unshielded`, which a shielding proposal leaves out. It has no default, so
+  code that constructs one must pass it.
 - `Broadcaster.createProposedTransactions` and `Broadcaster.createTransactionFromPczt` have a new last parameter,
   `submitDeadline`: any implementer or test fake must add it. Callers need no change.
 - `Synchronizer` declares `isChainTipFresh`: any implementer or test fake must now provide it.

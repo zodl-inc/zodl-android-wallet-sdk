@@ -9,6 +9,7 @@ import cash.z.ecc.android.sdk.exception.TorUnavailableException
 import cash.z.ecc.android.sdk.exception.TransactionEncoderException
 import cash.z.ecc.android.sdk.internal.Backend
 import cash.z.ecc.android.sdk.internal.FastestServerFetcher
+import cash.z.ecc.android.sdk.internal.MigrationBroadcastGuards
 import cash.z.ecc.android.sdk.internal.model.JniAccount
 import cash.z.ecc.android.sdk.internal.model.JniAccountUsk
 import cash.z.ecc.android.sdk.internal.model.JniQuantumSafeConditions
@@ -57,6 +58,7 @@ import com.zodl.slipstream.model.SlipstreamRestoreAnchor
 import com.zodl.slipstream.model.SlipstreamSnapshot
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
@@ -83,6 +85,7 @@ import org.mockito.Mockito.inOrder
 import org.mockito.Mockito.mock
 import org.mockito.Mockito.never
 import org.mockito.Mockito.timeout
+import org.mockito.Mockito.times
 import org.mockito.Mockito.verify
 import org.mockito.Mockito.verifyNoInteractions
 import org.mockito.Mockito.`when`
@@ -1393,6 +1396,64 @@ class SlipstreamSynchronizerLifecycleTest {
             }
         } finally {
             InstanceGuard.release(key)
+        }
+    }
+
+    /** The wiring of `MigrationBroadcastGuards`, whose own rules its test covers: registered, inherited, closed. */
+    @Test
+    fun a_broadcast_under_way_is_inherited_between_open_and_start_and_let_go_by_close() {
+        val engine = mock(SlipstreamEngine::class.java)
+        val backend = mock(Backend::class.java)
+        val key = newKey()
+        val released = AtomicInteger(0)
+        val broadcastGate = CompletableDeferred<Unit>()
+        stubPrepareBackend(backend, null)
+        runBlocking {
+            `when`(engine.broadcastGuard()).thenReturn(AutoCloseable { released.incrementAndGet() })
+            val broadcast =
+                launch(start = CoroutineStart.UNDISPATCHED) {
+                    MigrationBroadcastGuards.holding(key.network, key.alias) { broadcastGate.await() }
+                }
+            val synchronizer =
+                buildSynchronizer(engine = engine, backend = backend, key = key, prepareInputs = prepareInputs())
+            try {
+                val order = inOrder(engine)
+                order.verify(engine, timeout(TIMEOUT_MS)).open(TOTAL_MEMORY_BYTES)
+                order.verify(engine, timeout(TIMEOUT_MS)).broadcastGuard()
+                order.verify(engine, timeout(TIMEOUT_MS)).start(UFVK, ANCHOR_HEIGHT)
+                assertEquals(0, released.get(), "held while the broadcast runs")
+
+                withTimeout(TIMEOUT_MS) { synchronizer.closeAndAwaitShutdown() }
+                assertEquals(1, released.get())
+                MigrationBroadcastGuards.holding(key.network, key.alias) { }
+                verify(engine, times(1)).broadcastGuard()
+            } finally {
+                broadcastGate.complete(Unit)
+                broadcast.join()
+                InstanceGuard.release(key)
+            }
+            assertEquals(1, released.get())
+        }
+    }
+
+    @Test
+    fun an_engine_that_cannot_take_the_inherited_guard_still_starts() {
+        val engine = mock(SlipstreamEngine::class.java)
+        val backend = mock(Backend::class.java)
+        val key = newKey()
+        stubPrepareBackend(backend, null)
+        runBlocking {
+            `when`(engine.broadcastGuard()).thenThrow(IllegalStateException("no guard"))
+            MigrationBroadcastGuards.holding(key.network, key.alias) {
+                buildSynchronizer(engine = engine, backend = backend, key = key, prepareInputs = prepareInputs())
+                try {
+                    verify(engine, timeout(TIMEOUT_MS)).startPolling()
+                    verify(engine).broadcastGuard()
+                    verify(engine).start(UFVK, ANCHOR_HEIGHT)
+                } finally {
+                    InstanceGuard.release(key)
+                }
+            }
         }
     }
 

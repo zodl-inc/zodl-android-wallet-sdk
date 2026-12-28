@@ -275,15 +275,16 @@ halo2_poseidon = "0.2"
 # from under it (the dual-instance SIGBUS/disk-I/O hazard; see
 # docs/slipstream/android/worklog/ARCHIVE-phases-0-9.md for the full writeup). The engine is
 # the `zodl-slipstream` crate, built against the same librustzcash generation as the rest of this graph (verify
-# with `cargo tree -d` after any bump). 0.9.0 is the NU8 build of the engine, on the librustzcash
-# releases; it is not on crates.io yet and comes from the `[patch.crates-io]` block at the end. 0.8.0 and later take a network's
-# relay list in the sync engine as the SDK's own transport does (a relay drawn per post, the key
-# configuration through every relay in turn). The engine is taken at a revision that carries its
-# post-quantum work: the hybrid suite and its sender-context pool, the version 2 envelope through
-# the SDK's own verifier (`slipstream/envelope.rs`), version 2 relay weights, and TLS on the
-# aws-lc-rs provider of rustls with X25519MLKEM768 offered first
+# with `cargo tree -d` after any bump). 0.10.0 is built on the librustzcash releases;
+# it is not on crates.io yet and comes from its release tag in the public repository, through the
+# `[patch.crates-io]` block at the end.
+# 0.8.0 and later take a network's relay list in the sync engine as the SDK's own transport does (a
+# relay drawn per post, the key configuration through every relay in turn). The engine is taken at a
+# revision that carries its post-quantum work: the hybrid suite and its sender-context pool, the
+# version 2 envelope through the SDK's own verifier (`slipstream/envelope.rs`), version 2 relay
+# weights, and TLS on the aws-lc-rs provider of rustls with X25519MLKEM768 offered first
 # (`tls::install_default_crypto_provider`, installed at library load).
-slipstream-core = { package = "zodl-slipstream", version = "=0.9.0", optional = true }
+slipstream-core = { package = "zodl-slipstream", version = "=0.10.0", optional = true }
 # The module's owned engine runtime (HOSTING.md §3.1) and the logcat logging layer it wires up.
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"], optional = true }
 
@@ -422,15 +423,13 @@ crate-type = ["staticlib", "cdylib"]
 # NU7 generation; these revisions are the same versions moved to the NU8 releases. Cargo does not
 # apply a dependency's own patches, so the patches each of them needs are repeated here.
 #
-# zodl-slipstream 0.9.0 is not on crates.io yet, so it comes from its release tag in the public
-# zodl-inc/slipstream repository (tag `zodl_slipstream-0.9.0`, commit 4ccb35ca8059f1924ac790ce44f0eba831de7ce3),
-# the same form the iOS SDK uses. The release is moved to the librustzcash 0.26.0 releases (MOB-2963);
-# its persistence facades forward `WalletRead::get_pq_spending_key_origins` and the `SpendPurpose` of
-# `get_received_outputs`, and it reads a GetLightdInfo `Unimplemented` reply as no post-quantum support.
+# zodl-slipstream 0.10.0 is not on crates.io yet, so it comes from its release tag in the public
+# zodl-inc/slipstream repository (tag `zodl_slipstream-0.10.0`, commit 0abeef6d503dd2c1fbfd7bc45938e61ca2a2f01f).
+# The release has the broadcast guard the migration broadcasts take (`slipstream/broadcast_guard.rs`).
 # Cargo resolves every patch source and the lockfile pins it whatever features are on; the repository is
-# public, so no SSH key or token is needed. Remove this patch once zodl-slipstream 0.9.0 or a later 0.9
+# public, so no SSH key or token is needed. Remove this patch once zodl-slipstream 0.10.0 or a later 0.10
 # release is on crates.io.
-zodl-slipstream = { git = "https://github.com/zodl-inc/slipstream", tag = "zodl_slipstream-0.9.0" }
+zodl-slipstream = { git = "https://github.com/zodl-inc/slipstream", tag = "zodl_slipstream-0.10.0" }
 # pczt-ledger with the firmware pin at Zcash app v3.12.0 (the user-address and destination-account
 # output extensions and the ZeroValuedOutputNotReviewed refusal), moved to pczt 0.11 by pczt-ledger
 # PR #42 (MOB-2959/MOB-2962), pinned at that PR's merge commit into the repository's `feature/nu8`
