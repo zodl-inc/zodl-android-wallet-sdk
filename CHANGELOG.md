@@ -42,6 +42,9 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - With Tor on or off, a request of `SlipstreamSynchronizer` for the history of a transparent address that fails in
   transport is sent once more and is then left for a later sync, and the sync goes on. `SYNCED` can therefore come with
   the history of an address not read yet.
+- **Breaking: `SlipstreamAccountBalance` (`com.zodl.slipstream.model`) has a new required last `Long` parameter,
+  `unshieldedLocked`,** the locked part of `unshielded`, which a shielding proposal leaves out. It has no default, so
+  code that constructs one must pass it.
 - `Synchronizer` declares `isChainTipFresh`: any implementer or test fake must now provide it.
 - A client from `Synchronizer.getTorHttpClient` now ends a request after 60 s in all, retries included
   (`TorHttpConfig.timeoutMs`, default `TorHttpConfig.DEFAULT_TIMEOUT_MS`); before, only the Tor client's own per-phase

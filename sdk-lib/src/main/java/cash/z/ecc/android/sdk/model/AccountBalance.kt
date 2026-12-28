@@ -42,8 +42,10 @@ data class AccountBalance(
      * proposal spends and, with the Slipstream synchronizer over Tor, outputs whose spend status is still being checked
      * (for at most 100 blocks). [unshielded] minus this is what can be shielded, unconfirmed coins included.
      *
-     * `null` while the value is not known: the wallet is still recovering, or the balance does not come from the
-     * Slipstream synchronizer. Unlike [unshieldedSpendable] it stays known while the chain tip is not verified yet.
+     * `null` while the value is not known: the wallet is still recovering, the balance does not come from the
+     * Slipstream synchronizer, or that synchronizer read it from the wallet database, as it does for the first
+     * balance it publishes, before its engine is open. Unlike [unshieldedSpendable] it stays known while the chain
+     * tip is not verified yet.
      */
     val unshieldedLocked: Zatoshi? = null
 ) {
