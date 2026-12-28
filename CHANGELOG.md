@@ -7,6 +7,12 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `AccountBalance.unshieldedLocked`: the part of `unshielded` that is locked for now and that
+  `Synchronizer.proposeShielding` leaves out; see the locked outputs under Changed. `null` while it is not known, and
+  always with `SdkSynchronizer`. Offer shielding for `unshielded` minus this value, not for `unshielded`. No change at
+  call sites that construct or copy an `AccountBalance` by name.
+
 ### Changed
 - `SlipstreamSynchronizer` runs `zodl-slipstream` 0.10.0 (was 0.9.0). With Tor on, a sync takes less time, and the
   SDK's Tor circuits can use Tor's congestion control. No change at the call site.
@@ -16,6 +22,9 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   memos or recipients once at `SYNCED` must keep collecting `getTransactions`. A synchronizer closed or stopped at
   `SYNCED` fetches what is left after a later sync. With Tor off, `SYNCED` still comes after them. See
   `MIGRATIONS.md`.
+- With Tor on, a transparent output that `SlipstreamSynchronizer` finds after the sync is locked until the server's
+  answer shows whether it was spent, for at most 100 blocks. `AccountBalance.unshielded` counts it,
+  `Synchronizer.proposeShielding` leaves it out, and `AccountBalance.unshieldedLocked` is its value.
 - With Tor on or off, a request of `SlipstreamSynchronizer` for the history of a transparent address that fails in
   transport is sent once more and is then left for a later sync, and the sync goes on. `SYNCED` can therefore come with
   the history of an address not read yet.

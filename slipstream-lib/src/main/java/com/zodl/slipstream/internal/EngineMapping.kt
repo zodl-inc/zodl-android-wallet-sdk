@@ -173,7 +173,9 @@ internal fun effectiveTipFresh(
  * Maps the engine's phase-resolving summary to the SDK's public balance model. `ironwood` is
  * read straight from the engine's own `SlipstreamAccountBalance.ironwood` field, which the JNI
  * layer populates from the linked librustzcash summary (`balance.ironwood_balance()`), so migrated
- * Orchard→Ironwood funds recorded in the wallet DB surface here.
+ * Orchard→Ironwood funds recorded in the wallet DB surface here. The locked transparent value is not known while
+ * recovering, when the engine collapses every component; a stale tip does not mask it, since a lock is a fact of the
+ * wallet database and not a claim about the tip.
  */
 internal fun SlipstreamWalletSummary.toAccountBalances(
     isRecovering: Boolean,
@@ -188,7 +190,8 @@ internal fun SlipstreamWalletSummary.toAccountBalances(
                 ironwood = ab.ironwood.maskIfStale(mask).toWalletBalance(),
                 unshielded = Zatoshi(ab.unshielded),
                 tpq = ab.tpq(mask),
-                unshieldedSpendable = ab.unshieldedSpendable(isRecovering, mask)
+                unshieldedSpendable = ab.unshieldedSpendable(isRecovering, mask),
+                unshieldedLocked = Zatoshi(ab.unshieldedLocked).takeUnless { isRecovering }
             )
     }
 }

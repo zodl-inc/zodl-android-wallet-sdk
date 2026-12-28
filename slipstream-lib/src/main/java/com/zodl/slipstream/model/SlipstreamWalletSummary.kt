@@ -59,7 +59,9 @@ data class SlipstreamAccountBalance(
      * The confirmed, unlocked and mature part of [unshielded], the most a Quantum Safe move can draw from the
      * transparent pool. Zero while recovering, like every other component.
      */
-    val unshieldedSpendable: Long
+    val unshieldedSpendable: Long,
+    /** The locked part of [unshielded], which a shielding proposal leaves out. Zero while recovering. */
+    val unshieldedLocked: Long
 )
 
 /**

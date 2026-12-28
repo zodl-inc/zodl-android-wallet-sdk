@@ -22,6 +22,10 @@ order is as before.
   ```
   An app that stops the synchronizer at `SYNCED`, for example at the end of a background task, loses nothing: the rest
   is fetched after a later sync that is left running. Until then those transactions show no memo, sent output or fee.
+- **Transparent outputs can be locked.** An output found by those later fetches is locked until the server's answer
+  shows whether it was spent, for at most 100 blocks. `AccountBalance.unshielded` counts it and
+  `Synchronizer.proposeShielding` leaves it out. An app that offers shielding from `unshielded` has to subtract
+  `AccountBalance.unshieldedLocked` first, or the proposal can find nothing to shield.
 
 Migration to the post-quantum sync engine (Unreleased)
 ---------------------------------
