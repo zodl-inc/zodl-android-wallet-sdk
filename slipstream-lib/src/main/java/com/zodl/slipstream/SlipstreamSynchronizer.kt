@@ -54,6 +54,7 @@ import cash.z.ecc.android.sdk.internal.toJniTPQMoveDraws
 import cash.z.ecc.android.sdk.internal.tpqMoveSpendable
 import cash.z.ecc.android.sdk.internal.transaction.MigrationTransactionMarks
 import cash.z.ecc.android.sdk.internal.transaction.PendingSubmitPlanStore
+import cash.z.ecc.android.sdk.internal.transaction.SubmitDeadlines
 import cash.z.ecc.android.sdk.internal.transaction.engineMigrationTransactionIds
 import cash.z.ecc.android.sdk.internal.transaction.pendingMigrationFlow
 import cash.z.ecc.android.sdk.internal.transaction.submitTransaction
@@ -2655,11 +2656,10 @@ class SlipstreamSynchronizer internal constructor(
 
             // The wallet's migration marks, shared through the SDK's preferences with the migration SDK, which marks
             // the transactions it broadcasts: a migration is never reported as rejected.
-            val migrationMarks =
-                MigrationTransactionMarks(
-                    EncryptedPreferenceProvider(applicationContext)(),
-                    PendingSubmitPlanStore.namespaceFor(zcashNetwork.id, alias)
-                )
+            val sharedPreferenceProvider = EncryptedPreferenceProvider(applicationContext)()
+            val sharedNamespace = PendingSubmitPlanStore.namespaceFor(zcashNetwork.id, alias)
+            val migrationMarks = MigrationTransactionMarks(sharedPreferenceProvider, sharedNamespace)
+            val submitDeadlines = SubmitDeadlines(sharedPreferenceProvider, sharedNamespace)
             // A migration that requires Tor gets it even with Tor off globally. The Tor client stays lazy.
             val torRouting =
                 MigrationTorRouting(
@@ -2683,7 +2683,8 @@ class SlipstreamSynchronizer internal constructor(
                     migrationMarks = migrationMarks,
                     defaultEndpoint = lightWalletEndpoint,
                     ensureSaplingParamsOverTor = ensureSaplingParamsOverTor,
-                    torRouting = torRouting
+                    torRouting = torRouting,
+                    submitDeadlines = submitDeadlines
                 )
 
             val submitPlanPreferences =
@@ -2691,7 +2692,7 @@ class SlipstreamSynchronizer internal constructor(
                     submitPlanPreferencesName(zcashNetwork.id, alias),
                     Context.MODE_PRIVATE
                 )
-            val planStore = SubmitPlanStore(submitPlanPreferences, migrationMarks)
+            val planStore = SubmitPlanStore(submitPlanPreferences, migrationMarks, submitDeadlines = submitDeadlines)
             val broadcaster =
                 SlipstreamBroadcaster(
                     backend = backend,
@@ -2715,18 +2716,26 @@ class SlipstreamSynchronizer internal constructor(
                         val txId = FirstClassByteArray(candidate.txId)
                         val raw = FirstClassByteArray(candidate.raw)
                         // Every endpoint of the plan is asked again, so that each can answer explicitly.
-                        resubmitToPlanEndpoints(planStore, txId, lightWalletEndpoint) { endpoint ->
-                            torRouting.submit(endpoint, raw, txId) {
+                        resubmitToPlanEndpoints(planStore, txId, lightWalletEndpoint) { endpoint, submitDeadline ->
+                            torRouting.submit(endpoint, raw, txId, submitDeadline) {
                                 if (endpoint == lightWalletEndpoint) {
-                                    walletClient.submitTransaction(raw, txId, sdkFlags, zcashNetwork) {
-                                        walletTipForSubmission(typesafeBackend)
-                                    }
+                                    walletClient.submitTransaction(
+                                        raw,
+                                        txId,
+                                        sdkFlags,
+                                        zcashNetwork,
+                                        submitDeadline = submitDeadline
+                                    ) { walletTipForSubmission(typesafeBackend) }
                                 } else {
                                     val client = walletClientFactory.create(endpoint)
                                     try {
-                                        client.submitTransaction(raw, txId, sdkFlags, zcashNetwork) {
-                                            walletTipForSubmission(typesafeBackend)
-                                        }
+                                        client.submitTransaction(
+                                            raw,
+                                            txId,
+                                            sdkFlags,
+                                            zcashNetwork,
+                                            submitDeadline = submitDeadline
+                                        ) { walletTipForSubmission(typesafeBackend) }
                                     } finally {
                                         withContext(NonCancellable) { client.dispose() }
                                     }
@@ -2741,7 +2750,8 @@ class SlipstreamSynchronizer internal constructor(
                     retainRejections = { candidates ->
                         planStore.retainTransactions(candidates.mapTo(mutableSetOf()) { FirstClassByteArray(it.txId) })
                     },
-                    beforeScan = planStore::beginRetentionScan
+                    beforeScan = planStore::beginRetentionScan,
+                    isPastSubmitLimit = { planStore.isPastSubmitLimit(FirstClassByteArray(it.txId)) }
                 )
 
             /*
@@ -2963,32 +2973,34 @@ class SlipstreamSynchronizer internal constructor(
                         filesDeleted && preferencesDeleted
                     }
                 eraseLegacyLayout?.invoke()
-                eraseMigrationMarks(applicationContext, network, alias)
+                eraseSharedSubmitFacts(applicationContext, network, alias)
                 deleted
             }
         }
 
         /**
-         * Erases the wallet's migration marks, which this engine shares through the SDK's encrypted preferences
-         * with the migration SDK (see [MigrationTransactionMarks]). Best-effort: the marks are bounded anyway
-         * ([MigrationTransactionMarks.pruneStale]), so a failure is logged by its type only and never fails the
-         * erase.
+         * Erases the wallet's migration marks and submit deadlines, which this engine shares through the SDK's
+         * encrypted preferences with the migration SDK and the other engine (see [MigrationTransactionMarks] and
+         * [SubmitDeadlines]). Best-effort: both belong to single transactions and are forgotten with them, so a
+         * failure is logged by its type only and never fails the erase.
          */
         @Suppress("TooGenericExceptionCaught")
-        private suspend fun eraseMigrationMarks(
+        private suspend fun eraseSharedSubmitFacts(
             applicationContext: Context,
             network: ZcashNetwork,
             alias: String
         ) {
             try {
-                MigrationTransactionMarks.eraseNamespace(
-                    EncryptedPreferenceProvider(applicationContext)(),
-                    PendingSubmitPlanStore.namespaceFor(network.id, alias)
-                )
+                val preferenceProvider = EncryptedPreferenceProvider(applicationContext)()
+                val namespace = PendingSubmitPlanStore.namespaceFor(network.id, alias)
+                MigrationTransactionMarks.eraseNamespace(preferenceProvider, namespace)
+                SubmitDeadlines.eraseNamespace(preferenceProvider, namespace)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Twig.warn { "Slipstream erase could not erase the migration marks: ${e::class.simpleName}" }
+                Twig.warn {
+                    "Slipstream erase could not erase the migration marks and submit deadlines: ${e::class.simpleName}"
+                }
             }
         }
 

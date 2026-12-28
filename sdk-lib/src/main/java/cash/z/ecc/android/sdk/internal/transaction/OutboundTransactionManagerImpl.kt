@@ -22,6 +22,7 @@ internal class OutboundTransactionManagerImpl(
     private val walletClient: CombinedWalletClient,
     private val sdkFlags: SdkFlags,
     private val network: ZcashNetwork,
+    private val submitDeadline: suspend (FirstClassByteArray) -> SubmitDeadline?,
     private val walletTip: suspend () -> Long?
 ) : OutboundTransactionManager {
     /**
@@ -93,6 +94,7 @@ internal class OutboundTransactionManagerImpl(
             encodedTransaction.txId,
             sdkFlags,
             network,
+            submitDeadline = submitDeadline(encodedTransaction.txId),
             walletTip = walletTip
         )
 
@@ -126,11 +128,13 @@ internal class OutboundTransactionManagerImpl(
     //
 
     companion object {
+        @Suppress("LongParameterList")
         fun new(
             encoder: TransactionEncoder,
             lightWalletClient: CombinedWalletClient,
             sdkFlags: SdkFlags,
             network: ZcashNetwork,
+            submitDeadline: suspend (FirstClassByteArray) -> SubmitDeadline?,
             walletTip: suspend () -> Long?
         ): OutboundTransactionManager =
             OutboundTransactionManagerImpl(
@@ -138,6 +142,7 @@ internal class OutboundTransactionManagerImpl(
                 lightWalletClient,
                 sdkFlags,
                 network,
+                submitDeadline,
                 walletTip
             )
     }

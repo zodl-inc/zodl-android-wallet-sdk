@@ -10,6 +10,7 @@ import cash.z.ecc.android.sdk.model.Proposal
 import cash.z.ecc.android.sdk.model.TransactionSizeBound
 import cash.z.ecc.android.sdk.model.TransactionSubmitResult
 import co.electriccoin.lightwallet.client.model.LightWalletEndpoint
+import kotlin.time.Instant
 
 /**
  * Creates transactions without immediately submitting them, and submits stored
@@ -28,6 +29,8 @@ import co.electriccoin.lightwallet.client.model.LightWalletEndpoint
  *   the transaction is stored. If the app is killed between the two, the
  *   transaction has no mark, and the engine sends it by itself over the wallet's
  *   own connection.
+ *
+ * Neither engine sends a transaction whose submit deadline is near or past.
  *
  * Once submitted, automatic retry uses the submitted endpoints instead of the
  * synchronizer's default endpoint.
@@ -50,6 +53,10 @@ interface Broadcaster {
      *        Nothing is built when a transaction exceeds it, and
      *        [cash.z.ecc.android.sdk.exception.proposalTooLargeReason] on the failure returns the
      *        [TransactionEncoderException.ProposalTooLargeException] naming the exceeded cap.
+     * @param submitDeadline when the transactions must have reached the network, such as the deadline of a swap
+     *        quote. The SDK stores it with them and never sends them, for the first time or again, once it is near
+     *        (the last 5 minutes) or past: [submit] then returns a [TransactionSubmitResult.Failure] with
+     *        [TransactionSubmitResult.Failure.isSubmitDeadlinePassed]. `null` sets no deadline.
      *
      * @throws TransactionEncoderException.AnchorNotFoundException if the transactions could
      *         not be created because no anchor was computable at the height the proposal
@@ -68,12 +75,14 @@ interface Broadcaster {
      * @throws TransactionEncoderException.TransactionNotCreatedException if the transactions
      *         could not be created for another reason.
      */
+    @Suppress("LongParameterList")
     suspend fun createProposedTransactions(
         proposal: Proposal,
         account: Account,
         seed: FirstClassByteArray,
         ovkPolicy: OvkPolicy = OvkPolicy.Sender,
-        sizeBound: TransactionSizeBound = TransactionSizeBound.CONSENSUS
+        sizeBound: TransactionSizeBound = TransactionSizeBound.CONSENSUS,
+        submitDeadline: Instant? = null
     ): List<CreatedTransaction>
 
     /**
@@ -81,10 +90,13 @@ interface Broadcaster {
      *
      * Call it only once the user has confirmed the payment, and [submit] the result
      * right away: the SDK may send a created transaction by itself (see [Broadcaster]).
+     *
+     * @param submitDeadline as in [createProposedTransactions].
      */
     suspend fun createTransactionFromPczt(
         pcztWithProofs: Pczt,
-        pcztWithSignatures: Pczt
+        pcztWithSignatures: Pczt,
+        submitDeadline: Instant? = null
     ): List<CreatedTransaction>
 
     /**

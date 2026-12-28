@@ -1,3 +1,5 @@
+@file:Suppress("TooManyFunctions")
+
 package cash.z.ecc.android.sdk.internal.transaction
 
 import cash.z.ecc.android.sdk.internal.SubmissionRefusal
@@ -21,11 +23,15 @@ import co.electriccoin.lightwallet.client.model.Response
 import co.electriccoin.lightwallet.client.model.SendResponseUnsafe
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.cancellation.CancellationException
 
 /** Local result codes for a transaction the SDK refuses to submit. Nothing is sent. */
 internal const val SUBMIT_REFUSED_WRONG_BRANCH = TransactionSubmitResult.Failure.CODE_WRONG_CONSENSUS_BRANCH
 internal const val SUBMIT_REFUSED_EXPIRED = TransactionSubmitResult.Failure.CODE_EXPIRED
+
+/** The code of an attempt cut off before its submit deadline, a transport failure. Not a code any server returns. */
+internal const val SUBMIT_CUT_OFF_CODE = -9104
 
 /**
  * Submits [rawTransaction] unless the network would reject it. The height of the
@@ -38,51 +44,96 @@ internal const val SUBMIT_REFUSED_EXPIRED = TransactionSubmitResult.Failure.CODE
  * when it cannot be judged it is not refused. When the height cannot be read nothing is submitted.
  * Production callers keep the default [submittability], the Rust layer's check bound to [network]; a plain JVM unit
  * test, which has no native library, substitutes a stand-in.
+ *
+ * With a [submitDeadline] (see [SubmitDeadline]) nothing is requested once it is too late to start an attempt, which
+ * is checked again right before the send. Every caller that sends a stored transaction passes the deadline stored for
+ * it; only the migration broadcaster, whose transactions have none, omits it.
  */
-@Suppress("LongParameterList")
+@Suppress("LongParameterList", "ReturnCount")
 internal suspend fun CombinedWalletClient.submitTransaction(
     rawTransaction: FirstClassByteArray,
     txId: FirstClassByteArray,
     sdkFlags: SdkFlags,
     network: ZcashNetwork,
     submittability: SubmittabilityCheck = { rawTx, next -> transactionSubmittability(network, rawTx, next) },
+    submitDeadline: SubmitDeadline? = null,
     walletTip: suspend () -> Long?
 ): TransactionSubmitResult {
+    if (submitDeadline?.isPastLimit == true) return submitDeadlinePassed(txId)
     try {
-        val serverHeight =
-            withOhttpDecisiveCall {
-                getLatestBlockHeight(
-                    serviceMode = sdkFlags ifTor txId.submitGroup
-                )
+        val resultWithoutSending =
+            submitDeadline.cuttingOff(onCutOff = { submitDeadlinePassed(txId) }) {
+                resultWithoutSending(rawTransaction, txId, sdkFlags, walletTip, submittability)
             }
-        val refusal =
-            submissionRefusal(rawTransaction, txId, serverHeight, walletTip(), submittability)
-        return when {
-            refusal == null -> {
-                submitUnchecked(rawTransaction, txId, sdkFlags)
-            }
-
-            // A transaction that was mined but not scanned yet looks expired from here, and the server already has it.
-            // As everywhere else, the network is trusted over the local view: that send landed, so it is not a failure.
-            // Only a block of the main chain counts. A transaction the server holds in its mempool or in an orphaned
-            // block was refused for a reason (wrong branch, expired) that keeps it from ever being mined.
-            refusal.isLocalRefusal() && isTransactionMined(txId, sdkFlags) -> {
-                Twig.info {
-                    "SUCCESS (verified mined): refused locally but already submitted: " +
-                        txId.byteArray.toHexReversed()
-                }
-                TransactionSubmitResult.Success(txId)
-            }
-
-            else -> {
-                refusal
-            }
+        if (resultWithoutSending != null) return resultWithoutSending
+        if (submitDeadline?.isPastLimit == true) return submitDeadlinePassed(txId)
+        return submitDeadline.cuttingOff(onCutOff = { submitCutOff(txId) }) {
+            submitUnchecked(rawTransaction, txId, sdkFlags)
         }
     } finally {
         // The submission's connection (and circuit) is not reused after it: release it at once instead
         // of keeping it open for as long as this client lives.
         if (sdkFlags.isTorEnabled) {
             withContext(NonCancellable) { closeGroup(txId.submitGroup) }
+        }
+    }
+}
+
+/**
+ * Runs [block], but no longer than until the cut-off of this deadline; [onCutOff] is the result then. A cancellation
+ * of the caller is not a cut-off and is thrown as usual.
+ */
+private suspend fun <T> SubmitDeadline?.cuttingOff(
+    onCutOff: () -> T,
+    block: suspend () -> T
+): T {
+    if (this == null) return block()
+    var outcome = onCutOff
+    withTimeoutOrNull(untilCutOff) {
+        val value = block()
+        outcome = { value }
+    }
+    return outcome()
+}
+
+/**
+ * The result of a submission that sends nothing, or `null` when the transaction may be sent.
+ *
+ * A transaction that was mined but not scanned yet looks expired from here, and the server already has it. As
+ * everywhere else, the network is trusted over the local view: that send landed, so it is not a failure. Only a block
+ * of the main chain counts. A transaction the server holds in its mempool or in an orphaned block was refused for a
+ * reason (wrong branch, expired) that keeps it from ever being mined.
+ */
+private suspend fun CombinedWalletClient.resultWithoutSending(
+    rawTransaction: FirstClassByteArray,
+    txId: FirstClassByteArray,
+    sdkFlags: SdkFlags,
+    walletTip: suspend () -> Long?,
+    submittability: SubmittabilityCheck
+): TransactionSubmitResult? {
+    val serverHeight =
+        withOhttpDecisiveCall {
+            getLatestBlockHeight(
+                serviceMode = sdkFlags ifTor txId.submitGroup
+            )
+        }
+    val refusal =
+        submissionRefusal(rawTransaction, txId, serverHeight, walletTip(), submittability)
+    return when {
+        refusal == null -> {
+            null
+        }
+
+        refusal.isLocalRefusal() && isTransactionMined(txId, sdkFlags) -> {
+            Twig.info {
+                "SUCCESS (verified mined): refused locally but already submitted: " +
+                    txId.byteArray.toHexReversed()
+            }
+            TransactionSubmitResult.Success(txId)
+        }
+
+        else -> {
+            refusal
         }
     }
 }
@@ -154,7 +205,23 @@ private inline fun readWalletHeight(what: String, read: () -> Long?): Long? =
     }
 
 /** Whether this failure is the SDK's own refusal to submit, as opposed to an answer from the network. */
-internal fun TransactionSubmitResult.Failure.isLocalRefusal(): Boolean = isWrongConsensusBranch || isExpired
+internal fun TransactionSubmitResult.Failure.isLocalRefusal(): Boolean =
+    isWrongConsensusBranch || isExpired || isSubmitDeadlinePassed
+
+private fun submitDeadlinePassed(txId: FirstClassByteArray) =
+    refused(
+        txId,
+        TransactionSubmitResult.Failure.CODE_SUBMIT_DEADLINE_PASSED,
+        "The submit deadline is near or past"
+    )
+
+private fun submitCutOff(txId: FirstClassByteArray) =
+    TransactionSubmitResult.Failure(
+        txId = txId,
+        grpcError = true,
+        code = SUBMIT_CUT_OFF_CODE,
+        description = "Cut off before the submit deadline"
+    )
 
 private fun refused(
     txId: FirstClassByteArray,

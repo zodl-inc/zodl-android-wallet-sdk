@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.asFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
+import kotlin.time.Instant
 
 internal class SdkBroadcaster(
     private val txManager: OutboundTransactionManager,
@@ -29,11 +30,13 @@ internal class SdkBroadcaster(
         account: Account,
         seed: FirstClassByteArray,
         ovkPolicy: OvkPolicy,
-        sizeBound: TransactionSizeBound
+        sizeBound: TransactionSizeBound,
+        submitDeadline: Instant?
     ): List<CreatedTransaction> =
         pendingSubmitPlanStore.createAndMarkAwaitingSubmitPlan(
             isMigration = isMigrationProposal(proposal),
-            migrationProposal = proposal
+            migrationProposal = proposal,
+            submitDeadline = submitDeadline
         ) {
             txManager
                 .createProposedTransactions(proposal, account, seed, ovkPolicy, sizeBound)
@@ -42,9 +45,10 @@ internal class SdkBroadcaster(
 
     override suspend fun createTransactionFromPczt(
         pcztWithProofs: Pczt,
-        pcztWithSignatures: Pczt
+        pcztWithSignatures: Pczt,
+        submitDeadline: Instant?
     ): List<CreatedTransaction> =
-        pendingSubmitPlanStore.createAndMarkAwaitingSubmitPlan {
+        pendingSubmitPlanStore.createAndMarkAwaitingSubmitPlan(submitDeadline = submitDeadline) {
             listOf(
                 txManager
                     .extractAndStoreTxFromPczt(pcztWithProofs, pcztWithSignatures)
@@ -150,12 +154,14 @@ internal class EndpointTransactionSubmitter(
     private val sdkFlags: SdkFlags,
     private val network: ZcashNetwork,
     private val requiresTor: suspend (FirstClassByteArray) -> Boolean,
+    private val submitDeadline: suspend (FirstClassByteArray) -> SubmitDeadline?,
     private val walletTip: suspend () -> Long?
 ) : TransactionSubmitter {
     override suspend fun submit(
         transaction: CreatedTransaction,
         endpoint: LightWalletEndpoint
     ): TransactionSubmitResult {
+        val deadline = submitDeadline(transaction.txId)
         val isTorRequired = requiresTor(transaction.txId)
         val factory =
             (if (isTorRequired) torWalletClientFactory else walletClientFactory)
@@ -167,6 +173,7 @@ internal class EndpointTransactionSubmitter(
                 transaction.txId,
                 if (isTorRequired) sdkFlags.copy(isTorEnabled = true) else sdkFlags,
                 network,
+                submitDeadline = deadline,
                 walletTip = walletTip
             )
         } finally {

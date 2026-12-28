@@ -290,6 +290,34 @@ class ResubmissionTickerTest {
     }
 
     @Test
+    fun a_candidate_past_its_submit_limit_is_never_sent_accepted_or_not_and_is_still_retained() {
+        val fixture = Fixture()
+        fixture.add(1, SUBMITTED)
+        fixture.add(2, ACCEPTED)
+        fixture.pastSubmitLimit += listOf(1, 2)
+
+        fixture.runUntil(650)
+
+        assertEquals(0, fixture.sent.size)
+        assertEquals(0, fixture.notifications)
+        assertEquals(listOf(listOf(1, 2), listOf(1, 2)), fixture.retained)
+    }
+
+    @Test
+    fun a_candidate_that_reaches_its_submit_limit_stops_and_the_others_go_on() {
+        val fixture = Fixture()
+        fixture.add(1, SUBMITTED)
+        fixture.add(2, SUBMITTED)
+
+        fixture.runUntil(60)
+        fixture.pastSubmitLimit += 1
+        fixture.runUntil(300)
+
+        assertEquals(listOf(20L, 50L), fixture.sentAt(1))
+        assertEquals(listOf(20L, 50L, 110L, 230L), fixture.sentAt(2))
+    }
+
+    @Test
     fun housekeeping_runs_every_300_seconds_around_the_read_of_the_same_scan() {
         val fixture = Fixture()
 
@@ -355,6 +383,7 @@ class ResubmissionTickerTest {
         var clock = 0L
         val states = linkedMapOf<Int, SubmissionState>()
         val rejected = mutableSetOf<Int>()
+        val pastSubmitLimit = mutableSetOf<Int>()
         val sent = mutableListOf<Pair<Int, Long>>()
         val retained = mutableListOf<List<Int>>()
         val events = mutableListOf<String>()
@@ -384,7 +413,8 @@ class ResubmissionTickerTest {
                     record("retain")
                     retained += candidates.map { it.id() }
                 },
-                beforeScan = { record("begin") }
+                beforeScan = { record("begin") },
+                isPastSubmitLimit = { it.id() in pastSubmitLimit }
             )
 
         fun add(

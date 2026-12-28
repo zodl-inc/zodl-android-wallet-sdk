@@ -207,7 +207,7 @@ class SubmitPlanStoreRejectionTest {
 
             val restarted = SubmitPlanStore(preferences)
             val asked = mutableListOf<LightWalletEndpoint>()
-            resubmitToPlanEndpoints(restarted, txId, a) { endpoint ->
+            resubmitToPlanEndpoints(restarted, txId, a) { endpoint, _ ->
                 asked += endpoint
                 if (endpoint == a) tooLarge else invalid
             }
@@ -224,7 +224,7 @@ class SubmitPlanStoreRejectionTest {
             store.recordSubmitEndpoint(txId, b)
             val asked = mutableListOf<LightWalletEndpoint>()
 
-            resubmitToPlanEndpoints(store, txId, a) { endpoint ->
+            resubmitToPlanEndpoints(store, txId, a) { endpoint, _ ->
                 asked += endpoint
                 if (endpoint == a) throw java.io.IOException("reset") else TransactionSubmitResult.Success(txId)
             }

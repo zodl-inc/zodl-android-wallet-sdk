@@ -13,6 +13,7 @@ import cash.z.ecc.android.sdk.internal.ext.toProposalException
 import cash.z.ecc.android.sdk.internal.ext.toTPQMoveException
 import cash.z.ecc.android.sdk.internal.jni.SeedSpendException
 import cash.z.ecc.android.sdk.internal.transaction.MigrationTransactionMarks
+import cash.z.ecc.android.sdk.internal.transaction.SubmitDeadlines
 import cash.z.ecc.android.sdk.internal.transaction.submitTransaction
 import cash.z.ecc.android.sdk.model.Account
 import cash.z.ecc.android.sdk.model.AccountUuid
@@ -71,7 +72,9 @@ internal class SlipstreamSpendService(
     /** [ensureSaplingParams] over Tor only: for a proposal that requires Tor. */
     private val ensureSaplingParamsOverTor: suspend () -> Unit = { throw TorUnavailableException() },
     private val torRouting: MigrationTorRouting =
-        MigrationTorRouting(migrationMarks, null, network, walletTip)
+        MigrationTorRouting(migrationMarks, null, network, walletTip),
+    /** The wallet's submit deadlines (see [SubmitDeadlines]); in memory by default (tests). */
+    private val submitDeadlines: SubmitDeadlines = SubmitDeadlines(null, "")
 ) {
     /**
      * Proposes the move of [sources], already validated and encoded as [draws] (see `toJniTPQMoveDraws`), to
@@ -318,8 +321,16 @@ internal class SlipstreamSpendService(
 
     private suspend fun submit(txId: FirstClassByteArray): TransactionSubmitResult {
         val raw = readRawTransaction(txId)
-        return torRouting.submitNew(defaultEndpoint, raw, txId) {
-            walletClient.submitTransaction(raw, txId, sdkFlags, network, walletTip = walletTip)
+        val deadline = submitDeadlines.deadlineOf(txId)
+        return torRouting.submitNew(defaultEndpoint, raw, txId, deadline) {
+            walletClient.submitTransaction(
+                raw,
+                txId,
+                sdkFlags,
+                network,
+                submitDeadline = deadline,
+                walletTip = walletTip
+            )
         }
     }
 
