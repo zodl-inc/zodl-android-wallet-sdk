@@ -124,6 +124,7 @@ internal class SlipstreamEngine(
     val progress = MutableStateFlow(PercentDecimal.ZERO_PERCENT)
     val areFundsSpendable = MutableStateFlow(false)
     val networkHeight = MutableStateFlow<BlockHeight?>(null)
+    val isChainTipFresh = MutableStateFlow(false)
     val fullyScannedHeight = MutableStateFlow<BlockHeight?>(null)
     val walletBalances = MutableStateFlow<Map<AccountUuid, AccountBalance>?>(null)
     val lastSnapshot = MutableStateFlow<SlipstreamSnapshot?>(null)
@@ -314,6 +315,7 @@ internal class SlipstreamEngine(
         staleTipTicks = if (snap.tipFresh) 0 else staleTipTicks + 1
 
         if (snap.chainTip > 0) networkHeight.value = BlockHeight.new(snap.chainTip)
+        isChainTipFresh.value = snap.tipFresh
         progress.value = permilleToPercentDecimal(snap.progressPermille)
         areFundsSpendable.value = snap.spendableHint
 

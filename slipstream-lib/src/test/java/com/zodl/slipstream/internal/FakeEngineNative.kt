@@ -113,12 +113,16 @@ internal class FakeEngineNative : EngineNative {
     }
 }
 
+/** The chain tip of every [snapshotOf], also of the one a fake engine opens with. */
+internal const val PERSISTED_TIP = 100L
+
 internal fun snapshotOf(
     state: Int,
     fetched: Long = 0,
+    tipFresh: Boolean = false,
     txSetVersion: Long = 0
 ) = SlipstreamSnapshot(
-    chainTip = 100,
+    chainTip = PERSISTED_TIP,
     fetchedBlocks = fetched,
     scannedBlocks = 0,
     enhancedTxs = 0,
@@ -130,6 +134,6 @@ internal fun snapshotOf(
     isRecovering = false,
     progressPermille = 0,
     stalledSeconds = 0,
-    tipFresh = false,
+    tipFresh = tipFresh,
     txSetVersion = txSetVersion
 )

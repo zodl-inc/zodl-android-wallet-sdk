@@ -389,6 +389,7 @@ class SlipstreamSynchronizer internal constructor(
     override val progress: Flow<PercentDecimal> = engine.progress
     override val areFundsSpendable: Flow<Boolean> = engine.areFundsSpendable
     override val networkHeight = engine.networkHeight
+    override val isChainTipFresh = engine.isChainTipFresh
     override val fullyScannedHeight = engine.fullyScannedHeight
     override val walletBalances = engine.walletBalances
 
