@@ -51,6 +51,13 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   call site.
 - With Tor on, the first use of Tor gives up when the Tor network cannot be reached within 60 s (for example, a
   network that blocks Tor); the next use tries again. Before, it waited for as long as the network blocked Tor.
+- `SlipstreamSynchronizer`: a transaction that was created through `Broadcaster` but never submitted, for example
+  because the app was killed in between, is now reliably sent by the SDK while the wallet is open, also after an app
+  restart. It goes to the synchronizer's default endpoint. Before, this needed 5 minutes of unbroken `SYNCED`, so it
+  almost never happened, and the documentation of `Broadcaster` said that it never does. `SdkSynchronizer` (the
+  lightwalletd engine) still waits for the caller to submit the transaction. Callers of
+  `Broadcaster.createProposedTransactions` and `Broadcaster.createTransactionFromPczt` must create a transaction only
+  once the user has confirmed the payment, and submit it right away: creating it is the commitment to send it.
 
 ### Fixed
 - `SeedPhrase` now accepts 12- and 18-word recovery phrases as well as 24-word phrases.
@@ -69,6 +76,12 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   returns the height of the last bundled checkpoint that is not after the given date, found from the times stored in
   the checkpoints. A date less than an hour from a checkpoint's time no longer gives the Sapling activation height
   either, which could happen in every release that has the function.
+- `SlipstreamSynchronizer`: a transaction whose submission failed was almost never sent again while the wallet was
+  open, because every new block delayed the retry. It is now sent again after about 15 s, then after growing delays of
+  up to about 5 minutes. Once a server has accepted it, it is sent again only about every 5 minutes. This ends when it
+  is mined, expires, or is refused for good. `onForeground` brings the next retry forward, unless a server has already
+  accepted the transaction. A transaction that was created but never submitted is first sent after about 1 minute,
+  which `onForeground` does not shorten (see also Changed). No retry starts during a migration pause or a `syncBurst`.
 
 ## [9.1.0] - 2026-12-22
 

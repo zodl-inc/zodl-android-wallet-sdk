@@ -111,9 +111,9 @@ internal class SlipstreamEngine(
     /**
      * Fires once per tick, after every engine-owned state update - the only per-heartbeat signal
      * available to host logic that needs a cadence rather than a state change (e.g. the T8
-     * resubmission tick, which needs "every 150 ticks" and cannot be built on a `StateFlow`, since
-     * `StateFlow` suppresses unchanged values). Exceptions are caught by the same try/catch as
-     * the rest of [tick] (see [startPolling]).
+     * resubmission tick, which checks its schedule on every tick and cannot be built on a `StateFlow`,
+     * since `StateFlow` suppresses unchanged values). The loop waits for it, so it must return
+     * quickly. Exceptions are caught by the same try/catch as the rest of [tick] (see [startPolling]).
      */
     var onTick: (suspend (SlipstreamSnapshot) -> Unit)? = null
 

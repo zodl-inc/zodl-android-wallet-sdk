@@ -3,6 +3,7 @@
 package com.zodl.slipstream.internal.spend
 
 import android.content.SharedPreferences
+import android.os.SystemClock
 import androidx.core.content.edit
 import cash.z.ecc.android.sdk.ext.fromHex
 import cash.z.ecc.android.sdk.ext.toHex
@@ -70,6 +71,18 @@ private fun decodeRejection(entry: String): StoredRejection? {
     return StoredRejection(code, URLDecoder.decode(parts[1], StandardCharsets.UTF_8.name()))
 }
 
+/** What a [SubmitPlanStore] knows about the submissions of one transaction. */
+internal data class SubmissionState(
+    /** Whether it was submitted to at least one endpoint. */
+    val isSubmitted: Boolean,
+    /** Whether an endpoint accepted it, in any process. */
+    val isAccepted: Boolean,
+    /** Whether the host is submitting it now ([SubmitPlanStore.beginSubmit]). */
+    val isInFlight: Boolean,
+    /** When the host's last submit in this process ended, or `null` when none did. */
+    val lastEndedAt: Long?
+)
+
 /**
  * The adapter's own submit-plan store for R29 (`broadcaster`) - `SdkBroadcaster`'s own
  * `PendingSubmitPlanStore` is `internal` to `sdk-lib`'s own broadcaster package and paired tightly
@@ -86,13 +99,21 @@ internal class SubmitPlanStore(
      * The wallet's migration transactions, shared through the SDK's preferences with the migration SDK and the
      * spend service: a transaction marked there is never rejected. In memory by default (tests).
      */
-    val migrationMarks: MigrationTransactionMarks = MigrationTransactionMarks(null, "")
+    val migrationMarks: MigrationTransactionMarks = MigrationTransactionMarks(null, ""),
+    /** Milliseconds of a monotonic clock that counts sleep, for [SubmissionState.lastEndedAt]. */
+    private val now: () -> Long = { SystemClock.elapsedRealtime() }
 ) {
     /**
      * What each endpoint last answered for each transaction in this process; see [recordSubmitOutcome].
      * [TransactionSubmitResult.NotAttempted] while a submission has not answered ([recordSubmitStarted]).
      */
     private val outcomes = mutableMapOf<String, MutableMap<LightWalletEndpoint, TransactionSubmitResult>>()
+
+    /** How many submits of each transaction are running; see [beginSubmit]. */
+    private val submitsInFlight = mutableMapOf<String, Int>()
+
+    /** When the last submit of each transaction ended; see [endSubmit]. */
+    private val submitEndedAt = mutableMapOf<String, Long>()
 
     private val rejections = MutableStateFlow(loadRejections())
 
@@ -131,6 +152,37 @@ internal class SubmitPlanStore(
     ) {
         outcomes.getOrPut(txId.byteArray.toHex()) { mutableMapOf() }[endpoint] =
             TransactionSubmitResult.NotAttempted(txId)
+    }
+
+    /**
+     * Records that the host started submitting [txId], so that the background resubmission does not send
+     * it at the same time. Submits to several endpoints can overlap: each one is paired with its own
+     * [endSubmit]. Not persisted.
+     */
+    @Synchronized
+    fun beginSubmit(txId: FirstClassByteArray) {
+        val key = txId.byteArray.toHex()
+        submitsInFlight[key] = (submitsInFlight[key] ?: 0) + 1
+    }
+
+    /** Records that a submit started with [beginSubmit] ended, with or without an answer. */
+    @Synchronized
+    fun endSubmit(txId: FirstClassByteArray) {
+        val key = txId.byteArray.toHex()
+        val remaining = (submitsInFlight[key] ?: 0) - 1
+        if (remaining > 0) submitsInFlight[key] = remaining else submitsInFlight.remove(key)
+        submitEndedAt[key] = now()
+    }
+
+    @Synchronized
+    fun submissionState(txId: FirstClassByteArray): SubmissionState {
+        val key = txId.byteArray.toHex()
+        return SubmissionState(
+            isSubmitted = endpointsFor(txId).isNotEmpty(),
+            isAccepted = acceptedBy(key).isNotEmpty(),
+            isInFlight = key in submitsInFlight,
+            lastEndedAt = submitEndedAt[key]
+        )
     }
 
     /**
@@ -251,6 +303,7 @@ internal class SubmitPlanStore(
         val keep = retained.mapTo(mutableSetOf()) { it.byteArray.toHex() }
         val scope = retentionScope
         retentionScope = null
+        submitEndedAt.keys.retainAll(keep)
         val stale =
             preferences.all.keys.filter { key ->
                 val prefix = TRANSACTION_FACT_PREFIXES.firstOrNull { key.startsWith(it) }
