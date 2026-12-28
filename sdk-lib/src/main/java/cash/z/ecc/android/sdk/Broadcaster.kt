@@ -74,6 +74,9 @@ interface Broadcaster {
      *         failed.
      * @throws TransactionEncoderException.TransactionNotCreatedException if the transactions
      *         could not be created for another reason.
+     * @throws TransactionEncoderException.TransactionNotFoundException if the transactions were stored but could not be
+     *         prepared for submission. Do not create them again: the Slipstream engine sends them by itself (see
+     *         [Broadcaster]). The lightwalletd engine throws it only when a stored transaction cannot be read back.
      */
     @Suppress("LongParameterList")
     suspend fun createProposedTransactions(
@@ -92,6 +95,10 @@ interface Broadcaster {
      * right away: the SDK may send a created transaction by itself (see [Broadcaster]).
      *
      * @param submitDeadline as in [createProposedTransactions].
+     *
+     * @throws TransactionEncoderException.TransactionNotFoundException if the transaction was stored but could not be
+     *         prepared for submission. Do not create it again: the Slipstream engine sends it by itself (see
+     *         [Broadcaster]). The lightwalletd engine throws it only when a stored transaction cannot be read back.
      */
     suspend fun createTransactionFromPczt(
         pcztWithProofs: Pczt,

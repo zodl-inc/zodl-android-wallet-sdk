@@ -649,15 +649,18 @@ sealed class TransactionEncoderException(
         private fun readResolve(): Any = MissingParamsException
     }
 
+    /**
+     * The wallet created and stored a transaction, but could not read it back or prepare it for submission. The
+     * transaction may still be sent, so do not create it again.
+     */
     class TransactionNotFoundException
         @JvmOverloads
         constructor(
             transactionId: FirstClassByteArray,
             cause: Throwable? = null
         ) : TransactionEncoderException(
-                "Unable to find transactionId $transactionId in the repository. This means the wallet created a " +
-                    "transaction and then returned a row ID that does not actually exist. This is a scenario " +
-                    "where the wallet should have thrown an exception but failed to do so.",
+                "The transaction $transactionId was created, but it could not be read back or prepared for " +
+                    "submission. It may still be sent, so do not create it again.",
                 cause
             )
 
