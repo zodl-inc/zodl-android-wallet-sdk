@@ -136,6 +136,28 @@ internal object SlipstreamNative {
     @Throws(RuntimeException::class)
     external fun notifyTxChange(handle: Long): Boolean
 
+    /**
+     * `broadcastGuardWaiter`: counts a broadcast guard and returns its waiter at once. The waiter must be passed to
+     * [broadcastGuardWait] exactly once. No sign or value of these pointers means anything except 0, which is null.
+     */
+    @JvmStatic
+    @Throws(RuntimeException::class)
+    external fun broadcastGuardWaiter(handle: Long): Long
+
+    /**
+     * `broadcastGuardWait`: consumes the waiter and blocks until the engine fetches none of the wallet's own
+     * transactions. Takes no handle, and must never run on the Slipstream dispatcher, where a stop would queue behind
+     * it. Returns the guard, to be passed to [broadcastGuardRelease] exactly once.
+     */
+    @JvmStatic
+    @Throws(RuntimeException::class)
+    external fun broadcastGuardWait(waiter: Long): Long
+
+    /** `broadcastGuardRelease`: consumes the guard; the engine resumes its fetches a few seconds later. */
+    @JvmStatic
+    @Throws(RuntimeException::class)
+    external fun broadcastGuardRelease(guard: Long)
+
     /** `restoreAnchor` (`HOSTING.md` section 8): handle-less wallet-provisioning facts for `intent` restore/new. */
     @JvmStatic
     @Throws(RuntimeException::class)

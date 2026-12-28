@@ -26,6 +26,10 @@ order is as before.
   shows whether it was spent, for at most 100 blocks. `AccountBalance.unshielded` counts it and
   `Synchronizer.proposeShielding` leaves it out. An app that offers shielding from `unshielded` has to subtract
   `AccountBalance.unshieldedLocked` first, or the proposal can find nothing to shield.
+- **Migration broadcasts may first wait.** `OrchardMigrationSdk.executeNextPendingTransfer`, `submitNoteSplit` and
+  `storeSignedNoteSplitPczt` hold those later fetches back while they run, and first wait for the ones in progress, at
+  most 256 transactions. Raise the time limit your app puts on such a call. Closing the synchronizer, or stopping it by
+  going to the background, ends the wait.
 
 Migration to the post-quantum sync engine (Unreleased)
 ---------------------------------

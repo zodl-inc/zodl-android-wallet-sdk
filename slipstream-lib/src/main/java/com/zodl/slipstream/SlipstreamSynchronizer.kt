@@ -30,6 +30,7 @@ import cash.z.ecc.android.sdk.internal.Backend
 import cash.z.ecc.android.sdk.internal.FastestServerFetcher
 import cash.z.ecc.android.sdk.internal.Files
 import cash.z.ecc.android.sdk.internal.ImportAccountErrors
+import cash.z.ecc.android.sdk.internal.MigrationBroadcastGuards
 import cash.z.ecc.android.sdk.internal.TorOhttpSender
 import cash.z.ecc.android.sdk.internal.Twig
 import cash.z.ecc.android.sdk.internal.TypesafeBackendImpl
@@ -575,6 +576,10 @@ class SlipstreamSynchronizer internal constructor(
 
     // Settable, but never invoked - the engine owns reorg recovery internally; there is no host-visible chain-error event.
     override var onChainErrorHandler: ((BlockHeight, BlockHeight) -> Any)? = null
+
+    /** Lets the wallet's migration broadcasts hold back [engine]; closed once the engine is freed (see [close]). */
+    private val broadcastGuardRegistration =
+        MigrationBroadcastGuards.register(network, alias, engine::broadcastGuard)
 
     /*
      * The Android [Synchronizer] interface has no public `start()`; `new` auto-starts the poll
@@ -2273,6 +2278,7 @@ class SlipstreamSynchronizer internal constructor(
             this.shutdownJob = shutdownJob
             InstanceGuard.markShuttingDown(key, shutdownJob)
             shutdownJob.invokeOnCompletion {
+                broadcastGuardRegistration.close()
                 InstanceGuard.release(key)
                 scope.cancel()
             }

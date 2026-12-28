@@ -447,7 +447,10 @@ internal class OrchardMigrationSdkImpl(
      * thrown by the record step used to re-run the whole `logged` block — including a SECOND network
      * broadcast of the identical transaction.
      */
-    override suspend fun submitNoteSplit(proposal: NoteSplitProposal, usk: UnifiedSpendingKey): TransferResult {
+    override suspend fun submitNoteSplit(proposal: NoteSplitProposal, usk: UnifiedSpendingKey): TransferResult =
+        holdingBroadcastGuard { submitNoteSplitGuarded(proposal, usk) }
+
+    private suspend fun submitNoteSplitGuarded(proposal: NoteSplitProposal, usk: UnifiedSpendingKey): TransferResult {
         val prepared =
             gatedLogged("submitNoteSplit.prepare") {
                 val dbDataPath = dbDataPath()
@@ -490,6 +493,11 @@ internal class OrchardMigrationSdkImpl(
 
     /** Phase-split for the same reason as [submitNoteSplit]. */
     override suspend fun storeSignedNoteSplitPczt(
+        signedPczt: Pczt,
+        options: NetworkPrivacyOptions
+    ): TransferResult = holdingBroadcastGuard { storeSignedNoteSplitPcztGuarded(signedPczt, options) }
+
+    private suspend fun storeSignedNoteSplitPcztGuarded(
         signedPczt: Pczt,
         options: NetworkPrivacyOptions
     ): TransferResult {
@@ -770,6 +778,15 @@ internal class OrchardMigrationSdkImpl(
         val useTor: Boolean,
         val inFlightPrefs: PreferenceProvider? = null,
     )
+
+    /**
+     * Phase 0 of every broadcasting method, around the other three: the wallet's sync engine fetches none of the
+     * wallet's own transactions while [block] runs (see [MigrationBroadcastGuards]). The guard is taken before the
+     * prepare phase and outside both mutexes: a long wait then blocks no other migration operation, takes nothing off
+     * the in-flight mark's window, and leaves no mark behind when it is cancelled.
+     */
+    private suspend fun <T> holdingBroadcastGuard(block: suspend () -> T): T =
+        MigrationBroadcastGuards.holding(network, alias, block)
 
     /**
      * Phase 2 for every broadcasting method: the network send, serialized against other broadcasts
@@ -1139,6 +1156,12 @@ internal class OrchardMigrationSdkImpl(
      * the pre-signed plan for any node whose rejection text lacks those markers.
      */
     override suspend fun executeNextPendingTransfer(
+        options: NetworkPrivacyOptions,
+        useEstimatedTip: Boolean,
+    ): TransferAttemptOutcome =
+        holdingBroadcastGuard { executeNextPendingTransferGuarded(options, useEstimatedTip) }
+
+    private suspend fun executeNextPendingTransferGuarded(
         options: NetworkPrivacyOptions,
         useEstimatedTip: Boolean,
     ): TransferAttemptOutcome {

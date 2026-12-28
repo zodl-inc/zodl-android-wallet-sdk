@@ -25,6 +25,11 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - With Tor on, a transparent output that `SlipstreamSynchronizer` finds after the sync is locked until the server's
   answer shows whether it was spent, for at most 100 blocks. `AccountBalance.unshielded` counts it,
   `Synchronizer.proposeShielding` leaves it out, and `AccountBalance.unshieldedLocked` is its value.
+- `OrchardMigrationSdk.executeNextPendingTransfer`, `submitNoteSplit` and `storeSignedNoteSplitPczt` hold those later
+  fetches of a `SlipstreamSynchronizer` of the same wallet back until they return, because the server could otherwise
+  link the wallet's earlier transactions to the new one by their timing. With Tor on, a call can first wait for the
+  fetches in progress to stop, at most 256 transactions. An app that puts a time limit on a call must allow for that. A
+  call cancelled while it waits sends nothing, and so does one that throws because the fetches cannot be held back.
 - With Tor on or off, a request of `SlipstreamSynchronizer` for the history of a transparent address that fails in
   transport is sent once more and is then left for a later sync, and the sync goes on. `SYNCED` can therefore come with
   the history of an address not read yet.
