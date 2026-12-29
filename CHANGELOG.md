@@ -7,6 +7,8 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [9.2.0] - 2026-12-29
+
 ### Added
 - `AccountBalance.unshieldedLocked`: the part of `unshielded` that is locked for now and that
   `Synchronizer.proposeShielding` leaves out; see the locked outputs under Changed. `null` while it is not known, and
