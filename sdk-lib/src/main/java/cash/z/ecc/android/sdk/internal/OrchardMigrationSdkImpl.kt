@@ -104,7 +104,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
-import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.time.Clock
@@ -171,9 +170,10 @@ internal class OrchardMigrationSdkImpl(
 ) : OrchardMigrationSdk {
     /**
      * [NetworkPrivacyOptions.useTor] is a per-migration setting, independent of the app's global
-     * Tor toggle (`IsTorEnabledStorageProvider`) — this uses its own [TorClient], in its own
-     * on-disk directory ([migrationTorDir]), rather than sharing the main `Synchronizer`'s. Built
-     * lazily (a Tor runtime is nontrivial to spin up) and only if a broadcast actually asks for it.
+     * Tor toggle (`IsTorEnabledStorageProvider`). This takes an isolated handle of the process's one
+     * Tor client of the SDK's Tor directory ([TorClient.shared]): its streams never share a circuit
+     * with the wallet's, but it costs no second arti client (bootstrap, directory, guards, threads).
+     * Built lazily and only if a broadcast actually asks for it.
      */
     private val torClientLazy =
         SuspendingLazy<Unit, TorClient?> {
@@ -188,7 +188,7 @@ internal class OrchardMigrationSdkImpl(
                         saplingSpendFile = saplingParamTool.spendParamsFile,
                         zcashNetworkId = network.id,
                     )
-                TorClient.new(migrationTorDir(context), backend)
+                TorClient.shared(Files.getTorDir(context), backend)
             } catch (e: Exception) {
                 Twig.error(e) { "OrchardMigrationSdk: error instantiating migration Tor client" }
                 null
@@ -447,7 +447,10 @@ internal class OrchardMigrationSdkImpl(
      * thrown by the record step used to re-run the whole `logged` block — including a SECOND network
      * broadcast of the identical transaction.
      */
-    override suspend fun submitNoteSplit(proposal: NoteSplitProposal, usk: UnifiedSpendingKey): TransferResult {
+    override suspend fun submitNoteSplit(proposal: NoteSplitProposal, usk: UnifiedSpendingKey): TransferResult =
+        holdingBroadcastGuard { submitNoteSplitGuarded(proposal, usk) }
+
+    private suspend fun submitNoteSplitGuarded(proposal: NoteSplitProposal, usk: UnifiedSpendingKey): TransferResult {
         val prepared =
             gatedLogged("submitNoteSplit.prepare") {
                 val dbDataPath = dbDataPath()
@@ -490,6 +493,11 @@ internal class OrchardMigrationSdkImpl(
 
     /** Phase-split for the same reason as [submitNoteSplit]. */
     override suspend fun storeSignedNoteSplitPczt(
+        signedPczt: Pczt,
+        options: NetworkPrivacyOptions
+    ): TransferResult = holdingBroadcastGuard { storeSignedNoteSplitPcztGuarded(signedPczt, options) }
+
+    private suspend fun storeSignedNoteSplitPcztGuarded(
         signedPczt: Pczt,
         options: NetworkPrivacyOptions
     ): TransferResult {
@@ -770,6 +778,15 @@ internal class OrchardMigrationSdkImpl(
         val useTor: Boolean,
         val inFlightPrefs: PreferenceProvider? = null,
     )
+
+    /**
+     * Phase 0 of every broadcasting method, around the other three: the wallet's sync engine fetches none of the
+     * wallet's own transactions while [block] runs (see [MigrationBroadcastGuards]). The guard is taken before the
+     * prepare phase and outside both mutexes: a long wait then blocks no other migration operation, takes nothing off
+     * the in-flight mark's window, and leaves no mark behind when it is cancelled.
+     */
+    private suspend fun <T> holdingBroadcastGuard(block: suspend () -> T): T =
+        MigrationBroadcastGuards.holding(network, alias, block)
 
     /**
      * Phase 2 for every broadcasting method: the network send, serialized against other broadcasts
@@ -1141,6 +1158,12 @@ internal class OrchardMigrationSdkImpl(
     override suspend fun executeNextPendingTransfer(
         options: NetworkPrivacyOptions,
         useEstimatedTip: Boolean,
+    ): TransferAttemptOutcome =
+        holdingBroadcastGuard { executeNextPendingTransferGuarded(options, useEstimatedTip) }
+
+    private suspend fun executeNextPendingTransferGuarded(
+        options: NetworkPrivacyOptions,
+        useEstimatedTip: Boolean,
     ): TransferAttemptOutcome {
         reStampSyncBlockReadySince()
         val preparation =
@@ -1475,12 +1498,29 @@ internal class OrchardMigrationSdkImpl(
             migrationBackend.migratableOrchardTotal(dbDataPath, network, account)
         }
 
-    override suspend fun lockRemainingOrchardBalance() =
-        logged("lockRemainingOrchardBalance") {
+    override suspend fun lockRemainingOrchardBalance() = lockRemainingBalance(TransactionPool.ORCHARD)
+
+    override suspend fun lockRemainingBalance(source: TransactionPool) {
+        requireLockablePool(source)
+        logged("lockRemainingBalance") {
             val dbDataPath = dbDataPath()
             val account = account ?: noAccountAvailable()
-            migrationBackend.lockRemainingOrchardBalance(dbDataPath, network, account)
-            Unit
+            migrationBackend.lockRemainingBalance(dbDataPath, network, account, source)
+        }
+    }
+
+    override suspend fun unlockRemainingBalance(source: TransactionPool) {
+        requireLockablePool(source)
+        logged("unlockRemainingBalance") {
+            val dbDataPath = dbDataPath()
+            val account = account ?: noAccountAvailable()
+            migrationBackend.unlockRemainingBalance(dbDataPath, network, account, source)
+        }
+    }
+
+    private fun requireLockablePool(source: TransactionPool) =
+        require(source == TransactionPool.ORCHARD || source == TransactionPool.SAPLING) {
+            "A remaining balance cannot be locked in $source"
         }
 
     // ── Debug ─────────────────────────────────────────────────────────────────
@@ -1722,9 +1762,6 @@ internal class OrchardMigrationSdkImpl(
     private suspend fun migrationTorClient(): TorClient? =
         if (torClientProvider != null) torClientProvider.invoke() else torClientLazy.getInstance(Unit)
 
-    private suspend fun migrationTorDir(context: Context): File =
-        File(Files.getZcashNoBackupSubdirectory(context), MIGRATION_TOR_SUBDIR)
-
     private companion object {
         // Shared across every OrchardMigrationSdkImpl instance (a fresh one is constructed per
         // call site — see the class doc), so the isSyncBlocked() background poll and any real
@@ -1777,11 +1814,6 @@ internal class OrchardMigrationSdkImpl(
          * forever, and with sync stopped the plan's scanned-tip-based expiry can never fire either.
          */
         const val READY_TO_BROADCAST_BLOCK_CAP_MULTIPLIER = 3L
-
-        // Separate from Files.TOR_SUBDIR (the main Synchronizer's shared Tor directory) — a
-        // distinct on-disk Tor client/circuit state for migration broadcasts, per NetworkPrivacyOptions.useTor
-        // being an independent, per-migration setting rather than the app's global Tor toggle.
-        const val MIGRATION_TOR_SUBDIR = "tor_migration"
     }
 }
 

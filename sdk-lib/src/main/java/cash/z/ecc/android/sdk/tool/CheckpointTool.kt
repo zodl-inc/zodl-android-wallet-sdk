@@ -9,15 +9,12 @@ import cash.z.ecc.android.sdk.internal.Twig
 import cash.z.ecc.android.sdk.internal.model.Checkpoint
 import cash.z.ecc.android.sdk.internal.model.ext.from
 import cash.z.ecc.android.sdk.model.BlockHeight
-import cash.z.ecc.android.sdk.model.BlockSpacing
 import cash.z.ecc.android.sdk.model.ZcashNetwork
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.BufferedReader
 import java.io.IOException
 import java.util.Locale
-import kotlin.math.abs
-import kotlin.time.Clock
 import kotlin.time.Instant
 
 /**
@@ -193,163 +190,57 @@ internal object CheckpointTool {
         throw lastException!!
     }
 
-    // These two come values from the Zcash Swift SDK. The average time between 2500 blocks during last 10
-    // checkpoints (estimated March 31, 2025) is 52.33 hours for mainnet. And the average time between 10,000 blocks
-    // during last 10 checkpoints (estimated March 31, 2025) is 134.93 hours for testnet.
-    private const val AVG_INTERVAL_TIME_MAINNET = 52.33f
-    private const val AVG_INTERVAL_TIME_TESTNET = 134.93f
-
-    private const val CHECKPOINT_BLOCK_INTERVAL_MAINNET = 2_500
-    private const val CHECKPOINT_BLOCK_INTERVAL_TESTNET = 10_000
-
-    private const val MILLIS_IN_HOUR = 3_600_000
-
     /**
-     * The average time between two checkpoints, in hours, for checkpoints at [height]. The averages above were
-     * measured at the 75 s spacing, so heights from NU7 on, which have a shorter spacing, get a proportionally
-     * shorter interval.
-     */
-    internal fun avgIntervalHoursAt(
-        network: ZcashNetwork,
-        height: Long,
-        measuredAvgHours: Float
-    ): Float {
-        val nu7 = BlockSpacing.nu7ActivationHeight(network)
-        return if (nu7 != null && height >= nu7.value) {
-            measuredAvgHours / BlockSpacing.NU7_RATIO
-        } else {
-            measuredAvgHours
-        }
-    }
-
-    /**
-     * This API takes a given date and finds out the closes checkpoint's height for it. Each block checkpoint has a
-     * timestamp stored that is used for this calculation.
+     * Finds the checkpoint to start from for a wallet born at the given date, using the time stored in each bundled
+     * checkpoint.
      *
-     * @param context
-     * @param date The given date to find the closest checkpoint for.
+     * @param context the context from which to load assets.
+     * @param date The given date to find the checkpoint for.
      * @param network The network to use for the calculation.
-     * @return The height of the closest checkpoint for the given date, or the latest checkpoint height if the given
-     * date is over it. It returns the sapling activation height if the given date is before it.
+     * @return The height of the latest checkpoint that is not after the given date, which is the newest checkpoint
+     * for a date past it. It returns the sapling activation height if the given date is before the first checkpoint.
      */
-    @Suppress("ReturnCount")
     internal suspend fun estimateBirthdayHeight(
         context: Context,
         date: Instant,
         network: ZcashNetwork,
     ): BlockHeight {
-        val avgIntervalTime =
-            if (network == ZcashNetwork.Mainnet) {
-                AVG_INTERVAL_TIME_MAINNET
-            } else {
-                AVG_INTERVAL_TIME_TESTNET
-            }
-        val blockInterval =
-            if (network == ZcashNetwork.Mainnet) {
-                CHECKPOINT_BLOCK_INTERVAL_MAINNET
-            } else {
-                CHECKPOINT_BLOCK_INTERVAL_TESTNET
-            }
-        val saplingActivationHeight =
-            if (network == ZcashNetwork.Mainnet) {
-                ZcashNetwork.Mainnet.saplingActivationHeight
-            } else {
-                ZcashNetwork.Testnet.saplingActivationHeight
+        val directory = checkpointDirectory(network)
+        val treeFiles = getFilteredFileNames(context, directory, birthday = null)
+        val checkpoint =
+            findLastCheckpointNotAfter(date, treeFiles) {
+                getFirstValidWalletBirthday(context, network, directory, it)
             }
 
-        val latestCheckpoint = loadLast(context, network)
-        val latestCheckpointTime = latestCheckpoint.epochTimeMillis
-
-        // If above the latest checkpoint, return the checkpoint height
-        if (date.toEpochMilliseconds() >= latestCheckpointTime) {
-            return latestCheckpoint.height
-        }
-
-        // Phase 1, estimate possible height
-        val nowTimeIntervalSince1970 = Clock.System.now().toEpochMilliseconds()
-        val timeDiff =
-            (nowTimeIntervalSince1970 - date.toEpochMilliseconds()) -
-                (nowTimeIntervalSince1970 - latestCheckpointTime)
-        val latestAvgIntervalTime = avgIntervalHoursAt(network, latestCheckpoint.height.value, avgIntervalTime)
-        val blockDiffHours = ((timeDiff / MILLIS_IN_HOUR) / latestAvgIntervalTime) * blockInterval
-
-        val heightToLookAround = (
-            (latestCheckpoint.height.value - blockDiffHours.toInt()) /
-                blockInterval * blockInterval
-        )
-
-        // If bellow the sapling activation height, return the sapling activation height
-        if (heightToLookAround <= saplingActivationHeight.value) {
-            return saplingActivationHeight
-        }
-
-        return loadCheckpointAndEstimate(
-            avgIntervalTime = avgIntervalTime,
-            blockInterval = blockInterval,
-            context = context,
-            date = date,
-            lookAround = heightToLookAround,
-            network = network,
-            saplingActivationHeight = saplingActivationHeight
-        )
+        return checkpoint?.height ?: network.saplingActivationHeight
     }
 
-    @Suppress("LongParameterList", "ReturnCount")
-    private suspend fun loadCheckpointAndEstimate(
-        avgIntervalTime: Float,
-        blockInterval: Int,
-        context: Context,
+    /**
+     * Binary search over [treeFiles], which are sorted from the newest, so only a few of them are loaded.
+     *
+     * @param loadFirstValid loads the first readable checkpoint of the given files, so the next older one replaces a
+     * malformed file.
+     * @return the latest checkpoint that is not after [date], or null when all of them are after it.
+     */
+    @VisibleForTesting
+    internal suspend fun findLastCheckpointNotAfter(
         date: Instant,
-        lookAround: Long,
-        network: ZcashNetwork,
-        saplingActivationHeight: BlockHeight
-    ): BlockHeight {
-        var heightToLookAround = lookAround
-
-        // Phase 2, load checkpoint and evaluate against the given date
-        val loadedCheckpoint =
-            loadNearest(
-                context,
-                network,
-                BlockHeight(heightToLookAround),
-            )
-
-        // The loaded checkpoint is exactly the one
-        var hoursApart = (loadedCheckpoint.epochTimeMillis - date.toEpochMilliseconds()) / MILLIS_IN_HOUR
-        if (hoursApart < 0 &&
-            abs(hoursApart) < avgIntervalHoursAt(network, loadedCheckpoint.height.value, avgIntervalTime)
-        ) {
-            return loadedCheckpoint.height
-        }
-
-        if (hoursApart < 0) {
-            // The loaded checkpoint is lower, increase until reached the one
-            var closestHeight = loadedCheckpoint.height
-            while (abs(hoursApart) > avgIntervalHoursAt(network, closestHeight.value, avgIntervalTime)) {
-                heightToLookAround += blockInterval
-                val newCheckpoint = loadNearest(context, network, BlockHeight.new(heightToLookAround))
-                hoursApart = (newCheckpoint.epochTimeMillis - date.toEpochMilliseconds()) / MILLIS_IN_HOUR
-                if (hoursApart < 0 &&
-                    abs(hoursApart) < avgIntervalHoursAt(network, newCheckpoint.height.value, avgIntervalTime)
-                ) {
-                    return newCheckpoint.height
-                } else if (hoursApart >= 0) {
-                    return closestHeight
-                }
-                closestHeight = newCheckpoint.height
-            }
-        } else {
-            // The loaded checkpoint is higher, decrease until reached the one
-            while (hoursApart > 0) {
-                heightToLookAround -= blockInterval
-                val newCheckpoint = loadNearest(context, network, BlockHeight.new(heightToLookAround))
-                hoursApart = (newCheckpoint.epochTimeMillis - date.toEpochMilliseconds()) / MILLIS_IN_HOUR
-                if (hoursApart < 0) {
-                    return newCheckpoint.height
-                }
+        treeFiles: List<String>,
+        loadFirstValid: suspend (List<String>) -> Checkpoint
+    ): Checkpoint? {
+        var result: Checkpoint? = null
+        var start = 0
+        var end = treeFiles.size
+        while (start < end) {
+            val middle = (start + end) / 2
+            val checkpoint = loadFirstValid(treeFiles.subList(middle, treeFiles.size))
+            if (checkpoint.epochTimeMillis <= date.toEpochMilliseconds()) {
+                result = checkpoint
+                end = middle
+            } else {
+                start = middle + 1
             }
         }
-
-        return saplingActivationHeight
+        return result
     }
 }

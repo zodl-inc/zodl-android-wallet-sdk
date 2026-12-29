@@ -368,21 +368,21 @@ mod list_transactions_sql_tests {
 
     #[test]
     fn uses_proved_only_migration_source_when_present() {
-        let sql = list_transactions_sql(false, false, true, true);
+        let sql = list_transactions_sql(false, false, true, true, TxRowScope::All);
         assert!(sql.contains("FROM v_migration_transactions vmt"));
         assert!(sql.contains("WHERE vmt.state = 'proved'"));
     }
 
     #[test]
     fn falls_back_to_plain_view_when_pending_migrations_view_absent() {
-        let sql = list_transactions_sql(false, false, true, false);
+        let sql = list_transactions_sql(false, false, true, false, TxRowScope::All);
         assert!(sql.contains("FROM v_transactions AS tx"));
         assert!(!sql.contains("v_migration_transactions"));
     }
 
     #[test]
     fn zip318_kind_and_pending_migrations_flags_are_independent() {
-        let sql = list_transactions_sql(false, false, false, true);
+        let sql = list_transactions_sql(false, false, false, true, TxRowScope::All);
         assert!(sql.contains(
             ", 0, tx.spent_note_count, tx.pool_crossing_value, tx.trust_status, \
                  tx.pq_received FROM ("
@@ -393,7 +393,7 @@ mod list_transactions_sql_tests {
 
     #[test]
     fn recovering_and_account_filter_still_compose_with_pending_migrations_view() {
-        let sql = list_transactions_sql(true, true, true, true);
+        let sql = list_transactions_sql(true, true, true, true, TxRowScope::All);
         assert!(sql.starts_with(
             "SELECT tx.txid, tx.mined_height, tx.expiry_height, tx.tx_index, tx.raw, \
              tx.account_balance_delta, tx.total_spent, tx.total_received, tx.fee_paid, \
@@ -415,10 +415,26 @@ mod list_transactions_execution_tests {
     use super::*;
     use rusqlite::Connection;
 
+    /// MOB-3116: the pending-migration check reads only these rows, not the raw bytes of the
+    /// whole history.
+    #[test]
+    fn the_unmined_scope_leaves_out_every_mined_row() {
+        let conn = seeded_connection_with_migration_states();
+        let sql = list_transactions_sql(false, false, true, true, TxRowScope::Unmined);
+        let mut stmt = conn.prepare(&sql).unwrap();
+        let rows: Vec<TxRow> = stmt
+            .query_map([], |row| Ok(TxRow::from_row(row).unwrap()))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].mined_height, None);
+    }
+
     #[test]
     fn plain_view_query_prepares_and_returns_the_one_ordinary_row() {
         let conn = seeded_connection_with_migration_states();
-        let sql = list_transactions_sql(false, false, true, false);
+        let sql = list_transactions_sql(false, false, true, false, TxRowScope::All);
         let mut stmt = conn.prepare(&sql).unwrap();
         let rows: Vec<TxRow> = stmt
             .query_map([], |row| Ok(TxRow::from_row(row).unwrap()))
@@ -432,7 +448,7 @@ mod list_transactions_execution_tests {
     #[test]
     fn merged_view_query_prepares_and_returns_both_rows_with_nulls_intact() {
         let conn = seeded_connection_with_migration_states();
-        let sql = list_transactions_sql(false, false, true, true);
+        let sql = list_transactions_sql(false, false, true, true, TxRowScope::All);
         let mut stmt = conn.prepare(&sql).unwrap();
         let rows: Vec<TxRow> = stmt
             .query_map([], |row| Ok(TxRow::from_row(row).unwrap()))
@@ -452,7 +468,7 @@ mod list_transactions_execution_tests {
     #[test]
     fn trust_spent_and_pool_crossing_columns_are_carried_from_both_sources() {
         let conn = seeded_connection_with_migration_states();
-        let sql = list_transactions_sql(false, false, true, true);
+        let sql = list_transactions_sql(false, false, true, true, TxRowScope::All);
         let mut stmt = conn.prepare(&sql).unwrap();
         let rows: Vec<TxRow> = stmt
             .query_map([], |row| Ok(TxRow::from_row(row).unwrap()))
@@ -489,7 +505,7 @@ mod list_transactions_execution_tests {
                     1_699_999_000, 0, 0, 0, X'cc', 1, NULL, 1, 0;",
         )
         .unwrap();
-        let sql = list_transactions_sql(false, false, true, false);
+        let sql = list_transactions_sql(false, false, true, false, TxRowScope::All);
         let mut stmt = conn.prepare(&sql).unwrap();
         let rows: Vec<TxRow> = stmt
             .query_map([], |row| Ok(TxRow::from_row(row).unwrap()))
@@ -516,7 +532,7 @@ mod list_transactions_execution_tests {
                     NULL AS pool_crossing_value, NULL AS trust_status, 0 AS pq_received;",
         )
         .unwrap();
-        let sql = list_transactions_sql(false, false, true, false);
+        let sql = list_transactions_sql(false, false, true, false, TxRowScope::All);
         let row = conn
             .query_row(&sql, [], |row| Ok(TxRow::from_row(row).unwrap()))
             .unwrap();
@@ -564,7 +580,7 @@ mod list_transactions_execution_tests {
     fn only_the_proved_migration_row_is_included() {
         let conn = seeded_connection_with_migration_states();
         assert!(has_pending_migrations_view(&conn));
-        let sql = list_transactions_sql(false, false, true, true);
+        let sql = list_transactions_sql(false, false, true, true, TxRowScope::All);
         let mut stmt = conn.prepare(&sql).unwrap();
         let rows: Vec<TxRow> = stmt
             .query_map([], |row| Ok(TxRow::from_row(row).unwrap()))
@@ -607,7 +623,7 @@ mod list_transactions_execution_tests {
              SELECT * FROM v_migration_transactions_fixture;",
         )
         .unwrap();
-        let sql = list_transactions_sql(false, false, true, true);
+        let sql = list_transactions_sql(false, false, true, true, TxRowScope::All);
         let mut stmt = conn.prepare(&sql).unwrap();
         let rows: Vec<TxRow> = stmt
             .query_map([], |row| Ok(TxRow::from_row(row).unwrap()))
@@ -679,12 +695,25 @@ mod list_transactions_real_schema_tests {
         ));
         for has_pending in [false, true] {
             for has_account_filter in [false, true] {
-                let sql = list_transactions_sql(false, has_account_filter, true, has_pending);
-                conn.prepare(&sql)
-                    .unwrap_or_else(|e| panic!("prepare failed for {sql}: {e}"));
+                for scope in [TxRowScope::All, TxRowScope::Unmined] {
+                    let sql =
+                        list_transactions_sql(false, has_account_filter, true, has_pending, scope);
+                    conn.prepare(&sql)
+                        .unwrap_or_else(|e| panic!("prepare failed for {sql}: {e}"));
+                }
             }
         }
     }
+}
+
+/// Which of the visible transactions `listTransactions` returns.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TxRowScope {
+    /// Every visible transaction.
+    All,
+    /// Only the transactions with no mined height, for a caller that would discard every other
+    /// row: each row carries the transaction's raw bytes, so the full list is large.
+    Unmined,
 }
 
 /// Builds `listTransactions`' SQL: base projection, an optional reconciliation LEFT JOIN +
@@ -707,6 +736,7 @@ fn list_transactions_sql(
     has_account_filter: bool,
     has_zip318_kind: bool,
     has_pending_migrations_view: bool,
+    scope: TxRowScope,
 ) -> String {
     let zip318_kind_projection = if has_zip318_kind {
         "tx.zip318_kind"
@@ -739,6 +769,10 @@ fn list_transactions_sql(
     if has_account_filter {
         conditions.push("tx.account_uuid = ?");
     }
+    match scope {
+        TxRowScope::All => {}
+        TxRowScope::Unmined => conditions.push("tx.mined_height IS NULL"),
+    }
     if !conditions.is_empty() {
         sql.push_str(" WHERE ");
         sql.push_str(&conditions.join(" AND "));
@@ -749,7 +783,7 @@ fn list_transactions_sql(
 
 /// `listTransactions`: the visible-transactions read (FFI_JNI_CONTRACT.md §7.1), optionally
 /// scoped to one account. `isRecovering` selects the reconciled-only filter; a null
-/// `accountUuid` returns every account's rows.
+/// `accountUuid` returns every account's rows; `unminedOnly` leaves out every mined transaction.
 #[unsafe(no_mangle)]
 pub extern "C" fn Java_com_zodl_slipstream_SlipstreamNative_listTransactions<'local>(
     mut env: JNIEnv<'local>,
@@ -757,8 +791,14 @@ pub extern "C" fn Java_com_zodl_slipstream_SlipstreamNative_listTransactions<'lo
     db_path: JString<'local>,
     is_recovering: jboolean,
     account_uuid: JByteArray<'local>,
+    unmined_only: jboolean,
 ) -> jobjectArray {
     let res = catch_unwind(&mut env, |env| {
+        let scope = if unmined_only != 0 {
+            TxRowScope::Unmined
+        } else {
+            TxRowScope::All
+        };
         let db_path = java_string_to_rust(env, &db_path)?;
         let account_uuid_bytes: Option<Vec<u8>> = if account_uuid.is_null() {
             None
@@ -779,6 +819,7 @@ pub extern "C" fn Java_com_zodl_slipstream_SlipstreamNative_listTransactions<'lo
             account_uuid_bytes.is_some(),
             has_zip318_kind,
             has_pending_migrations,
+            scope,
         );
         let mut stmt = conn
             .prepare(&sql)

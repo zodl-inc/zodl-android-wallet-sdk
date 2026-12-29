@@ -215,6 +215,7 @@ class CompactBlockProcessor internal constructor(
     private val _recoveryProgress = MutableStateFlow<PercentDecimal?>(null)
     private val _processorInfo = MutableStateFlow(ProcessorInfo(null, null, null))
     private val _networkHeight = MutableStateFlow<BlockHeight?>(null)
+    private val _isChainTipFresh = MutableStateFlow(false)
     private val _fullyScannedHeight = MutableStateFlow<BlockHeight?>(null)
     internal val walletBalances = MutableStateFlow<Map<AccountUuid, AccountBalance>?>(null)
 
@@ -267,6 +268,12 @@ class CompactBlockProcessor internal constructor(
      * updated but this allows consumers to have the information pushed instead of polling.
      */
     val networkHeight = _networkHeight.asStateFlow()
+
+    /**
+     * Whether [networkHeight] has been fetched from lightwalletd during this processor's lifetime.
+     * It turns `true` on the first successful fetch and never turns `false` again.
+     */
+    val isChainTipFresh = _isChainTipFresh.asStateFlow()
 
     /**
      * The first block this wallet cares about anything prior can be ignored. If a wallet has no
@@ -1019,6 +1026,7 @@ class CompactBlockProcessor internal constructor(
             overallSyncRange = syncRange,
             firstUnenhancedHeight = firstUnenhancedHeight
         )
+        _isChainTipFresh.value = true
 
         return true
     }
@@ -3075,8 +3083,15 @@ class CompactBlockProcessor internal constructor(
         } else if (requiresMissingTor) {
             Twig.warn { "Trx resubmission: Skipping ${transaction.txIdString()}, it requires Tor and has no plan" }
         }
-        return reason != null || requiresMissingTor
+        return reason != null || requiresMissingTor || isPastSubmitLimit(transaction)
     }
+
+    private suspend fun isPastSubmitLimit(transaction: DbTransactionOverview): Boolean =
+        pendingSubmitPlanStore.isPastSubmitLimit(transaction.rawId).also { isPastLimit ->
+            if (isPastLimit) {
+                Twig.debug { "Trx resubmission: Skipping ${transaction.txIdString()} past its submit deadline" }
+            }
+        }
 
     private suspend fun resubmitTransaction(transaction: DbTransactionOverview) {
         val submitPlan = pendingSubmitPlanStore.getSubmitPlan(transaction.rawId)
@@ -3123,11 +3138,15 @@ class CompactBlockProcessor internal constructor(
                 }
 
                 is TransactionSubmitResult.Failure -> {
-                    Twig.error { "Trx resubmission failure: ${response.description}" }
-                    throw LightWalletException.TransactionSubmitException(
-                        response.code,
-                        response.description,
-                    )
+                    if (response.isSubmitDeadlinePassed) {
+                        Twig.debug { "Trx resubmission: ${response.txIdString()} reached its submit deadline" }
+                    } else {
+                        Twig.error { "Trx resubmission failure: ${response.description}" }
+                        throw LightWalletException.TransactionSubmitException(
+                            response.code,
+                            response.description,
+                        )
+                    }
                 }
 
                 is TransactionSubmitResult.NotAttempted -> {

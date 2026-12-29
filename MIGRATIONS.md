@@ -3,6 +3,34 @@ Troubleshooting Migrations
 
 Note: Going forward, migrations will be incorporated into the CHANGELOG.md.
 
+Migration to Slipstream 0.10.0 (Unreleased)
+---------------------------------
+Nothing changes at a call site. With Tor on, `SlipstreamSynchronizer` does its work in a new order; with Tor off, the
+order is as before.
+
+- **`SYNCED` comes before the last transaction details.** The status becomes `SYNCED` when the blocks are scanned, and
+  the shielded balances are ready then. The memos, sent outputs and fees of transactions that cannot spend a
+  transparent output of the wallet follow, and `getTransactions` emits again when some are stored. Code that reads
+  transactions once at `SYNCED` has to keep collecting:
+  ```
+  // Before: enough, because every detail was stored by then
+  synchronizer.status.first { it == Synchronizer.Status.SYNCED }
+  show(synchronizer.getTransactions(accountUuid).first())
+
+  // After: also show what arrives later
+  synchronizer.getTransactions(accountUuid).collect { show(it) }
+  ```
+  An app that stops the synchronizer at `SYNCED`, for example at the end of a background task, loses nothing: the rest
+  is fetched after a later sync that is left running. Until then those transactions show no memo, sent output or fee.
+- **Transparent outputs can be locked.** An output found by those later fetches is locked until the server's answer
+  shows whether it was spent, for at most 100 blocks. `AccountBalance.unshielded` counts it and
+  `Synchronizer.proposeShielding` leaves it out. An app that offers shielding from `unshielded` has to subtract
+  `AccountBalance.unshieldedLocked` first, or the proposal can find nothing to shield.
+- **Migration broadcasts may first wait.** `OrchardMigrationSdk.executeNextPendingTransfer`, `submitNoteSplit` and
+  `storeSignedNoteSplitPczt` hold those later fetches back while they run, and first wait for the ones in progress, at
+  most 256 transactions. Raise the time limit your app puts on such a call. Closing the synchronizer, or stopping it by
+  going to the background, ends the wait.
+
 Migration to the post-quantum sync engine (Unreleased)
 ---------------------------------
 Nothing changes at a call site; three things change around it.

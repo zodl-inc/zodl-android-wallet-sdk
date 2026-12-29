@@ -4,6 +4,7 @@ import cash.z.ecc.android.sdk.internal.jni.JNI_ACCOUNT_UUID_BYTES_SIZE
 import cash.z.ecc.android.sdk.internal.model.JniAccountBalance
 import org.junit.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 
 class AccountBalanceTest {
     @Test
@@ -32,6 +33,14 @@ class AccountBalanceTest {
 
         assertEquals(Zatoshi(50_000), balance.unshielded)
         assertEquals(Zatoshi(20_000), balance.unshieldedSpendable)
+    }
+
+    /** `JniAccountBalance` carries no locked value: unknown, not zero. */
+    @Test
+    fun the_locked_part_of_the_unshielded_balance_is_unknown() {
+        val balance = AccountBalance.new(jniBalance(unshielded = 50_000, tpqSpendable = 0, tpqPending = 0))
+
+        assertNull(balance.unshieldedLocked)
     }
 
     @Test

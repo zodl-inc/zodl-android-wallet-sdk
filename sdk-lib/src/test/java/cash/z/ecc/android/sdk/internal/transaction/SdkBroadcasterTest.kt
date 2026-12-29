@@ -36,6 +36,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Instant
 
 @Suppress("LargeClass")
 class SdkBroadcasterTest {
@@ -885,7 +886,8 @@ class SdkBroadcasterTest {
             account: Account,
             seed: FirstClassByteArray,
             ovkPolicy: OvkPolicy,
-            sizeBound: TransactionSizeBound
+            sizeBound: TransactionSizeBound,
+            submitDeadline: Instant?
         ): List<CreatedTransaction> {
             proposedTransactionCreateCount += 1
             return createdTransactions
@@ -893,7 +895,8 @@ class SdkBroadcasterTest {
 
         override suspend fun createTransactionFromPczt(
             pcztWithProofs: Pczt,
-            pcztWithSignatures: Pczt
+            pcztWithSignatures: Pczt,
+            submitDeadline: Instant?
         ): List<CreatedTransaction> {
             pcztCreateCount += 1
             return pcztTransactions

@@ -61,6 +61,7 @@ import cash.z.ecc.android.sdk.internal.transaction.OutboundTransactionManager
 import cash.z.ecc.android.sdk.internal.transaction.OutboundTransactionManagerImpl
 import cash.z.ecc.android.sdk.internal.transaction.PendingSubmitPlanStore
 import cash.z.ecc.android.sdk.internal.transaction.SdkBroadcaster
+import cash.z.ecc.android.sdk.internal.transaction.SubmitDeadline
 import cash.z.ecc.android.sdk.internal.transaction.SubmitPlanExecutor
 import cash.z.ecc.android.sdk.internal.transaction.TransactionEncoder
 import cash.z.ecc.android.sdk.internal.transaction.TransactionEncoderImpl
@@ -386,6 +387,7 @@ class SdkSynchronizer private constructor(
                     sdkFlags = sdkFlags,
                     network = network,
                     requiresTor = pendingSubmitPlanStore.migrationMarks::requiresTor,
+                    submitDeadline = pendingSubmitPlanStore.submitDeadlines::deadlineOf,
                     walletTip = { walletTipForSubmission(backend) }
                 ),
             pendingSubmitPlanStore = pendingSubmitPlanStore
@@ -504,6 +506,12 @@ class SdkSynchronizer private constructor(
      * latest height scanned and is useful for determining block confirmations and expiration.
      */
     override val networkHeight: StateFlow<BlockHeight?> = processor.networkHeight
+
+    /**
+     * True once the latest block height has been fetched from lightwalletd during this
+     * synchronizer's lifetime; see [Synchronizer.isChainTipFresh].
+     */
+    override val isChainTipFresh: StateFlow<Boolean> = processor.isChainTipFresh
 
     override val fullyScannedHeight: StateFlow<BlockHeight?> = processor.fullyScannedHeight
 
@@ -1905,13 +1913,16 @@ internal object DefaultSynchronizerFactory {
         blockStore: CompactBlockRepository
     ): CompactBlockDownloader = CompactBlockDownloader(walletClient, blockStore)
 
+    @Suppress("LongParameterList")
     internal fun defaultTxManager(
         encoder: TransactionEncoder,
         service: CombinedWalletClient,
         sdkFlags: SdkFlags,
         network: ZcashNetwork,
+        submitDeadline: suspend (FirstClassByteArray) -> SubmitDeadline?,
         walletTip: suspend () -> Long?
-    ): OutboundTransactionManager = OutboundTransactionManagerImpl.new(encoder, service, sdkFlags, network, walletTip)
+    ): OutboundTransactionManager =
+        OutboundTransactionManagerImpl.new(encoder, service, sdkFlags, network, submitDeadline, walletTip)
 
     @Suppress("LongParameterList")
     internal fun defaultProcessor(

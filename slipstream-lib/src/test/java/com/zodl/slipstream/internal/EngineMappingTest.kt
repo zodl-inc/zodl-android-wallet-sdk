@@ -385,6 +385,32 @@ class EngineMappingTest {
         assertEquals(Zatoshi(42), balance.unshieldedSpendable)
     }
 
+    /** Locked value is a part of the unshielded total and, like the pools' locked value, no tip makes it less known. */
+    @Test
+    fun unshielded_locked_maps_with_a_fresh_and_with_a_stale_tip() {
+        val uuid = ByteArray(16) { it.toByte() }
+        val summary =
+            summaryWith(uuid, sapling = SlipstreamPoolBalance(0, 0, 0, 0), unshielded = 42, unshieldedLocked = 30)
+
+        listOf(true, false).forEach { tipFresh ->
+            val balance =
+                summary.toAccountBalances(isRecovering = false, tipFresh = tipFresh).getValue(AccountUuid.new(uuid))
+
+            assertEquals(Zatoshi(42), balance.unshielded, "tipFresh=$tipFresh")
+            assertEquals(Zatoshi(30), balance.unshieldedLocked, "tipFresh=$tipFresh")
+        }
+    }
+
+    @Test
+    fun unshielded_locked_is_unknown_while_recovering() {
+        val uuid = ByteArray(16) { it.toByte() }
+        val summary = summaryWith(uuid, sapling = SlipstreamPoolBalance(0, 0, 0, 0), unshielded = 42)
+
+        val balance = summary.toAccountBalances(isRecovering = true, tipFresh = true).getValue(AccountUuid.new(uuid))
+
+        assertNull(balance.unshieldedLocked)
+    }
+
     @Test
     fun multiple_accounts_all_map() {
         val uuidA = ByteArray(16) { 1 }
@@ -457,7 +483,8 @@ class EngineMappingTest {
         ironwood: SlipstreamPoolBalance = SlipstreamPoolBalance(0, 0, 0, 0),
         tpqSpendable: Long = 0,
         tpqPending: Long = 0,
-        unshieldedSpendable: Long = 0
+        unshieldedSpendable: Long = 0,
+        unshieldedLocked: Long = 0
     ) = SlipstreamAccountBalance(
         uuid,
         sapling,
@@ -466,7 +493,8 @@ class EngineMappingTest {
         unshielded = unshielded,
         tpqSpendable = tpqSpendable,
         tpqPending = tpqPending,
-        unshieldedSpendable = unshieldedSpendable
+        unshieldedSpendable = unshieldedSpendable,
+        unshieldedLocked = unshieldedLocked
     )
 
     @Suppress("LongParameterList")
@@ -478,7 +506,8 @@ class EngineMappingTest {
         ironwood: SlipstreamPoolBalance = SlipstreamPoolBalance(0, 0, 0, 0),
         tpqSpendable: Long = 0,
         tpqPending: Long = 0,
-        unshieldedSpendable: Long = 0
+        unshieldedSpendable: Long = 0,
+        unshieldedLocked: Long = 0
     ) = SlipstreamWalletSummary(
         accountBalances =
             arrayOf(
@@ -490,7 +519,8 @@ class EngineMappingTest {
                     ironwood,
                     tpqSpendable,
                     tpqPending,
-                    unshieldedSpendable
+                    unshieldedSpendable,
+                    unshieldedLocked
                 )
             ),
         chainTipHeight = 0,

@@ -135,6 +135,13 @@ interface CombinedWalletClient : Disposable {
      * unrecoverable. That might be time to switch to a mirror or just reconnect.
      */
     fun reconnect()
+
+    /**
+     * Releases the connection a [ServiceMode.Group] holds, once the work of that group is done (one
+     * transaction's submission or fetch), so it does not stay open for the life of this client. A later
+     * call in the same group opens a new one. Does nothing for other modes or an unknown group.
+     */
+    suspend fun closeGroup(serviceMode: ServiceMode) {}
 }
 
 /**
@@ -147,7 +154,8 @@ sealed interface ServiceMode {
     data object Direct : ServiceMode
 
     /**
-     * Default Tor connection is used, lives for the lifetime of the CombinedWalletClient.
+     * Default Tor connection is used: for calls that identify nothing of the wallet (server info,
+     * probes) only. Over an OHTTP gateway it is the one connection all such calls of the process share.
      */
     data object DefaultTor : ServiceMode
 
@@ -157,8 +165,9 @@ sealed interface ServiceMode {
     data object UniqueTor : ServiceMode
 
     /**
-     * Tor connection is used tagged by a given group name (String).
-     * Tags are held in memory for the lifetime of the CombinedWalletClient.
+     * Tor connection is used tagged by a given group name (String): an isolated connection the calls
+     * of the group share. It is released by [CombinedWalletClient.closeGroup] and replaced after
+     * 10 minutes at most.
      */
     data class Group(
         val group: String,

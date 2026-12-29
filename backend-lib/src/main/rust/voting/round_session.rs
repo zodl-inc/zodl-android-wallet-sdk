@@ -209,23 +209,20 @@ pub(super) fn session_from_handle(handle: jlong) -> anyhow::Result<Arc<RoundSess
 }
 
 /// Resolves a `tor_runtime: jlong` JNI parameter to the live [`TorRuntime`] it
-/// points at.
-///
-/// Same pointer-resolution pattern `lib.rs`'s `TorClient_httpGet` and friends
-/// use (`std::ptr::with_exposed_provenance_mut` + `as_mut`), factored out here
-/// since this module needs it twice (`openRoundSessionNative` to build the
-/// session's route, `runRoundNative` to drive the async round-driver run).
+/// points at, borrowed shared (`std::ptr::with_exposed_provenance` + `as_ref`),
+/// like `shared_tor_runtime` in `lib.rs`: other Tor calls borrow the same
+/// runtime while a voting call holds it, so no `&mut` to it may be made.
+/// Used by `openRoundSessionNative` (the session's route), `runRoundNative` and
+/// `runShareTrackingSessionNative` (the executor that drives the run).
 ///
 /// # Safety
 ///
 /// `tor_runtime` must be a live pointer previously returned by
 /// `TorClient_createTorRuntime` and not yet freed by `TorClient_freeTorRuntime`
 /// for the whole duration the caller uses the returned reference.
-pub(super) unsafe fn resolve_tor_runtime<'a>(
-    tor_runtime: jlong,
-) -> anyhow::Result<&'a mut TorRuntime> {
-    let ptr = std::ptr::with_exposed_provenance_mut::<TorRuntime>(tor_runtime as usize);
-    unsafe { ptr.as_mut() }.ok_or_else(|| anyhow!("A Tor runtime is required"))
+pub(super) unsafe fn resolve_tor_runtime<'a>(tor_runtime: jlong) -> anyhow::Result<&'a TorRuntime> {
+    let ptr = std::ptr::with_exposed_provenance::<TorRuntime>(tor_runtime as usize);
+    unsafe { ptr.as_ref() }.ok_or_else(|| anyhow!("A Tor runtime is required"))
 }
 
 /// Resolves the routing strategy for a voting session based on Tor availability,

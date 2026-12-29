@@ -26,28 +26,69 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
-@Suppress("TooManyFunctions")
+@Suppress("TooManyFunctions", "LongParameterList")
 class CombinedWalletClientImpl private constructor(
     private val lightWalletClient: LightWalletClient,
     private val isolatedTorClient: LazyTorClient?,
     private val endpoint: LightWalletEndpoint,
     private val torStreamingClientFactory: (suspend () -> LightWalletClient)?,
+    torWalletClientFactory: (suspend (shared: Boolean) -> PartialTorWalletClient)?,
+    private val nowMillis: () -> Long,
+    forgetSharedConnection: (suspend () -> Unit)?,
 ) : CombinedWalletClient {
-    private val cache = mutableMapOf<ServiceMode, PartialTorWalletClient>()
+    /**
+     * A cached Tor client of [ServiceMode.DefaultTor] or a [ServiceMode.Group]. [users] counts the calls
+     * running on it: an entry that is evicted or fails while in use is disposed by the last of them.
+     */
+    private class Cached(
+        val client: PartialTorWalletClient,
+        val createdAt: Long
+    ) {
+        var users = 0
+        var retired = false
+    }
+
+    private val cache = mutableMapOf<ServiceMode, Cached>()
+
+    /** Set by [dispose] under [cacheLock]: a connect that ends later must not cache its client. */
+    private var disposed = false
 
     private val streamingCache = mutableMapOf<ServiceMode, LightWalletClient>()
 
+    /** Serializes the direct calls, as before. Tor calls never take it. */
     private val semaphore = Mutex()
+
+    /** Guards [cache] only: never held across a connect or a call. */
+    private val cacheLock = Mutex()
+
+    private val torClientFactory: suspend (Boolean) -> PartialTorWalletClient =
+        torWalletClientFactory ?: { shared -> createTorWalletClient(shared) }
+
+    private val forgetShared: suspend () -> Unit = forgetSharedConnection ?: { forgetNativeSharedConnection() }
 
     override suspend fun dispose() {
         semaphore.withLock {
             lightWalletClient.dispose()
             isolatedTorClient?.dispose()
-            cache.forEach { (_, client) -> client.dispose() }
-            cache.clear()
+            val cached =
+                cacheLock.withLock {
+                    disposed = true
+                    cache.values.toList().also { cache.clear() }
+                }
+            cached.forEach { it.client.dispose() }
             streamingCache.forEach { (_, client) -> client.dispose() }
             streamingCache.clear()
         }
+    }
+
+    /**
+     * Disposes the cached client of [serviceMode] (a [ServiceMode.Group] whose work is done, such as one
+     * transaction's submission), so its connection and circuit do not outlive it. A call still running on
+     * it finishes first.
+     */
+    override suspend fun closeGroup(serviceMode: ServiceMode) {
+        val removed = cacheLock.withLock { cache.remove(serviceMode)?.let { retireLocked(it) } }
+        removed?.dispose()
     }
 
     override suspend fun fetchTransaction(
@@ -208,45 +249,164 @@ class CombinedWalletClientImpl private constructor(
         }
 
     /**
-     * Executes [block] against the client appropriate for [serviceMode] under [semaphore]. For
-     * [ServiceMode.Direct], the shared [lightWalletClient] is used directly. For Tor-mode requests, the
-     * Tor client is resolved lazily inside the Tor branches, backed by [LazyTorClient]'s cache.
+     * Executes [block] against the client appropriate for [serviceMode]. [ServiceMode.Direct] uses the
+     * shared [lightWalletClient] under [semaphore]. The Tor modes never wait for another call: their
+     * client is looked up or stored under [cacheLock] only, and a connect or a call runs outside it, so
+     * a slow Tor call (a stuck circuit, a long fetch) cannot hold up a submission. The connect itself
+     * does not wait for another one either ([TorClient.withConnectLease]).
+     *
+     * Privacy class, by mode: [ServiceMode.DefaultTor] is for calls that identify nothing of the
+     * wallet (server info, probes) and uses the one connection they all share
+     * ([TorClient.createSharedWalletClient]); [ServiceMode.Group] and [ServiceMode.UniqueTor] are
+     * wallet-identifying and get an isolated connection of their own ([TorClient.createWalletClient]),
+     * one per group or per call. A cached client is replaced after [CACHE_TTL_MILLIS].
      */
     @Suppress("TooGenericExceptionCaught")
     private suspend inline fun <T> execute(
         serviceMode: ServiceMode,
         block: PartialWalletClient.() -> T
     ): T =
-        semaphore.withLock {
-            when (serviceMode) {
-                ServiceMode.Direct -> {
-                    block(lightWalletClient)
-                }
+        when (serviceMode) {
+            ServiceMode.Direct -> {
+                semaphore.withLock { block(lightWalletClient) }
+            }
 
-                ServiceMode.UniqueTor -> {
-                    createTorWalletClient().use { block(it) }
-                }
+            ServiceMode.UniqueTor -> {
+                newTorWalletClient(shared = false).use { block(it) }
+            }
 
-                ServiceMode.DefaultTor,
-                is ServiceMode.Group -> {
-                    try {
-                        block(getOrCreate(serviceMode))
-                    } catch (e: Exception) {
-                        remove(serviceMode)
-                        throw e
+            ServiceMode.DefaultTor,
+            is ServiceMode.Group -> {
+                val entry = acquire(serviceMode)
+                // A call that throws, or returns the failure of a Tor call ([TorWalletClient] turns every
+                // native error into one), leaves its client unusable.
+                var failed = true
+                try {
+                    block(entry.client).also { failed = it is Response.Failure.OverTor<*> }
+                } finally {
+                    withContext(NonCancellable) {
+                        if (failed) dropFailed(serviceMode, entry)
+                        release(entry)
                     }
                 }
             }
         }
 
-    private suspend fun remove(serviceMode: ServiceMode) =
-        withContext(Dispatchers.Default) { cache.remove(serviceMode) }
+    /**
+     * A failed client is not reused: removed from the cache, it is disposed by the last call on it. For
+     * [ServiceMode.DefaultTor] the native side caches the shared connection as well, so it is dropped
+     * there too: otherwise the next connect would get the same broken connection back.
+     */
+    private suspend fun dropFailed(
+        serviceMode: ServiceMode,
+        entry: Cached
+    ) {
+        val removed =
+            cacheLock.withLock {
+                (cache[serviceMode] === entry).also { same ->
+                    if (same) cache.remove(serviceMode)
+                    entry.retired = true
+                }
+            }
+        // Best effort (this runs under NonCancellable): the shared connection still expires on its own.
+        if (removed && serviceMode == ServiceMode.DefaultTor) runCatching { forgetShared() }
+    }
 
-    private suspend fun getOrCreate(serviceMode: ServiceMode) =
-        withContext(Dispatchers.Default) { cache.getOrPut(serviceMode) { createTorWalletClient() } }
+    private suspend fun forgetNativeSharedConnection() {
+        isolatedTorClient?.ifCreated { it.forgetSharedWalletClient("https://${endpoint.host}:${endpoint.port}") }
+    }
+
+    /** The cached client of [serviceMode], created if there is none or it expired, marked in use. */
+    @Suppress("ThrowsCount")
+    private suspend fun acquire(serviceMode: ServiceMode): Cached {
+        val expired = mutableListOf<PartialTorWalletClient>()
+        val hit =
+            cacheLock.withLock {
+                if (disposed) throw disposedException()
+                evictExpiredLocked(expired)
+                cache[serviceMode]?.also { it.users++ }
+            }
+        expired.disposeAll()
+        if (hit != null) return hit
+        // Connect outside the lock. Should another call have cached one meanwhile, that one is used.
+        val created = newTorWalletClient(shared = serviceMode == ServiceMode.DefaultTor)
+        val (entry, extra) =
+            cacheLock.withLock {
+                val existing = cache[serviceMode]
+                when {
+                    // Disposed during the connect: nothing would ever free the new client.
+                    disposed -> {
+                        null to created
+                    }
+
+                    existing != null -> {
+                        existing.users++
+                        existing to created
+                    }
+
+                    else -> {
+                        Cached(created, nowMillis()).also {
+                            it.users++
+                            cache[serviceMode] = it
+                        } to null
+                    }
+                }
+            }
+        extra?.let { withContext(NonCancellable) { it.dispose() } }
+        return entry ?: throw disposedException()
+    }
+
+    private fun disposedException() =
+        UninitializedTorClientException(IllegalStateException("The wallet client is disposed"))
+
+    private suspend fun release(entry: Cached) {
+        val dispose =
+            cacheLock.withLock {
+                entry.users--
+                entry.retired && entry.users == 0
+            }
+        if (dispose) withContext(NonCancellable) { entry.client.dispose() }
+    }
+
+    /** Removes expired entries; those not in use go to [out] to be disposed outside the lock. */
+    private fun evictExpiredLocked(out: MutableList<PartialTorWalletClient>) {
+        val now = nowMillis()
+        val iterator = cache.entries.iterator()
+        while (iterator.hasNext()) {
+            val entry = iterator.next().value
+            if (now - entry.createdAt >= CACHE_TTL_MILLIS) {
+                iterator.remove()
+                retireLocked(entry)?.let { out += it }
+            }
+        }
+    }
+
+    /** Retires [entry]; returns its client if nobody uses it, to be disposed now. */
+    private fun retireLocked(entry: Cached): PartialTorWalletClient? {
+        entry.retired = true
+        return entry.client.takeIf { entry.users == 0 }
+    }
+
+    private suspend fun List<PartialTorWalletClient>.disposeAll() =
+        withContext(NonCancellable) { forEach { it.dispose() } }
+
+    /** For the tests: the number of cached Tor clients. */
+    internal suspend fun cachedTorClients(): Int = cacheLock.withLock { cache.size }
+
+    @Suppress("TooGenericExceptionCaught")
+    private suspend fun newTorWalletClient(shared: Boolean): PartialTorWalletClient =
+        try {
+            torClientFactory(shared)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: UninitializedTorClientException) {
+            throw e
+        } catch (e: Exception) {
+            throw UninitializedTorClientException(e)
+        }
 
     @Suppress("TooGenericExceptionCaught", "ThrowsCount")
-    private suspend fun createTorWalletClient(): PartialTorWalletClient {
+    private suspend fun createTorWalletClient(shared: Boolean): PartialTorWalletClient {
         val tor =
             try {
                 isolatedTorClient?.getOrCreate()
@@ -256,8 +416,9 @@ class CombinedWalletClientImpl private constructor(
                 throw UninitializedTorClientException(e)
             } ?: throw UninitializedTorClientException(NullPointerException("torClient is null"))
 
+        val url = "https://${endpoint.host}:${endpoint.port}"
         return try {
-            tor.createWalletClient("https://${endpoint.host}:${endpoint.port}")
+            if (shared) tor.createSharedWalletClient(url) else tor.createWalletClient(url)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -280,7 +441,37 @@ class CombinedWalletClientImpl private constructor(
             endpoint = endpoint,
             lightWalletClient = lightWalletClient,
             isolatedTorClient = isolatedTorClient,
-            torStreamingClientFactory = torStreamingClientFactory
+            torStreamingClientFactory = torStreamingClientFactory,
+            torWalletClientFactory = null,
+            nowMillis = System::currentTimeMillis,
+            forgetSharedConnection = null
         )
+
+        /**
+         * For the tests: Tor clients from [torWalletClientFactory] (its argument: shared or not), a clock,
+         * and [forgetSharedConnection] in place of dropping the native shared connection.
+         */
+        internal fun forTests(
+            endpoint: LightWalletEndpoint,
+            lightWalletClient: LightWalletClient,
+            torWalletClientFactory: suspend (shared: Boolean) -> PartialTorWalletClient,
+            nowMillis: () -> Long = System::currentTimeMillis,
+            forgetSharedConnection: suspend () -> Unit = {}
+        ) = CombinedWalletClientImpl(
+            endpoint = endpoint,
+            lightWalletClient = lightWalletClient,
+            isolatedTorClient = null,
+            torStreamingClientFactory = null,
+            torWalletClientFactory = torWalletClientFactory,
+            nowMillis = nowMillis,
+            forgetSharedConnection = forgetSharedConnection
+        )
+
+        /**
+         * How long a cached Tor client ([ServiceMode.DefaultTor], a [ServiceMode.Group]) is reused: then
+         * a new one, on a new circuit, replaces it. Groups used to stay cached (and connected) for the life
+         * of the client, one more for every transaction fetched or submitted.
+         */
+        const val CACHE_TTL_MILLIS: Long = 10 * 60 * 1000L
     }
 }

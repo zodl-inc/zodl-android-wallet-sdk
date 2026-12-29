@@ -194,9 +194,8 @@ internal object SaplingParams {
      * Downloads [fileName] over Tor and closes [client] afterwards, which releases the isolated native
      * Tor client behind it.
      *
-     * The download is bounded by zcash_client_backend's default HTTP-over-Tor timeout (60 seconds
-     * whole-body), so the 50 MB spend params need ~0.85 MB/s. zcash_client_backend 0.24 does not
-     * expose a create_with_timeouts API to override this, so slower Tor circuits may time out.
+     * The whole body must arrive within the Tor client's response-body deadline (300 seconds,
+     * `TOR_RESPONSE_BODY_TIMEOUT` in `tor.rs`), so the 50 MB spend params need about 0.17 MB/s.
      *
      * Transfers up to `maxSizeBytes + 1` bytes so a too-large response still fails
      * the caller's size check instead of being silently truncated at exactly [maxSizeBytes].

@@ -9,7 +9,8 @@ import cash.z.ecc.android.sdk.model.TransactionSubmitResult
  * transaction becomes [PendingSubmitPlanStore.StoredSubmitPlan.Rejected] only once every endpoint
  * gave an explicit server answer, none accepted and every refusal was for good. A transport failure
  * (timeout, gRPC or I/O error) or a submission that throws is inconclusive: it is recorded as such,
- * keeps the transaction pending and the next endpoint is tried.
+ * keeps the transaction pending and the next endpoint is tried. Once the submit deadline is near no
+ * endpoint is tried any more.
  */
 internal class SubmitPlanExecutor(
     private val transactionSubmitter: TransactionSubmitter,
@@ -27,7 +28,7 @@ internal class SubmitPlanExecutor(
                 store.recordSubmitOutcome(transaction.txId, endpoint, result)
                 result = store.withVerdict(transaction.txId, result)
             }
-            if (result !is TransactionSubmitResult.Failure) {
+            if (result !is TransactionSubmitResult.Failure || result.isSubmitDeadlinePassed) {
                 break
             }
         }
