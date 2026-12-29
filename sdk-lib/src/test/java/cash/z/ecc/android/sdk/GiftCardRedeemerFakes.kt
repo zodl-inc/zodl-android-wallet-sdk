@@ -39,6 +39,7 @@ import kotlinx.coroutines.flow.flowOf
 import org.mockito.Mockito.mock
 import org.mockito.Mockito.`when`
 import kotlin.test.assertIs
+import kotlin.time.Instant
 
 /**
  * The card wallet: [status], one account holding [spendable] and [pending], [history]
@@ -91,6 +92,7 @@ internal class FakeCardWallet(
             mapOf(AccountFixture.new().accountUuid to cardAccountBalance(available = spendable, pending = pending))
         )
     override val networkHeight: MutableStateFlow<BlockHeight?> = MutableStateFlow(CARD_WALLET_TIP)
+    override val isChainTipFresh: MutableStateFlow<Boolean> = MutableStateFlow(true)
     override val fullyScannedHeight: MutableStateFlow<BlockHeight?> = MutableStateFlow(CARD_WALLET_TIP)
 
     override suspend fun getAccounts(): List<Account> = accounts.value.orEmpty()
@@ -128,7 +130,8 @@ internal class FakeCardWallet(
                 account: Account,
                 seed: FirstClassByteArray,
                 ovkPolicy: OvkPolicy,
-                sizeBound: TransactionSizeBound
+                sizeBound: TransactionSizeBound,
+                submitDeadline: Instant?
             ): List<CreatedTransaction> {
                 this@FakeCardWallet.ovkPolicy = ovkPolicy
                 creations++
@@ -138,7 +141,8 @@ internal class FakeCardWallet(
 
             override suspend fun createTransactionFromPczt(
                 pcztWithProofs: Pczt,
-                pcztWithSignatures: Pczt
+                pcztWithSignatures: Pczt,
+                submitDeadline: Instant?
             ): List<CreatedTransaction> = error("Not a gift card operation")
 
             override suspend fun submit(

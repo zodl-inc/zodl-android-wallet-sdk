@@ -10,6 +10,7 @@ import cash.z.ecc.android.sdk.model.TransactionSubmitResult
 import co.electriccoin.lightwallet.client.model.LightWalletEndpoint
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
+import kotlin.concurrent.thread
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
@@ -206,7 +207,7 @@ class SubmitPlanStoreRejectionTest {
 
             val restarted = SubmitPlanStore(preferences)
             val asked = mutableListOf<LightWalletEndpoint>()
-            resubmitToPlanEndpoints(restarted, txId, a) { endpoint ->
+            resubmitToPlanEndpoints(restarted, txId, a) { endpoint, _ ->
                 asked += endpoint
                 if (endpoint == a) tooLarge else invalid
             }
@@ -223,7 +224,7 @@ class SubmitPlanStoreRejectionTest {
             store.recordSubmitEndpoint(txId, b)
             val asked = mutableListOf<LightWalletEndpoint>()
 
-            resubmitToPlanEndpoints(store, txId, a) { endpoint ->
+            resubmitToPlanEndpoints(store, txId, a) { endpoint, _ ->
                 asked += endpoint
                 if (endpoint == a) throw java.io.IOException("reset") else TransactionSubmitResult.Success(txId)
             }
@@ -370,6 +371,61 @@ class SubmitPlanStoreRejectionTest {
             assertTrue(marks.requiresTor(txId))
             assertTrue(marks.requiresTor(other))
         }
+
+    @Test
+    fun a_transaction_is_in_flight_until_every_submit_of_it_ended() {
+        var clock = 0L
+        val store = SubmitPlanStore(InMemoryPreferences(), now = { clock })
+        assertEquals(SubmissionState(false, false, false, null), store.submissionState(txId))
+
+        store.beginSubmit(txId)
+        store.beginSubmit(txId)
+        clock = 5
+        store.endSubmit(txId)
+        assertTrue(store.submissionState(txId).isInFlight)
+        assertFalse(store.submissionState(FirstClassByteArray(byteArrayOf(4))).isInFlight)
+        clock = 7
+        store.endSubmit(txId)
+
+        assertEquals(SubmissionState(false, false, false, 7), store.submissionState(txId))
+        store.beginSubmit(txId)
+        assertTrue(store.submissionState(txId).isInFlight)
+    }
+
+    @Test
+    fun parallel_submits_are_counted_exactly() {
+        val store = SubmitPlanStore(InMemoryPreferences())
+        val threads =
+            List(8) {
+                thread {
+                    repeat(1_000) {
+                        store.beginSubmit(txId)
+                        store.endSubmit(txId)
+                    }
+                }
+            }
+        threads.forEach { it.join() }
+
+        assertFalse(store.submissionState(txId).isInFlight)
+        store.beginSubmit(txId)
+        assertTrue(store.submissionState(txId).isInFlight)
+        store.endSubmit(txId)
+        assertFalse(store.submissionState(txId).isInFlight)
+    }
+
+    @Test
+    fun the_submission_state_tells_a_submitted_from_an_accepted_transaction_after_a_restart() {
+        val preferences = InMemoryPreferences()
+        val store = SubmitPlanStore(preferences)
+        store.markAwaitingSubmission(txId)
+        assertFalse(store.submissionState(txId).isSubmitted)
+
+        store.recordSubmitOutcome(txId, a, transportFailure)
+        assertEquals(SubmissionState(true, false, false, null), SubmitPlanStore(preferences).submissionState(txId))
+        store.recordSubmitOutcome(txId, a, TransactionSubmitResult.Success(txId))
+
+        assertEquals(SubmissionState(true, true, false, null), SubmitPlanStore(preferences).submissionState(txId))
+    }
 
     @Test
     fun a_transient_failure_is_not_a_rejection() {

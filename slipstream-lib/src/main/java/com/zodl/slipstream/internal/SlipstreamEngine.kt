@@ -18,7 +18,10 @@ import com.zodl.slipstream.SlipstreamSyncException
 import com.zodl.slipstream.model.SlipstreamSnapshot
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.delay
@@ -111,9 +114,9 @@ internal class SlipstreamEngine(
     /**
      * Fires once per tick, after every engine-owned state update - the only per-heartbeat signal
      * available to host logic that needs a cadence rather than a state change (e.g. the T8
-     * resubmission tick, which needs "every 150 ticks" and cannot be built on a `StateFlow`, since
-     * `StateFlow` suppresses unchanged values). Exceptions are caught by the same try/catch as
-     * the rest of [tick] (see [startPolling]).
+     * resubmission tick, which checks its schedule on every tick and cannot be built on a `StateFlow`,
+     * since `StateFlow` suppresses unchanged values). The loop waits for it, so it must return
+     * quickly. Exceptions are caught by the same try/catch as the rest of [tick] (see [startPolling]).
      */
     var onTick: (suspend (SlipstreamSnapshot) -> Unit)? = null
 
@@ -121,6 +124,7 @@ internal class SlipstreamEngine(
     val progress = MutableStateFlow(PercentDecimal.ZERO_PERCENT)
     val areFundsSpendable = MutableStateFlow(false)
     val networkHeight = MutableStateFlow<BlockHeight?>(null)
+    val isChainTipFresh = MutableStateFlow(false)
     val fullyScannedHeight = MutableStateFlow<BlockHeight?>(null)
     val walletBalances = MutableStateFlow<Map<AccountUuid, AccountBalance>?>(null)
     val lastSnapshot = MutableStateFlow<SlipstreamSnapshot?>(null)
@@ -194,6 +198,42 @@ internal class SlipstreamEngine(
         withContext(SlipstreamDispatchers.SLIPSTREAM_IO) {
             if (handle != 0L) native.notifyTxChange(handle)
         }
+
+    /**
+     * Holds back the engine's fetches of the wallet's own transactions, for a broadcast: with Tor on they run after a
+     * pass is reported complete, and the server could link a transaction sent next to them to the wallet. Suspends
+     * until the fetches in progress have stopped (at most one slice of 256 transactions, or a [stop]); none runs until
+     * the returned guard is closed. `null` when the engine is not open: there is nothing to hold back, and an engine
+     * opened while the broadcast still runs takes a guard for it before it starts (see
+     * [cash.z.ecc.android.sdk.internal.MigrationBroadcastGuards.Registration.inheritActiveBroadcasts]).
+     *
+     * Only the waiter is taken on [SlipstreamDispatchers.SLIPSTREAM_IO]; the blocking wait runs beside it, so a stop, a
+     * snapshot or a free is never queued behind it. The native work runs in [broadcastGuardScope], outside the
+     * caller's job: a waiter once taken is always waited for, also when this engine shuts down meanwhile, while a
+     * cancelled caller returns at once and the guard that arrives later is released.
+     *
+     * @throws RuntimeException if the native side fails: no guard is held, so nothing may be broadcast
+     */
+    suspend fun broadcastGuard(): AutoCloseable? {
+        val acquiring = broadcastGuardScope.async { acquireBroadcastGuard() }
+        return try {
+            acquiring.await()
+        } catch (e: CancellationException) {
+            broadcastGuardScope.launch {
+                runCatching { acquiring.await()?.close() }
+                    .onFailure { Twig.warn { "Slipstream broadcast guard of a cancelled caller was not taken" } }
+            }
+            throw e
+        }
+    }
+
+    private suspend fun acquireBroadcastGuard(): AutoCloseable? {
+        val waiter =
+            withContext(SlipstreamDispatchers.SLIPSTREAM_IO) {
+                if (handle != 0L) native.broadcastGuardWaiter(handle) else null
+            }
+        return waiter?.let { SlipstreamBroadcastGuard(native, native.broadcastGuardWait(it)) }
+    }
 
     /**
      * A tick crash never kills the loop; [onCriticalErrorHandler] is offered the exception instead
@@ -277,6 +317,7 @@ internal class SlipstreamEngine(
         staleTipTicks = if (snap.tipFresh) 0 else staleTipTicks + 1
 
         if (snap.chainTip > 0) networkHeight.value = BlockHeight.new(snap.chainTip)
+        isChainTipFresh.value = snap.tipFresh
         progress.value = permilleToPercentDecimal(snap.progressPermille)
         areFundsSpendable.value = snap.spendableHint
 
@@ -347,6 +388,9 @@ internal class SlipstreamEngine(
         /** `HOSTING.md` section 9: a steady 1-2 s tick. */
         const val POLL_INTERVAL_MS = 2_000L
         const val STALL_LOG_SECONDS = 120L
+
+        /** Never cancelled, so that every native waiter is consumed and every guard released; see [broadcastGuard]. */
+        private val broadcastGuardScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     }
 }
 

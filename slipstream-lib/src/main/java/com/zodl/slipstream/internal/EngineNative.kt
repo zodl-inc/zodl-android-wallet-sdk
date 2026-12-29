@@ -1,4 +1,4 @@
-@file:Suppress("LongParameterList")
+@file:Suppress("LongParameterList", "TooManyFunctions")
 
 package com.zodl.slipstream.internal
 
@@ -51,6 +51,15 @@ internal interface EngineNative {
 
     fun notifyTxChange(handle: Long): Boolean
 
+    /** See [SlipstreamNative.broadcastGuardWaiter]. */
+    fun broadcastGuardWaiter(handle: Long): Long
+
+    /** Blocks, takes no handle and must stay off [SlipstreamDispatchers.SLIPSTREAM_IO]. */
+    fun broadcastGuardWait(waiter: Long): Long
+
+    /** Takes no handle; does not block. */
+    fun broadcastGuardRelease(guard: Long)
+
     fun free(handle: Long)
 
     /** The JNI binding, one-to-one. */
@@ -90,6 +99,12 @@ internal interface EngineNative {
             SlipstreamNative.walletSummary(handle, trustedConfirmations, untrustedConfirmations, allowZeroConfShielding)
 
         override fun notifyTxChange(handle: Long): Boolean = SlipstreamNative.notifyTxChange(handle)
+
+        override fun broadcastGuardWaiter(handle: Long): Long = SlipstreamNative.broadcastGuardWaiter(handle)
+
+        override fun broadcastGuardWait(waiter: Long): Long = SlipstreamNative.broadcastGuardWait(waiter)
+
+        override fun broadcastGuardRelease(guard: Long) = SlipstreamNative.broadcastGuardRelease(guard)
 
         override fun free(handle: Long) = SlipstreamNative.free(handle)
     }

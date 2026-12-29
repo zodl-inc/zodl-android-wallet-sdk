@@ -7,6 +7,136 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [9.2.0] - 2026-12-29
+
+### Added
+- `AccountBalance.unshieldedLocked`: the part of `unshielded` that is locked for now and that
+  `Synchronizer.proposeShielding` leaves out; see the locked outputs under Changed. `null` while it is not known, and
+  always with `SdkSynchronizer`. Offer shielding for `unshielded` minus this value, not for `unshielded`. No change at
+  call sites that construct or copy an `AccountBalance` by name.
+- `Synchronizer.isChainTipFresh: StateFlow<Boolean>` tells whether the chain tip in `networkHeight` is live.
+  It is `false` for a new synchronizer, also when `networkHeight` already holds the tip persisted by an earlier
+  run, and turns `true` once the synchronizer has obtained the chain tip from a server. Use it to show
+  "connecting" rather than "syncing" while it is `false`. With the Slipstream engine it mirrors the engine's tip
+  freshness on the same poll tick as `status` and `networkHeight`: `true` once the current engine run has fetched
+  the tip or completed a sync pass, held while the engine is stopped and across a restart within 1.6 target block
+  intervals of the stop (120 s at the 75 s block spacing), and `false` again after a restart that follows a longer
+  stop, until the new run fetches the tip. With the lightwalletd processor it turns `true` on the first fetch of
+  the latest block height and stays `true`.
+- `Broadcaster.createProposedTransactions` and `Broadcaster.createTransactionFromPczt` take a `submitDeadline`, such as
+  the deadline of a swap quote. The SDK stores it with the transactions and never sends them, for the first time or
+  again, in the last 5 minutes before it or later, also after a restart. An attempt still running is cut off 3 minutes
+  before it and returned as a transport failure. The default, `null`, sets no deadline and changes nothing.
+- `TransactionSubmitResult.Failure.isSubmitDeadlinePassed` (`CODE_SUBMIT_DEADLINE_PASSED`): the SDK refused to submit
+  the transaction because its submit deadline is near or past. The transaction is not reported as rejected for it.
+- `OrchardMigrationSdk.lockRemainingBalance(source)`: locks what a migration leaves behind in Orchard or, newly, in
+  Sapling, notes still confirming included, so sends, shielding and later migrations leave it out. The wallet's own
+  change from a transaction not yet mined is not locked. The lock never expires and touches no other pool. Locking
+  Orchard fails with a `RuntimeException`, and locks nothing, while a migration run still has transactions that are not
+  proved. Any other pool throws `IllegalArgumentException`. Other implementations keep compiling; by default Orchard
+  calls `lockRemainingOrchardBalance()` and every other pool throws `UnsupportedOperationException`.
+- `OrchardMigrationSdk.unlockRemainingBalance(source)`: releases the locks `lockRemainingBalance` or
+  `lockRemainingOrchardBalance` placed in that pool, including ones placed by earlier releases, and no other lock.
+  Other implementations keep compiling; by default it throws `UnsupportedOperationException`.
+
+### Changed
+- `SlipstreamSynchronizer` runs `zodl-slipstream` 0.10.0 (was 0.9.0). Like 0.9.0, it comes from the engine's public
+  repository, at the release tag `zodl_slipstream-0.10.0`. With Tor on, a sync takes less time, and the SDK's Tor
+  circuits can use Tor's congestion control. No change at the call site.
+- With Tor on, `Synchronizer.status` of `SlipstreamSynchronizer` becomes `SYNCED` when the blocks are scanned. The
+  memos, sent outputs and fees of transactions that cannot spend a transparent output of the wallet are stored after
+  that, and `getTransactions` emits again when they are; before, they were stored first. Code that reads transactions,
+  memos or recipients once at `SYNCED` must keep collecting `getTransactions`. A synchronizer closed or stopped at
+  `SYNCED` fetches what is left after a later sync. With Tor off, `SYNCED` still comes after them. See
+  `MIGRATIONS.md`.
+- With Tor on, a transparent output that `SlipstreamSynchronizer` finds after the sync is locked until the server's
+  answer shows whether it was spent, for at most 100 blocks. `AccountBalance.unshielded` counts it,
+  `Synchronizer.proposeShielding` leaves it out, and `AccountBalance.unshieldedLocked` is its value.
+- Known issue: after a restore with Tor on, `AccountBalance.unshielded` of `SlipstreamSynchronizer`, and so a total
+  built from it, can be too high for a short time after `SYNCED`, until the server's answers show which of the outputs
+  found after the sync were already spent. It then corrects itself (MOB-3126).
+- `OrchardMigrationSdk.executeNextPendingTransfer`, `submitNoteSplit` and `storeSignedNoteSplitPczt` hold those later
+  fetches of a `SlipstreamSynchronizer` of the same wallet back until they return, because the server could otherwise
+  link the wallet's earlier transactions to the new one by their timing. With Tor on, a call can first wait for the
+  fetches in progress to stop, at most 256 transactions. An app that puts a time limit on a call must allow for that. A
+  call cancelled while it waits sends nothing, and so does one that throws because the fetches cannot be held back.
+- With Tor on or off, a request of `SlipstreamSynchronizer` for the history of a transparent address that fails in
+  transport is sent once more and is then left for a later sync, and the sync goes on. `SYNCED` can therefore come with
+  the history of an address not read yet.
+- **Breaking: `SlipstreamAccountBalance` (`com.zodl.slipstream.model`) has a new required last `Long` parameter,
+  `unshieldedLocked`,** the locked part of `unshielded`, which a shielding proposal leaves out. It has no default, so
+  code that constructs one must pass it.
+- `Broadcaster.createProposedTransactions` and `Broadcaster.createTransactionFromPczt` have a new last parameter,
+  `submitDeadline`: any implementer or test fake must add it. Callers need no change.
+- `Synchronizer` declares `isChainTipFresh`: any implementer or test fake must now provide it.
+- `TransactionEncoderException.TransactionNotFoundException` can now carry a `cause`, when reading back the
+  transaction just stored fails.
+- `OrchardMigrationSdk.lockRemainingOrchardBalance()` no longer fails when some Orchard notes are already locked by
+  something else, such as a proposal or a migration transfer that is already proved: it locks the other notes and leaves
+  those as they are. It now fails with a `RuntimeException`, and locks nothing, while a migration run still has
+  transactions that are not proved, because it would lock the notes they are about to spend. It also waits up to 15 s
+  per attempt for another write to the wallet database, such as the sync's, instead of failing with "database is
+  locked". On a wallet with no chain tip yet it now locks nothing instead of failing. Call it only when no migration run
+  has transactions left to prove.
+- A client from `Synchronizer.getTorHttpClient` now ends a request after 60 s in all, retries included
+  (`TorHttpConfig.timeoutMs`, default `TorHttpConfig.DEFAULT_TIMEOUT_MS`); before, only the Tor client's own per-phase
+  timeouts applied, which let a request run for minutes. For a longer limit, or none (`0`), set it in the `config`
+  block: `engine { (this as TorHttpConfig).timeoutMs = ... }`. `TorHttpConfig.SAPLING_PARAMS_TIMEOUT_MS` (10 minutes)
+  is the value the SDK uses for its own downloads of the Sapling parameters.
+- `Synchronizer.exchangeRateUsd`: a failed fetch of the rate is now retried, up to 3 attempts within 60 s in all, so
+  an error can take up to 60 s to be reported (before, the first failure was reported at once, and a stuck fetch had
+  no limit). When Tor has not started yet, starting it comes first and is not counted in the 60 s; it has a limit of
+  its own (see below).
+- `OrchardMigrationSdk.new` with `NetworkPrivacyOptions.useTor`: the migration now uses an isolated handle of the
+  same Tor client and Tor directory as the `Synchronizer`, instead of a client and directory of its own. Its streams
+  still never share a circuit with the wallet's; they now share the Tor client's directory cache and guards. The
+  setting stays independent of the app's Tor toggle. The migration's old Tor directory is deleted. No change at the
+  call site.
+- With Tor on, the first use of Tor gives up when the Tor network cannot be reached within 60 s (for example, a
+  network that blocks Tor); the next use tries again. Before, it waited for as long as the network blocked Tor.
+- `SlipstreamSynchronizer`: a transaction that was created through `Broadcaster` but never submitted, for example
+  because the app was killed in between, is now reliably sent by the SDK while the wallet is open, also after an app
+  restart, unless its submit deadline is near or past (see Added). It goes to the synchronizer's default endpoint.
+  Before, this needed 5 minutes of unbroken `SYNCED`, so it almost never happened, and the documentation of
+  `Broadcaster` said that it never does. `SdkSynchronizer` (the lightwalletd engine) still waits for the caller to
+  submit the transaction. Callers of `Broadcaster.createProposedTransactions` and
+  `Broadcaster.createTransactionFromPczt` must create a transaction only once the user has confirmed the payment, and
+  submit it right away: creating it is the commitment to send it.
+
+### Fixed
+- `SeedPhrase` now accepts 12- and 18-word recovery phrases as well as 24-word phrases.
+  This should only be used for importing older phrases for recovery purposes that were
+  generated elsewhere. `PersistableWallet.new` continues to generate 24-word phrases.
+- Over Tor, the Sapling parameters (50 MB) can now be downloaded on a slow circuit: the download had to finish within
+  60 s, which a slow circuit does not reach, so creating a transaction that needs them failed there. It now has
+  10 minutes.
+- `OrchardMigrationSdk.getMigrationState` and `getMigrationStateUnreconciled` no longer throw
+  `NoSuchMethodError` once a migration transfer has been recorded as invalid. They now return
+  `MigrationState.RequiresAttention` with `AttentionReason.InvalidTransfer`, which carries the id of that
+  transfer. No change at call sites.
+- `SdkSynchronizer.estimateBirthdayHeight` returned a height far too low, for many dates the Sapling activation
+  height, so a wallet restored by date scanned years of blocks it did not need. No funds were missed. This affects
+  testnet since 6.0.0 and mainnet since 8.0.0, the first release with a mainnet checkpoint past NU7. The function now
+  returns the height of the last bundled checkpoint that is not after the given date, found from the times stored in
+  the checkpoints. A date less than an hour from a checkpoint's time no longer gives the Sapling activation height
+  either, which could happen in every release that has the function.
+- `SlipstreamSynchronizer`: a transaction whose submission failed was almost never sent again while the wallet was
+  open, because every new block delayed the retry. It is now sent again after about 15 s, then after growing delays of
+  up to about 5 minutes. Once a server has accepted it, it is sent again only about every 5 minutes. This ends when it
+  is mined, expires, is refused for good, or gets too close to its submit deadline (see Added). `onForeground` brings
+  the next retry forward, unless a server has already accepted the transaction. A transaction that was created but
+  never submitted is first sent after about 1 minute, which `onForeground` does not shorten (see also Changed). No
+  retry starts during a migration pause or a `syncBurst`.
+- `SlipstreamSynchronizer`: when `Broadcaster.createProposedTransactions` or `Broadcaster.createTransactionFromPczt`
+  fails after the transactions were stored, it now throws `TransactionEncoderException.TransactionNotFoundException`
+  with the original error as its `cause`. Before, the original error looked as if nothing had been created, although
+  the SDK sends the stored transactions by itself. Do not create them again after this exception.
+- `SlipstreamSynchronizer` needs much less memory for a wallet with a long history, which could run out of Java heap
+  while syncing or right after a start, also offline. `Synchronizer.hasPendingMigration`, new in 9.1.0, kept its own
+  copy of the raw bytes of every transaction of the account; it now reads only the transactions not mined yet. A
+  re-read of an unchanged history in `allTransactions` and `getTransactions` now shares the raw bytes of the previous
+  one instead of keeping a second copy. No change at call sites.
+
 ## [9.1.0] - 2026-12-22
 
 ### Added

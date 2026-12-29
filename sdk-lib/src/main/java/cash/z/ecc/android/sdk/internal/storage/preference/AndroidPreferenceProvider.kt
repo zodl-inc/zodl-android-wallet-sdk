@@ -50,7 +50,6 @@ internal class AndroidPreferenceProvider(
         val isPersisted = editor.commit()
 
         // A failed commit still leaves the value readable in memory, so reading it back cannot reveal the failure.
-        // A Tor requirement must survive a restart; other keys keep ignoring the result.
         check(isPersisted || key !in DURABLE_KEYS) { "Unable to persist the preference ${key.key}" }
     }
 
@@ -77,12 +76,17 @@ internal class AndroidPreferenceProvider(
         }.flowOn(dispatcher)
 
     companion object {
-        /** The keys whose writes must reach the disk: [putString] throws when they do not. */
+        /**
+         * The keys whose writes must reach the disk, because a Tor requirement and a submit deadline must survive a
+         * restart: [putString] throws when they do not. A failed write of another key is ignored.
+         */
         private val DURABLE_KEYS =
             setOf(
                 EncryptedPreferenceKeys.PENDING_SUBMIT_TOR_TRANSACTIONS.key,
                 EncryptedPreferenceKeys.PENDING_SUBMIT_TOR_PROPOSALS.key,
-                EncryptedPreferenceKeys.PENDING_SUBMIT_TOR_CREATIONS.key
+                EncryptedPreferenceKeys.PENDING_SUBMIT_TOR_CREATIONS.key,
+                EncryptedPreferenceKeys.SUBMIT_DEADLINES.key,
+                EncryptedPreferenceKeys.SUBMIT_DEADLINE_CREATIONS.key
             )
 
         suspend fun newStandard(

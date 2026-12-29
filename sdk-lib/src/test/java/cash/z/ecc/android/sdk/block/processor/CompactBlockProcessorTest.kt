@@ -10,6 +10,7 @@ import cash.z.ecc.android.sdk.internal.model.EncodedTransaction
 import cash.z.ecc.android.sdk.internal.repository.DerivedDataRepository
 import cash.z.ecc.android.sdk.internal.transaction.OutboundTransactionManager
 import cash.z.ecc.android.sdk.internal.transaction.PendingSubmitPlanStore
+import cash.z.ecc.android.sdk.internal.transaction.SubmitDeadlines
 import cash.z.ecc.android.sdk.internal.transaction.SubmitPlanExecutor
 import cash.z.ecc.android.sdk.internal.transaction.TransactionSubmitPlan
 import cash.z.ecc.android.sdk.internal.transaction.TransactionSubmitter
@@ -45,6 +46,9 @@ import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.hours
+import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Instant
 
 class CompactBlockProcessorTest {
     @Test
@@ -402,6 +406,68 @@ class CompactBlockProcessorTest {
         }
     }
 
+    /** With no plan, with a plan no endpoint accepted, and with one an endpoint accepted. */
+    @Test
+    fun resubmission_never_sends_a_transaction_past_its_submit_deadline_and_keeps_its_deadline() {
+        runBlocking {
+            val (awaiting, planned, accepted) = listOf(1, 2, 3).map(::transactionOverview)
+            val ordinary = transactionOverview(4)
+            val transactions = listOf(awaiting, planned, accepted, ordinary)
+            val endpoint = LightWalletEndpoint("submit.z.cash", 443, true)
+            val repository = mock(DerivedDataRepository::class.java)
+            val txManager = mock(OutboundTransactionManager::class.java)
+            var clock = DEADLINE - 1.hours
+            val store = PendingSubmitPlanStore(submitDeadlines = SubmitDeadlines(null, "") { clock })
+            val submitter = FakeTransactionSubmitter()
+            val processor = processor(repository, txManager, store, submitter)
+            store.createAndMarkAwaitingSubmitPlan(submitDeadline = DEADLINE) {
+                listOf(awaiting, planned, accepted).map { created(it) }
+            }
+            store.addSubmitEndpoint(created(planned), endpoint, null)
+            store.addSubmitEndpoint(created(accepted), endpoint, TransactionSubmitResult.Success(accepted.rawId))
+            store.addSubmitEndpoint(created(ordinary), endpoint, null)
+            `when`(repository.findUnminedTransactionsWithinExpiry(BlockHeight(100))).thenReturn(transactions)
+            transactions.forEach {
+                `when`(repository.findEncodedTransactionByTxId(it.rawId)).thenReturn(encodedTransaction(it.rawId))
+            }
+
+            processor.resubmitUnminedTransactionsForTest(BlockHeight(100))
+            assertEquals(listOf(planned, accepted, ordinary).map { it.rawId }, submitter.submissions.map { it.txId })
+            submitter.submissions.clear()
+            clock = DEADLINE - 5.minutes
+            processor.resubmitUnminedTransactionsForTest(BlockHeight(100))
+
+            assertEquals(listOf(ordinary.rawId), submitter.submissions.map { it.txId })
+            verifyNoInteractions(txManager)
+            assertTrue(transactions.dropLast(1).all { store.submitDeadlines.deadlineOf(it.rawId) != null })
+        }
+    }
+
+    @Test
+    fun a_resubmission_that_reaches_its_submit_deadline_is_not_an_error() {
+        runBlocking {
+            val transaction = transactionOverview(1)
+            val repository = mock(DerivedDataRepository::class.java)
+            val txManager = mock(OutboundTransactionManager::class.java)
+            val processor = processor(repository, txManager, PendingSubmitPlanStore())
+            val encoded = encodedTransaction(transaction.rawId)
+            `when`(repository.findUnminedTransactionsWithinExpiry(BlockHeight(100))).thenReturn(listOf(transaction))
+            `when`(repository.findEncodedTransactionByTxId(transaction.rawId)).thenReturn(encoded)
+            `when`(txManager.submit(encoded)).thenReturn(
+                TransactionSubmitResult.Failure(
+                    transaction.rawId,
+                    false,
+                    TransactionSubmitResult.Failure.CODE_SUBMIT_DEADLINE_PASSED,
+                    "too late"
+                )
+            )
+
+            processor.resubmitUnminedTransactionsForTest(BlockHeight(100))
+
+            verify(txManager).submit(encoded)
+        }
+    }
+
     @Test
     fun resubmission_pruning_keeps_plan_when_wallet_store_read_fails() {
         runBlocking {
@@ -678,6 +744,11 @@ class CompactBlockProcessorTest {
     )
 
     companion object {
+        private val DEADLINE = Instant.parse("2026-12-28T10:00:00Z")
+
+        private fun created(transaction: DbTransactionOverview) =
+            CreatedTransaction(transaction.rawId, FirstClassByteArray(byteArrayOf(0x01)), transaction.expiryHeight)
+
         private fun tooLarge(txId: FirstClassByteArray) =
             TransactionSubmitResult.Failure(
                 txId = txId,

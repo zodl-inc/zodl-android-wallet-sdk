@@ -16,6 +16,8 @@ import cash.z.ecc.android.sdk.internal.model.migration.JniTransferProposal
 import cash.z.ecc.android.sdk.internal.model.migration.JniUnsignedPreparationPczt
 import cash.z.ecc.android.sdk.internal.model.migration.JniUnsignedTransferPczt
 import cash.z.ecc.android.sdk.model.AccountUuid
+import cash.z.ecc.android.sdk.model.TransactionPool
+import cash.z.ecc.android.sdk.model.Zatoshi
 import cash.z.ecc.android.sdk.model.ZcashNetwork
 
 @Suppress("TooManyFunctions")
@@ -57,11 +59,25 @@ internal class TypesafeMigrationBackendImpl(
         account: AccountUuid
     ): Int = rustBackend().estimateMigrationRunCount(dbDataPath, network.id, account.value)
 
-    override suspend fun lockRemainingOrchardBalance(
+    override suspend fun lockRemainingBalance(
         dbDataPath: String,
         network: ZcashNetwork,
-        account: AccountUuid
-    ): Int = rustBackend().lockRemainingOrchardBalance(dbDataPath, network.id, account.value)
+        account: AccountUuid,
+        source: TransactionPool
+    ): Zatoshi {
+        val pool = source.toLockPoolCode()
+        return Zatoshi(rustBackend().lockRemainingBalance(dbDataPath, network.id, account.value, pool))
+    }
+
+    override suspend fun unlockRemainingBalance(
+        dbDataPath: String,
+        network: ZcashNetwork,
+        account: AccountUuid,
+        source: TransactionPool
+    ): Int {
+        val pool = source.toLockPoolCode()
+        return rustBackend().unlockRemainingBalance(dbDataPath, network.id, account.value, pool)
+    }
 
     override suspend fun clearMigration(
         dbDataPath: String,
@@ -357,4 +373,26 @@ internal inline fun <T> rethrowingStalePlan(block: () -> T): T =
         block()
     } catch (e: MigrationStalePlanException) {
         throw MigrationPlanStaleException(e)
+    }
+
+/**
+ * The backend's code of a pool whose remaining balance can be locked.
+ *
+ * @throws IllegalArgumentException for every pool other than [TransactionPool.ORCHARD] and [TransactionPool.SAPLING].
+ */
+internal fun TransactionPool.toLockPoolCode(): Int =
+    when (this) {
+        TransactionPool.ORCHARD -> {
+            MigrationRustBackend.LOCK_POOL_ORCHARD
+        }
+
+        TransactionPool.SAPLING -> {
+            MigrationRustBackend.LOCK_POOL_SAPLING
+        }
+
+        TransactionPool.TRANSPARENT,
+        TransactionPool.IRONWOOD,
+        TransactionPool.TPQ -> {
+            throw IllegalArgumentException("A remaining balance cannot be locked in $this")
+        }
     }

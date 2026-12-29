@@ -12,6 +12,7 @@
 package com.zodl.slipstream
 
 import android.content.Context
+import android.os.SystemClock
 import cash.z.ecc.android.sdk.Broadcaster
 import cash.z.ecc.android.sdk.CloseableSynchronizer
 import cash.z.ecc.android.sdk.Synchronizer
@@ -30,6 +31,7 @@ import cash.z.ecc.android.sdk.internal.Backend
 import cash.z.ecc.android.sdk.internal.FastestServerFetcher
 import cash.z.ecc.android.sdk.internal.Files
 import cash.z.ecc.android.sdk.internal.ImportAccountErrors
+import cash.z.ecc.android.sdk.internal.MigrationBroadcastGuards
 import cash.z.ecc.android.sdk.internal.TorOhttpSender
 import cash.z.ecc.android.sdk.internal.Twig
 import cash.z.ecc.android.sdk.internal.TypesafeBackendImpl
@@ -45,6 +47,7 @@ import cash.z.ecc.android.sdk.internal.model.LazyTorClient
 import cash.z.ecc.android.sdk.internal.model.TorClient
 import cash.z.ecc.android.sdk.internal.model.TorDormantMode
 import cash.z.ecc.android.sdk.internal.model.TorHttp
+import cash.z.ecc.android.sdk.internal.model.TorHttpConfig
 import cash.z.ecc.android.sdk.internal.model.TreeState
 import cash.z.ecc.android.sdk.internal.requireNotMainWalletAlias
 import cash.z.ecc.android.sdk.internal.storage.preference.EncryptedPreferenceProvider
@@ -52,6 +55,7 @@ import cash.z.ecc.android.sdk.internal.toJniTPQMoveDraws
 import cash.z.ecc.android.sdk.internal.tpqMoveSpendable
 import cash.z.ecc.android.sdk.internal.transaction.MigrationTransactionMarks
 import cash.z.ecc.android.sdk.internal.transaction.PendingSubmitPlanStore
+import cash.z.ecc.android.sdk.internal.transaction.SubmitDeadlines
 import cash.z.ecc.android.sdk.internal.transaction.engineMigrationTransactionIds
 import cash.z.ecc.android.sdk.internal.transaction.pendingMigrationFlow
 import cash.z.ecc.android.sdk.internal.transaction.submitTransaction
@@ -122,6 +126,7 @@ import co.electriccoin.lightwallet.client.model.Response
 import com.zodl.slipstream.internal.DataDbPath
 import com.zodl.slipstream.internal.InstanceGuard
 import com.zodl.slipstream.internal.PrepareInputs
+import com.zodl.slipstream.internal.SlipstreamDispatchers
 import com.zodl.slipstream.internal.SlipstreamEngine
 import com.zodl.slipstream.internal.SlipstreamKey
 import com.zodl.slipstream.internal.copyOwningSeed
@@ -159,6 +164,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -185,6 +191,7 @@ import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.transformWhile
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.updateAndGet
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -192,6 +199,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.time.Duration
 
 /**
@@ -339,6 +348,13 @@ class SlipstreamSynchronizer internal constructor(
             }
         )
 
+    /**
+     * The running resubmission pass, at most one at a time (see [resubmitOnTick]), guarded by
+     * [resubmissionLock].
+     */
+    private var resubmissionJob: Job? = null
+    private val resubmissionLock = Any()
+
     /** The job running [runPrepare]; cancelled and joined as [close]'s first shutdown step. */
     private var prepareJob: Job? = null
 
@@ -387,6 +403,7 @@ class SlipstreamSynchronizer internal constructor(
     override val progress: Flow<PercentDecimal> = engine.progress
     override val areFundsSpendable: Flow<Boolean> = engine.areFundsSpendable
     override val networkHeight = engine.networkHeight
+    override val isChainTipFresh = engine.isChainTipFresh
     override val fullyScannedHeight = engine.fullyScannedHeight
     override val walletBalances = engine.walletBalances
 
@@ -575,6 +592,10 @@ class SlipstreamSynchronizer internal constructor(
     // Settable, but never invoked - the engine owns reorg recovery internally; there is no host-visible chain-error event.
     override var onChainErrorHandler: ((BlockHeight, BlockHeight) -> Any)? = null
 
+    /** Lets the wallet's migration broadcasts hold back [engine]; closed once the engine is freed (see [close]). */
+    private val broadcastGuardRegistration =
+        MigrationBroadcastGuards.register(network, alias, engine::broadcastGuard)
+
     /*
      * The Android [Synchronizer] interface has no public `start()`; `new` auto-starts the poll
      * loop as part of construction, and [onForeground]/[onBackground] only pause/resume it
@@ -582,21 +603,8 @@ class SlipstreamSynchronizer internal constructor(
      * this is just the loop's first start, not a restart.
      */
     init {
-        engine.onTick =
-            { snap ->
-                /*
-                 * The one network-active consumer of the tick cadence, and therefore the only part
-                 * of the poll loop a migration [pause] has to suppress - resubmitting a transaction
-                 * is exactly the traffic the pause decorrelates from a migration broadcast. The
-                 * reads the tick itself performs are local JNI calls and keep running.
-                 */
-                if (!migrationPaused.value) {
-                    resubmissionTicker.onTick(
-                        isSynced = engine.status.value == Synchronizer.Status.SYNCED,
-                        chainTip = snap.chainTip
-                    )
-                }
-            }
+        engine.onTick = { snap -> resubmitOnTick(snap.chainTip) }
+        if (sdkFlags.isTorEnabled) prewarmTor()
         val inputs = prepareInputs
         if (inputs == null) {
             engine.startPolling()
@@ -613,6 +621,33 @@ class SlipstreamSynchronizer internal constructor(
                     }
                 }
         }
+    }
+
+    /**
+     * The one network-active consumer of the tick cadence, and therefore the only part of the poll loop
+     * a migration [pause] has to suppress - resubmitting a transaction is exactly the traffic the pause
+     * decorrelates from a migration broadcast. The reads the tick itself performs are local JNI calls
+     * and keep running. A [syncBurst], which never broadcasts, suppresses it too.
+     *
+     * The pass runs in its own coroutine, so that a hanging server does not hold up the poll loop. It is
+     * started under [resubmissionLock], and never by a tick whose poll loop is already cancelled, so
+     * that [cancelResubmission] after [SlipstreamEngine.stopPolling] or after setting [migrationPaused]
+     * leaves none running.
+     */
+    private suspend fun resubmitOnTick(chainTip: Long) {
+        val tickContext = currentCoroutineContext()
+        synchronized(resubmissionLock) {
+            if (!tickContext.isActive || migrationPaused.value || burstActive.get()) return
+            if (resubmissionJob?.isCompleted == false) return
+            resubmissionJob =
+                launchGuarded("resubmission", SlipstreamDispatchers.SLIPSTREAM_IO) {
+                    resubmissionTicker.onTick(status = engine.status.value, chainTip = chainTip)
+                }
+        }
+    }
+
+    private fun cancelResubmission() {
+        synchronized(resubmissionLock) { resubmissionJob?.cancel() }
     }
 
     /**
@@ -760,7 +795,8 @@ class SlipstreamSynchronizer internal constructor(
      * The heavy tail [Companion.newLocked] used to run inline, reordered the way the iOS twin's
      * `Initializer.initialize` already runs it - data-DB provisioning FIRST, network anchor second:
      * fallback checkpoint -> `initDataDb` -> publish [PrepareState.DbReady] -> anchor resolution ->
-     * `createAccount` -> `engine.open` -> `engine.start` -> the poll loop's first start. Post-tail
+     * `createAccount` -> `engine.open` -> [inheritActiveBroadcasts] -> `engine.start` -> the poll loop's
+     * first start. Post-tail
      * state is identical to what `new()` used to return; the reorder is safe because `initDataDb`
      * consumes no anchor input, and the anchor's three derived facts are consumed only by the steps
      * that follow it.
@@ -815,12 +851,22 @@ class SlipstreamSynchronizer internal constructor(
         inputs.birthdayResolved?.complete(startsAtBirthday)
 
         engine.open(totalMemoryBytes = inputs.totalMemoryBytes)
+        inheritActiveBroadcasts()
         /*
          * `ufvk` stays non-null even though the account row already exists: `FFI_JNI_CONTRACT.md`
          * section 3.5's `start(ufvk != null)` is a no-op when an account is already present.
          */
         engine.start(inputs.ufvk, provisioning.startBirthday.value)
         engine.startPolling()
+    }
+
+    /**
+     * [prepare]'s step between the engine's open and its start: migration broadcasts of this wallet that are already
+     * under way hold back the new engine too. Without the guard the wallet still syncs, so a failure is only logged.
+     */
+    private suspend fun inheritActiveBroadcasts() {
+        runCatchingCancellable { broadcastGuardRegistration.inheritActiveBroadcasts() }
+            .onFailure { Twig.warn(it) { "The new Slipstream engine does not hold back for a running broadcast" } }
     }
 
     /**
@@ -1531,8 +1577,8 @@ class SlipstreamSynchronizer internal constructor(
      * Behavior-preserving beats silently-fixed - see `KOTLIN_ROSETTA.md` section 4.8.
      */
     override suspend fun validateConsensusBranch(): ConsensusMatchType {
-        val serviceMode =
-            sdkFlags ifTor ServiceMode.Group("SlipstreamSynchronizer.validateConsensusBranch")
+        // Identifies nothing of the wallet: the shared connection of non-identifying calls.
+        val serviceMode = sdkFlags ifTor ServiceMode.DefaultTor
         val serverBranchId =
             runCatchingCancellable {
                 (walletClient.getServerInfo(serviceMode) as? Response.Success)?.result?.consensusBranchId
@@ -1567,8 +1613,8 @@ class SlipstreamSynchronizer internal constructor(
     ): ServerValidation {
         val client = walletClientFactory.create(endpoint)
         try {
-            val serviceMode =
-                sdkFlags ifTor ServiceMode.Group("SlipstreamSynchronizer.validateServerEndpoint(${endpoint.host}:${endpoint.port})")
+            // Identifies nothing of the wallet: the shared connection of non-identifying calls.
+            val serviceMode = sdkFlags ifTor ServiceMode.DefaultTor
             val remoteInfo =
                 when (val response = client.getServerInfo(serviceMode)) {
                     is Response.Success -> response.result
@@ -1791,7 +1837,8 @@ class SlipstreamSynchronizer internal constructor(
         flow {
             val marks = checkNotNull(planStore) { "Migration marks are unavailable" }.migrationMarks
             // Waits for the database, which the engine query below reads too.
-            val transactions = getTransactions(accountUuid)
+            awaitDbReady()
+            val transactions = transactionsController.unminedForAccount(accountUuid)
             val dbDataPath = getWalletDbPathForVoting()
             emitAll(
                 pendingMigrationFlow(transactions, marks) {
@@ -1842,18 +1889,44 @@ class SlipstreamSynchronizer internal constructor(
         }
 
     /**
+     * With Tor on, bootstraps the SDK's Tor client in the background as soon as the synchronizer
+     * starts, and has it build the connections of the first wallet-identifying calls (each on its
+     * own isolated circuit) and the shared one of server probes to [defaultEndpoint]. Without it the
+     * first submission or lookup paid the bootstrap and the connect itself. Best effort: a failure is
+     * logged and every call still connects on its own.
+     */
+    @Suppress("TooGenericExceptionCaught")
+    private fun prewarmTor() {
+        scope.launch {
+            try {
+                val handle = lazyTorClient.getOrCreate().isolatedTorClient()
+                try {
+                    handle.prewarm("https://${defaultEndpoint.host}:${defaultEndpoint.port}")
+                } finally {
+                    withContext(NonCancellable) { handle.dispose() }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Twig.warn(e) { "Slipstream Tor prewarm failed" }
+            }
+        }
+    }
+
+    /**
      * Launches [block] on [scope], guarded against escaping exceptions: a [CancellationException]
      * is always rethrown (structured concurrency), any other exception is logged and forwarded to
      * [SlipstreamEngine.onCriticalErrorHandler] instead of propagating out of [scope]'s
      * [SupervisorJob] as an unhandled crash. [operation] is a short, human-readable name for the
-     * log message only.
+     * log message only. [context] overrides [scope]'s dispatcher.
      */
     @Suppress("TooGenericExceptionCaught")
     private fun launchGuarded(
         operation: String,
+        context: CoroutineContext = EmptyCoroutineContext,
         block: suspend () -> Unit
-    ) {
-        scope.launch {
+    ): Job =
+        scope.launch(context) {
             try {
                 block()
             } catch (e: CancellationException) {
@@ -1863,7 +1936,6 @@ class SlipstreamSynchronizer internal constructor(
                 engine.onCriticalErrorHandler?.invoke(e)
             }
         }
-    }
 
     /**
      * R24: on-demand only - the engine performs in-pass enhancement itself; this is the explicit,
@@ -1887,7 +1959,14 @@ class SlipstreamSynchronizer internal constructor(
                 return@launchGuarded
             }
             val serviceMode = sdkFlags ifTor ServiceMode.Group("enhance-${txId.txIdString()}")
-            when (val response = walletClient.fetchTransaction(txId.value.byteArray, serviceMode)) {
+            val response =
+                try {
+                    walletClient.fetchTransaction(txId.value.byteArray, serviceMode)
+                } finally {
+                    // One fetch per group: its connection is not kept for later.
+                    withContext(NonCancellable) { walletClient.closeGroup(serviceMode) }
+                }
+            when (response) {
                 is Response.Success -> {
                     backend.decryptAndStoreTransaction(response.result.data, minedHeight = null)
                 }
@@ -1935,6 +2014,7 @@ class SlipstreamSynchronizer internal constructor(
         launchGuarded("onBackground") {
             if (!awaitPrepared()) return@launchGuarded
             engine.stopPolling()
+            cancelResubmission()
             engine.stop()
             lazyTorClient.ifCreated { it.setDormant(TorDormantMode.SOFT) }
         }
@@ -1948,12 +2028,13 @@ class SlipstreamSynchronizer internal constructor(
      * the pause lasted, which - with an unbounded sync block, see
      * [cash.z.ecc.android.sdk.OrchardMigrationSdk.isSyncBlocked] - could be forever (MOB-1667).
      *
-     * What the pause does gate is [syncBurst] and the resubmission ticker (see `init`); the engine's
-     * own network session was never gated here at all.
+     * What the pause does gate is [syncBurst] and the resubmission (see [resubmitOnTick]), including a
+     * pass that is already running; the engine's own network session was never gated here at all.
      */
     override fun pause() {
         if (closed.get()) return
         migrationPaused.update { true }
+        cancelResubmission()
     }
 
     /**
@@ -2042,6 +2123,7 @@ class SlipstreamSynchronizer internal constructor(
             // between the burst and a later broadcast (privacy), and to spare the battery.
             !inForeground.get() -> {
                 engine.stopPolling()
+                cancelResubmission()
                 engine.stop()
                 lazyTorClient.ifCreated { it.setDormant(TorDormantMode.SOFT) }
             }
@@ -2059,12 +2141,14 @@ class SlipstreamSynchronizer internal constructor(
      * useful work instead of resuming it. [SlipstreamEngine.isRunning] guards against that - skip
      * the native restart when the engine is already live. [SlipstreamEngine.startPolling] is
      * unconditional - it is an idempotent cancel-and-relaunch, and a migration [pause] no longer
-     * suppresses polling at all. A no-op once [close] has already run - post-close lifecycle calls
-     * are no-ops.
+     * suppresses polling at all. It also asks for an early retry of the transactions no server accepted
+     * yet (see [ResubmissionTicker.retrySoon]), without waiting for a full sync. A no-op once [close] has
+     * already run - post-close lifecycle calls are no-ops.
      */
     override fun onForeground() {
         if (closed.get()) return
         inForeground.set(true)
+        resubmissionTicker.retrySoon()
         // A burst owns the engine while it runs; its restore will apply this foregrounded state.
         if (burstActive.get()) return
         launchGuarded("onForeground") {
@@ -2229,6 +2313,7 @@ class SlipstreamSynchronizer internal constructor(
 
                     step("prepare-cancel") { prepareJob?.cancelAndJoin() }
                     step("stopPolling") { engine.stopPolling() }
+                    step("resubmission-cancel") { cancelResubmission() }
                     step("stop") { engine.stop() }
                     step("free") { engine.free() }
                     step("shutdown") { engine.shutdown() }
@@ -2239,6 +2324,7 @@ class SlipstreamSynchronizer internal constructor(
             this.shutdownJob = shutdownJob
             InstanceGuard.markShuttingDown(key, shutdownJob)
             shutdownJob.invokeOnCompletion {
+                broadcastGuardRegistration.close()
                 InstanceGuard.release(key)
                 scope.cancel()
             }
@@ -2535,9 +2621,13 @@ class SlipstreamSynchronizer internal constructor(
 
             /*
              * Tor is only needed for on-demand/background work, never on the cold-start critical
-             * path, so its creation (~1s) is deferred to first use via [LazyTorClient].
+             * path, so its creation (~1s) is deferred to first use via [LazyTorClient]. With Tor on,
+             * that first use is the prewarm the synchronizer starts in the background.
+             * One Tor client per Tor directory in the process (TorClient.shared): a helper wallet's
+             * synchronizer and the migration take isolated handles of the same client.
              */
-            val lazyTorClient = LazyTorClient { TorClient.new(Files.getTorDir(applicationContext), backend, ohttpClientTraceIdPrefix) }
+            val lazyTorClient =
+                LazyTorClient { TorClient.shared(Files.getTorDir(applicationContext), backend, ohttpClientTraceIdPrefix) }
             val exchangeRateFetcher =
                 if (isExchangeRateEnabled) {
                     UsdExchangeRateFetcher(
@@ -2556,6 +2646,8 @@ class SlipstreamSynchronizer internal constructor(
                     engine {
                         tor = isolatedTor
                         retryLimit = 1
+                        // The Sapling parameters (50 MB) are what this client fetches.
+                        timeoutMs = TorHttpConfig.SAPLING_PARAMS_TIMEOUT_MS
                     }
                 }
             }
@@ -2582,11 +2674,10 @@ class SlipstreamSynchronizer internal constructor(
 
             // The wallet's migration marks, shared through the SDK's preferences with the migration SDK, which marks
             // the transactions it broadcasts: a migration is never reported as rejected.
-            val migrationMarks =
-                MigrationTransactionMarks(
-                    EncryptedPreferenceProvider(applicationContext)(),
-                    PendingSubmitPlanStore.namespaceFor(zcashNetwork.id, alias)
-                )
+            val sharedPreferenceProvider = EncryptedPreferenceProvider(applicationContext)()
+            val sharedNamespace = PendingSubmitPlanStore.namespaceFor(zcashNetwork.id, alias)
+            val migrationMarks = MigrationTransactionMarks(sharedPreferenceProvider, sharedNamespace)
+            val submitDeadlines = SubmitDeadlines(sharedPreferenceProvider, sharedNamespace)
             // A migration that requires Tor gets it even with Tor off globally. The Tor client stays lazy.
             val torRouting =
                 MigrationTorRouting(
@@ -2610,7 +2701,8 @@ class SlipstreamSynchronizer internal constructor(
                     migrationMarks = migrationMarks,
                     defaultEndpoint = lightWalletEndpoint,
                     ensureSaplingParamsOverTor = ensureSaplingParamsOverTor,
-                    torRouting = torRouting
+                    torRouting = torRouting,
+                    submitDeadlines = submitDeadlines
                 )
 
             val submitPlanPreferences =
@@ -2618,7 +2710,7 @@ class SlipstreamSynchronizer internal constructor(
                     submitPlanPreferencesName(zcashNetwork.id, alias),
                     Context.MODE_PRIVATE
                 )
-            val planStore = SubmitPlanStore(submitPlanPreferences, migrationMarks)
+            val planStore = SubmitPlanStore(submitPlanPreferences, migrationMarks, submitDeadlines = submitDeadlines)
             val broadcaster =
                 SlipstreamBroadcaster(
                     backend = backend,
@@ -2642,18 +2734,26 @@ class SlipstreamSynchronizer internal constructor(
                         val txId = FirstClassByteArray(candidate.txId)
                         val raw = FirstClassByteArray(candidate.raw)
                         // Every endpoint of the plan is asked again, so that each can answer explicitly.
-                        resubmitToPlanEndpoints(planStore, txId, lightWalletEndpoint) { endpoint ->
-                            torRouting.submit(endpoint, raw, txId) {
+                        resubmitToPlanEndpoints(planStore, txId, lightWalletEndpoint) { endpoint, submitDeadline ->
+                            torRouting.submit(endpoint, raw, txId, submitDeadline) {
                                 if (endpoint == lightWalletEndpoint) {
-                                    walletClient.submitTransaction(raw, txId, sdkFlags, zcashNetwork) {
-                                        walletTipForSubmission(typesafeBackend)
-                                    }
+                                    walletClient.submitTransaction(
+                                        raw,
+                                        txId,
+                                        sdkFlags,
+                                        zcashNetwork,
+                                        submitDeadline = submitDeadline
+                                    ) { walletTipForSubmission(typesafeBackend) }
                                 } else {
                                     val client = walletClientFactory.create(endpoint)
                                     try {
-                                        client.submitTransaction(raw, txId, sdkFlags, zcashNetwork) {
-                                            walletTipForSubmission(typesafeBackend)
-                                        }
+                                        client.submitTransaction(
+                                            raw,
+                                            txId,
+                                            sdkFlags,
+                                            zcashNetwork,
+                                            submitDeadline = submitDeadline
+                                        ) { walletTipForSubmission(typesafeBackend) }
                                     } finally {
                                         withContext(NonCancellable) { client.dispose() }
                                     }
@@ -2662,11 +2762,14 @@ class SlipstreamSynchronizer internal constructor(
                         }
                     },
                     notifyTxChange = engine::notifyTxChange,
+                    submissionState = { planStore.submissionState(FirstClassByteArray(it.txId)) },
+                    now = { SystemClock.elapsedRealtime() },
                     isRejected = { planStore.rejectionFor(FirstClassByteArray(it.txId)) != null },
                     retainRejections = { candidates ->
                         planStore.retainTransactions(candidates.mapTo(mutableSetOf()) { FirstClassByteArray(it.txId) })
                     },
-                    beforeScan = planStore::beginRetentionScan
+                    beforeScan = planStore::beginRetentionScan,
+                    isPastSubmitLimit = { planStore.isPastSubmitLimit(FirstClassByteArray(it.txId)) }
                 )
 
             /*
@@ -2888,32 +2991,34 @@ class SlipstreamSynchronizer internal constructor(
                         filesDeleted && preferencesDeleted
                     }
                 eraseLegacyLayout?.invoke()
-                eraseMigrationMarks(applicationContext, network, alias)
+                eraseSharedSubmitFacts(applicationContext, network, alias)
                 deleted
             }
         }
 
         /**
-         * Erases the wallet's migration marks, which this engine shares through the SDK's encrypted preferences
-         * with the migration SDK (see [MigrationTransactionMarks]). Best-effort: the marks are bounded anyway
-         * ([MigrationTransactionMarks.pruneStale]), so a failure is logged by its type only and never fails the
-         * erase.
+         * Erases the wallet's migration marks and submit deadlines, which this engine shares through the SDK's
+         * encrypted preferences with the migration SDK and the other engine (see [MigrationTransactionMarks] and
+         * [SubmitDeadlines]). Best-effort: both belong to single transactions and are forgotten with them, so a
+         * failure is logged by its type only and never fails the erase.
          */
         @Suppress("TooGenericExceptionCaught")
-        private suspend fun eraseMigrationMarks(
+        private suspend fun eraseSharedSubmitFacts(
             applicationContext: Context,
             network: ZcashNetwork,
             alias: String
         ) {
             try {
-                MigrationTransactionMarks.eraseNamespace(
-                    EncryptedPreferenceProvider(applicationContext)(),
-                    PendingSubmitPlanStore.namespaceFor(network.id, alias)
-                )
+                val preferenceProvider = EncryptedPreferenceProvider(applicationContext)()
+                val namespace = PendingSubmitPlanStore.namespaceFor(network.id, alias)
+                MigrationTransactionMarks.eraseNamespace(preferenceProvider, namespace)
+                SubmitDeadlines.eraseNamespace(preferenceProvider, namespace)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Twig.warn { "Slipstream erase could not erase the migration marks: ${e::class.simpleName}" }
+                Twig.warn {
+                    "Slipstream erase could not erase the migration marks and submit deadlines: ${e::class.simpleName}"
+                }
             }
         }
 

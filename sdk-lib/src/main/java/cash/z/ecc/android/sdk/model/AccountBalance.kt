@@ -36,7 +36,18 @@ data class AccountBalance(
      * `null` while the value is not known: the balance was built without it, the wallet is still recovering, or the
      * chain tip it would be judged against is not verified yet. It is never reported as zero in its place.
      */
-    val unshieldedSpendable: Zatoshi? = null
+    val unshieldedSpendable: Zatoshi? = null,
+    /**
+     * The part of [unshielded] that is locked and that `Synchronizer.proposeShielding` leaves out: outputs an in-flight
+     * proposal spends and, with the Slipstream synchronizer over Tor, outputs whose spend status is still being checked
+     * (for at most 100 blocks). [unshielded] minus this is what can be shielded, unconfirmed coins included.
+     *
+     * `null` while the value is not known: the wallet is still recovering, the balance does not come from the
+     * Slipstream synchronizer, or that synchronizer read it from the wallet database, as it does for the first
+     * balance it publishes, before its engine is open. Unlike [unshieldedSpendable] it stays known while the chain
+     * tip is not verified yet.
+     */
+    val unshieldedLocked: Zatoshi? = null
 ) {
     companion object {
         fun new(jni: JniAccountBalance): AccountBalance =

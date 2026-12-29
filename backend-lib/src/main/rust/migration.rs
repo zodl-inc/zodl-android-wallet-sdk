@@ -43,22 +43,21 @@ use jni::{
 };
 use prost::Message;
 use rand::CryptoRng;
-use rusqlite::Connection;
+use rusqlite::{Connection, TransactionBehavior};
 use std::num::NonZeroUsize;
 use std::ptr;
 
 use zcash_client_backend::data_api::wallet::input_selection::{LockFilter, LockedInputPolicy};
-use zcash_client_backend::data_api::{InputSource, OutputLockStore, WalletRead};
+use zcash_client_backend::data_api::{InputSource, WalletRead};
 use zcash_client_backend::keys::UnifiedSpendingKey;
-use zcash_client_backend::wallet::{LockOwner, OutputRef};
 use zcash_client_sqlite::AccountUuid;
 use zcash_client_sqlite::util::SystemClock;
+use zcash_protocol::ShieldedPool;
 use zcash_protocol::consensus::{
     BlockHeight, Network, NetworkConstants, Parameters, target_time_between,
 };
 use zcash_protocol::value::Zatoshis;
 use zcash_protocol::zip318::BlockSpacing;
-use zcash_protocol::{PoolType, ShieldedPool};
 
 use zcash_pool_migration::wallet::{WalletMigrationProver, WalletProveError};
 use zcash_pool_migration::{
@@ -76,6 +75,7 @@ use zcash_pool_migration::{
 };
 
 use crate::migration_engine::{Backend, EngineError};
+use crate::migration_residual::{ResidualPool, lock_residual, unlock_residual};
 use crate::utils::{catch_unwind, exception::unwrap_exc_or};
 use crate::zip317_fee::marginal_fee_zatoshis;
 
@@ -83,6 +83,10 @@ const JNI_MIGRATION_PROGRESS: &str =
     "cash/z/ecc/android/sdk/internal/model/migration/JniMigrationProgress";
 const JNI_ATTENTION_REASON: &str =
     "cash/z/ecc/android/sdk/internal/model/migration/JniAttentionReason";
+/// The JVM descriptor of the `JniAttentionReason$InvalidTransfer` constructor, which takes the
+/// transfer id as a `Long`. A mismatch with the Kotlin class is a `NoSuchMethodError` at runtime
+/// only, so a test pins this against the Kotlin declaration.
+const INVALID_TRANSFER_CONSTRUCTOR: &str = "(J)V";
 const JNI_MIGRATION_STATE: &str =
     "cash/z/ecc/android/sdk/internal/model/migration/JniMigrationState";
 const JNI_NOTE_SPLIT_PROPOSAL: &str =
@@ -185,7 +189,35 @@ mod run_sizing_for_tests {
     }
 }
 
-pub(crate) type Wallet = zcash_client_sqlite::WalletDb<Connection, Network, SystemClock, SystemRng>;
+pub(crate) type Wallet<P = Network> =
+    zcash_client_sqlite::WalletDb<Connection, P, SystemClock, SystemRng>;
+
+/// Why the connections to the wallet database could not be opened.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub(crate) enum OpenError {
+    /// The wallet connection could not be opened.
+    #[error("Error opening wallet database connection: {0}")]
+    Wallet(#[source] rusqlite::Error),
+    /// The array module, which the wallet's queries need, could not be loaded.
+    #[error("Error loading SQLite array module: {0}")]
+    ArrayModule(#[source] rusqlite::Error),
+    /// The busy timeout of the wallet connection could not be set.
+    #[error("Error setting wallet busy_timeout: {0}")]
+    WalletBusyTimeout(#[source] rusqlite::Error),
+    /// Memory mapping could not be turned off on the wallet connection.
+    #[error("Error disabling wallet mmap: {0}")]
+    WalletMmap(#[source] rusqlite::Error),
+    /// The migration store connection could not be opened.
+    #[error("Error opening migration store connection: {0}")]
+    Store(#[source] rusqlite::Error),
+    /// The busy timeout of the migration store connection could not be set.
+    #[error("Error setting store busy_timeout: {0}")]
+    StoreBusyTimeout(#[source] rusqlite::Error),
+    /// Memory mapping could not be turned off on the migration store connection.
+    #[error("Error disabling store mmap: {0}")]
+    StoreMmap(#[source] rusqlite::Error),
+}
 
 /// Opens a fresh wallet-read connection plus a second, independent connection for the migration
 /// store (same on-disk file — SQLite supports multiple connections to one file; mirrors the old
@@ -196,11 +228,40 @@ pub(crate) type Wallet = zcash_client_sqlite::WalletDb<Connection, Network, Syst
 /// JNI-free (takes a plain path, not a `JString`) so it — and everything built on top of it — is
 /// callable directly from `cargo test` against a real wallet DB file, without an emulator or a
 /// Kotlin/JNI round-trip. See the `tests` module at the bottom of this file.
+///
+/// The wallet's transactions start `DEFERRED`; [`open_at_for_write`] is the `IMMEDIATE` variant.
 fn open_at(
     rng: SystemRng,
     db_path: &std::path::Path,
     network: Network,
 ) -> anyhow::Result<(Wallet, Connection)> {
+    Ok(open_at_with_behavior(
+        rng,
+        db_path,
+        network,
+        TransactionBehavior::Deferred,
+    )?)
+}
+
+/// Like [`open_at`], for an entry point whose wallet transaction reads before it writes: the
+/// wallet's transactions start `IMMEDIATE`, so they wait for a concurrent writer instead of
+/// failing at once, see [`crate::configure_wallet_connection`].
+pub(crate) fn open_at_for_write<P: Parameters>(
+    rng: SystemRng,
+    db_path: &std::path::Path,
+    network: P,
+) -> Result<(Wallet<P>, Connection), OpenError> {
+    open_at_with_behavior(rng, db_path, network, TransactionBehavior::Immediate)
+}
+
+/// Opens the two connections [`open_at`] describes; `behavior` is how the wallet connection's
+/// transactions start.
+fn open_at_with_behavior<P: Parameters>(
+    rng: SystemRng,
+    db_path: &std::path::Path,
+    network: P,
+    behavior: TransactionBehavior,
+) -> Result<(Wallet<P>, Connection), OpenError> {
     // Configured with the same anchor grid `lib.rs`'s `wallet_db` uses, so the boundaries this
     // migration draws its transfer anchors from are exactly the ones the scanning path retains
     // checkpoints for.
@@ -209,13 +270,12 @@ fn open_at(
     // block-write bursts on the same SQLite file, and rusqlite's default (0) turns a transient
     // write lock into an instant "database is locked" error — observed live 2026-07-28 as an
     // app crash from the 15s isSyncBlocked gate tick during a testnet min-difficulty burst.
-    let wallet_conn = Connection::open(db_path)
-        .map_err(|e| anyhow!("Error opening wallet database connection: {}", e))?;
-    rusqlite::vtab::array::load_module(&wallet_conn)
-        .map_err(|e| anyhow!("Error loading SQLite array module: {}", e))?;
+    let mut wallet_conn = Connection::open(db_path).map_err(OpenError::Wallet)?;
+    rusqlite::vtab::array::load_module(&wallet_conn).map_err(OpenError::ArrayModule)?;
     wallet_conn
         .busy_timeout(std::time::Duration::from_secs(15))
-        .map_err(|e| anyhow!("Error setting wallet busy_timeout: {}", e))?;
+        .map_err(OpenError::WalletBusyTimeout)?;
+    wallet_conn.set_transaction_behavior(behavior);
     // mmap disabled on BOTH connections: shrinking a file under a live mmap reader is reported
     // by the kernel as SIGBUS (observed live 2026-07-28: BUS_ADRERR read fault on the zc-io
     // thread during a signAndStore retry racing the synchronizer). The canonical producer of
@@ -229,17 +289,16 @@ fn open_at(
     // and these short-lived per-call connections gain nothing measurable from mmap.
     wallet_conn
         .pragma_update(None, "mmap_size", 0)
-        .map_err(|e| anyhow!("Error disabling wallet mmap: {}", e))?;
+        .map_err(OpenError::WalletMmap)?;
     let wallet = Wallet::from_connection(wallet_conn, network, SystemClock, rng)
         .with_anchor_retention_interval(retention_interval);
-    let store_conn = Connection::open(db_path)
-        .map_err(|e| anyhow!("Error opening migration store connection: {}", e))?;
+    let store_conn = Connection::open(db_path).map_err(OpenError::Store)?;
     store_conn
         .busy_timeout(std::time::Duration::from_secs(15))
-        .map_err(|e| anyhow!("Error setting store busy_timeout: {}", e))?;
+        .map_err(OpenError::StoreBusyTimeout)?;
     store_conn
         .pragma_update(None, "mmap_size", 0)
-        .map_err(|e| anyhow!("Error disabling store mmap: {}", e))?;
+        .map_err(OpenError::StoreMmap)?;
     // The pool-migration tables are created by `zcash_client_sqlite`'s own schema migrations
     // (`orchard_ironwood_migration_tables`, run as part of the wallet's normal `init_wallet_db`
     // call, see `lib.rs`), not by this crate — no separate init call needed here. All schema
@@ -799,11 +858,11 @@ fn derive_migration_state<'a>(
                     .map(|(r, tid)| (r.as_str(), tid.as_deref()))
                 {
                     Some(("invalid_transfer", tid)) => {
-                        let j_tid = env.new_string(tid.unwrap_or(""))?;
+                        let id = parse_stored_transfer_id(tid)?;
                         env.new_object(
                             format!("{JNI_ATTENTION_REASON}$InvalidTransfer"),
-                            "(Ljava/lang/String;)V",
-                            &[JValue::Object(&j_tid)],
+                            INVALID_TRANSFER_CONSTRUCTOR,
+                            &[JValue::Long(encode_transfer_id(id))],
                         )?
                     }
                     _ => env.new_object(
@@ -880,6 +939,52 @@ fn decode_transfer_id(id: jlong) -> anyhow::Result<MigrationTransferId> {
     let idx =
         u32::try_from(id).map_err(|_| anyhow!("Transfer id {} is outside the u32 range", id))?;
     Ok(MigrationTransferId::new(idx))
+}
+
+/// Why the `transfer_id` of an `"invalid_transfer"` invalidation row is not a transfer id.
+///
+/// [`recordTransferResultNative`](Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_recordTransferResultNative)
+/// always writes the id with that reason, so either case means the row is corrupt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+enum StoredTransferIdError {
+    /// The row has no transfer id.
+    Missing,
+    /// The stored text is not a decimal `u32`.
+    Unparseable(std::num::ParseIntError),
+}
+
+impl std::fmt::Display for StoredTransferIdError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            StoredTransferIdError::Missing => {
+                f.write_str("The recorded invalid migration transfer has no transfer id")
+            }
+            StoredTransferIdError::Unparseable(_) => {
+                f.write_str("The recorded invalid migration transfer has a malformed transfer id")
+            }
+        }
+    }
+}
+
+impl std::error::Error for StoredTransferIdError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            StoredTransferIdError::Missing => None,
+            StoredTransferIdError::Unparseable(e) => Some(e),
+        }
+    }
+}
+
+/// Reads back the transfer id that [`record_invalidation`] stored as decimal text.
+fn parse_stored_transfer_id(
+    stored: Option<&str>,
+) -> Result<MigrationTransferId, StoredTransferIdError> {
+    stored
+        .ok_or(StoredTransferIdError::Missing)?
+        .parse::<u32>()
+        .map(MigrationTransferId::new)
+        .map_err(StoredTransferIdError::Unparseable)
 }
 
 /// Decodes the `proposalHandle` field Kotlin echoes back into a cache lookup key, rejecting a
@@ -3646,24 +3751,23 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_
     unwrap_exc_or(&mut env, res, ptr::null_mut())
 }
 
-/// A fixed, well-known lock owner for the "Lock balance" dust-lock feature
-/// (`MigrationSdk.lockRemainingOrchardBalance`) — not a per-proposal lock, so a stable constant
-/// (not `LockOwner::random`) lets re-invoking the feature re-extend the same lock idempotently
-/// (see `WalletWrite::lock_outputs`'s doc comment on same-owner re-locking) and would let a future
-/// "undo" flow release it via this same token.
-const DUST_LOCK_OWNER: LockOwner = LockOwner::new(*b"zashi-migration-dust-lock-owner!");
+/// What [`lockRemainingBalanceNative`] and [`unlockRemainingBalanceNative`] return when they fail.
+/// Kotlin never sees it: a failed call throws.
+const RESIDUAL_CALL_FAILED: jint = -1;
 
-/// Locks whatever Orchard balance remains spendable for this account (dust below the migratable
-/// threshold, or a residual the user opted out of migrating) so ordinary note selection — sends,
-/// shielding, and any future migration round — excludes it by default (`LockFilter::Policy`
-/// applied at every real selection call site in this crate and `lib.rs`), per
-/// `MigrationSdk.lockRemainingOrchardBalance`'s contract. The lock has no natural expiry for this
-/// use (it should stay locked indefinitely, unlike a proposal's transient lock), so it's set to
-/// the maximum representable height.
+/// Locks the balance that remains for this account in `pool` (dust below the migratable threshold,
+/// or a residual the user opted out of migrating), so that ordinary note selection, meaning sends,
+/// shielding and any later migration, leaves it out. The lock has no expiry a chain height reaches:
+/// only [`unlockRemainingBalanceNative`] releases it. See [`lock_residual`] for which notes it
+/// takes.
 ///
-/// Returns the number of notes locked (0 if there was nothing left to lock).
+/// Fails, locking nothing, when `pool` is Orchard and the account's migration run still has
+/// transactions that are not proved.
+///
+/// Returns the total value locked by this call, in zatoshi: 0 if there was nothing left to lock,
+/// including on a wallet that has no chain tip yet.
 #[unsafe(no_mangle)]
-pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_lockRemainingOrchardBalanceNative<
+pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_lockRemainingBalanceNative<
     'local,
 >(
     mut env: JNIEnv<'local>,
@@ -3671,40 +3775,50 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_
     db_data: JString<'local>,
     network_id: jint,
     account_uuid: JByteArray<'local>,
+    pool: jint,
+) -> jlong {
+    let res = catch_unwind(&mut env, |env| {
+        let pool = ResidualPool::try_from(pool)?;
+        let network = crate::parse_network(network_id)?;
+        let db_path = crate::path_from_jni(env, db_data)?;
+        let (mut wallet, mut store_conn) = open_at_for_write(system_rng(), &db_path, network)?;
+        let account = crate::account_id_from_jni(env, account_uuid)?;
+        let pending_run =
+            Backend::new(&wallet, account, &mut store_conn, network)?.get_migration()?;
+        let chain_tip = wallet.chain_height()?;
+        let locked = lock_residual(&mut wallet, account, pool, pending_run.as_ref(), chain_tip)?;
+        Ok(jlong::try_from(locked.into_u64())?)
+    });
+    unwrap_exc_or(&mut env, res, jlong::from(RESIDUAL_CALL_FAILED))
+}
+
+/// Releases the locks [`lockRemainingBalanceNative`] placed for this account in `pool`. Locks in
+/// the other pool, and locks any other owner holds, stay.
+///
+/// Returns the number of outputs released: 0 if there was no such lock, including on a wallet that
+/// has no chain tip yet.
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_unlockRemainingBalanceNative<
+    'local,
+>(
+    mut env: JNIEnv<'local>,
+    _: JClass<'local>,
+    db_data: JString<'local>,
+    network_id: jint,
+    account_uuid: JByteArray<'local>,
+    pool: jint,
 ) -> jint {
     let res = catch_unwind(&mut env, |env| {
+        let pool = ResidualPool::try_from(pool)?;
         let (_network, mut wallet, _store_conn) = open(system_rng(), env, db_data, network_id)?;
         let account = crate::account_id_from_jni(env, account_uuid)?;
-        let target = target_height(&wallet)?;
-
-        // Unfiltered: this must see (and re-lock) notes this same call already locked on a prior
-        // invocation, not just ones nothing has locked yet — same-owner re-locking is what makes
-        // repeated taps of "Lock balance" idempotent.
-        let received = wallet
-            .select_unspent_notes(
-                account,
-                &[ShieldedPool::Orchard],
-                target.into(),
-                &[],
-                LockFilter::Unfiltered,
-            )
-            .map_err(|e| anyhow!("Error reading remaining Orchard balance: {}", e))?;
-
-        let outputs: Vec<OutputRef> = received
-            .orchard()
-            .iter()
-            .map(|rn| OutputRef::new(*rn.txid(), PoolType::ORCHARD, u32::from(rn.output_index())))
-            .collect();
-        if outputs.is_empty() {
-            return Ok(0);
-        }
-
-        let locked = wallet
-            .lock_outputs(&outputs, DUST_LOCK_OWNER, BlockHeight::from(u32::MAX))
-            .map_err(|e| anyhow!("Error locking remaining Orchard balance: {:?}", e))?;
-        Ok(locked as jint)
+        Ok(jint::try_from(unlock_residual(
+            &mut wallet,
+            account,
+            pool,
+        )?)?)
     });
-    unwrap_exc_or(&mut env, res, 0)
+    unwrap_exc_or(&mut env, res, RESIDUAL_CALL_FAILED)
 }
 
 /// Lists every account's UUID (16 raw bytes each) in the wallet database, independent of any
@@ -4035,8 +4149,8 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_MigrationRustBackend_
 /// re-filtering needed here.
 ///
 /// `LockFilter::Policy(&LockedInputPolicy::Exclude)` matches `migration_engine::Backend`'s own
-/// `spendable_orchard()` (the migration engine's real note-selection view), not the `Unfiltered`
-/// view [`lockRemainingOrchardBalanceNative`] uses — this answers "what could a NEW migration
+/// `spendable_orchard()` (the migration engine's real note-selection view), and the view
+/// [`lockRemainingBalanceNative`] locks from — this answers "what could a NEW migration
 /// actually move", so notes already locked by a prior "Lock balance" tap or an in-flight proposal
 /// correctly don't count toward it.
 ///
@@ -6624,11 +6738,11 @@ mod advance_step_peek_tests {
 //
 // The JNI portion of the flow — `derive_migration_state` constructing Java
 // objects (`JniAttentionReason$InvalidTransfer` / `$TransferExpired`) — cannot
-// be driven from a pure `cargo test` run (no JVM).  It is compile-verified:
-// the function signature change (extra `&Connection` + `&[u8]` params) ensures
-// incorrect callers fail at compile time, and the `env.new_object(...)` calls
-// carry the right constructor signatures in string literals that are checked at
-// JNI call time during device/emulator tests.
+// be driven from a pure `cargo test` run (no JVM).  The compiler checks its
+// callers, but not the constructor signatures its `env.new_object(...)` calls
+// carry as strings.  `$InvalidTransfer`'s is pinned below against the Kotlin
+// declaration; the others are only checked at JNI call time, on a device or
+// emulator.
 #[cfg(test)]
 mod record_transfer_result_tests {
     use super::*;
@@ -6854,6 +6968,77 @@ mod record_transfer_result_tests {
             reason_a, "invalid_transfer",
             "account A's reason must be unchanged"
         );
+    }
+
+    /// The JVM descriptor of the constructor that `class` declares in the Kotlin `source`.
+    fn kotlin_constructor_descriptor(source: &str, class: &str) -> String {
+        let (_, declaration) = source
+            .split_once(&format!("class {class}("))
+            .expect("the class is declared with a primary constructor");
+        let (parameters, _) = declaration
+            .split_once(')')
+            .expect("the parameter list is closed");
+        let types: String = parameters
+            .split(',')
+            .map(str::trim)
+            .filter(|parameter| !parameter.is_empty())
+            .map(|parameter| {
+                let (_, kotlin_type) = parameter.split_once(':').expect("a typed parameter");
+                match kotlin_type.trim() {
+                    "Long" => "J",
+                    "String" => "Ljava/lang/String;",
+                    other => panic!("no JVM descriptor mapped for Kotlin type {other}"),
+                }
+            })
+            .collect();
+        format!("({types})V")
+    }
+
+    #[test]
+    fn invalid_transfer_constructor_matches_kotlin_declaration() {
+        let models = include_str!(
+            "../java/cash/z/ecc/android/sdk/internal/model/migration/JniMigrationModels.kt"
+        );
+        assert_eq!(
+            INVALID_TRANSFER_CONSTRUCTOR,
+            kotlin_constructor_descriptor(models, "InvalidTransfer")
+        );
+    }
+
+    #[test]
+    fn recorded_invalid_transfer_id_reads_back_as_the_same_id() {
+        let conn = Connection::open_in_memory().unwrap();
+        for (raw, expected) in [(0, 0), (7, 7), (u32::MAX, 4_294_967_295)] {
+            let id = MigrationTransferId::new(raw);
+            let stored = u32::from(id).to_string();
+            record_invalidation(&conn, ACCOUNT, "invalid_transfer", Some(&stored)).unwrap();
+
+            let (_, tid) = read_invalidation(&conn, ACCOUNT).unwrap().unwrap();
+            let read_back = parse_stored_transfer_id(tid.as_deref()).unwrap();
+            assert_eq!(read_back, id);
+            assert_eq!(encode_transfer_id(read_back), expected);
+        }
+    }
+
+    #[test]
+    fn missing_stored_transfer_id_is_an_error() {
+        assert_eq!(
+            parse_stored_transfer_id(None),
+            Err(StoredTransferIdError::Missing)
+        );
+    }
+
+    #[test]
+    fn malformed_stored_transfer_id_is_an_error() {
+        for stored in ["", "abc", "-1", "4294967296"] {
+            assert!(
+                matches!(
+                    parse_stored_transfer_id(Some(stored)),
+                    Err(StoredTransferIdError::Unparseable(_))
+                ),
+                "{stored:?} must not parse as a transfer id"
+            );
+        }
     }
 
     /// tag=4 (AwaitingReevaluation) — the differential this task closes: a genuinely-unknown

@@ -204,6 +204,9 @@ class SaplingImmediateTorDryRunTest {
             ) { _, method, _ -> error("Unexpected call: ${method.name}") } as CombinedWalletClient
 
         return object : CombinedWalletClient by unused {
+            // Releasing the submission's group after it is not a network call: not recorded.
+            override suspend fun closeGroup(serviceMode: ServiceMode) = Unit
+
             override suspend fun getLatestBlockHeight(serviceMode: ServiceMode): Response<BlockHeightUnsafe> {
                 calls += HEIGHT to serviceMode
                 return if (heightFails) torError() else Response.Success(BlockHeightUnsafe(100))
@@ -273,6 +276,7 @@ class SaplingImmediateTorDryRunTest {
                     sdkFlags = flags(globalTor),
                     network = ZcashNetwork.Testnet,
                     requiresTor = store.migrationMarks::requiresTor,
+                    submitDeadline = store.submitDeadlines::deadlineOf,
                     walletTip = { null }
                 ),
             pendingSubmitPlanStore = store

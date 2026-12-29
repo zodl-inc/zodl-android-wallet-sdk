@@ -23,14 +23,16 @@ class AndroidPreferenceProviderDurabilityTest {
     private val provider = AndroidPreferenceProvider(sharedPreferences(), Dispatchers.Unconfined)
 
     @Test
-    fun a_failed_commit_of_a_tor_key_is_thrown() =
+    fun a_failed_commit_of_a_durable_key_is_thrown() =
         runBlocking {
             commitSucceeds = false
 
             listOf(
                 EncryptedPreferenceKeys.PENDING_SUBMIT_TOR_TRANSACTIONS.key,
                 EncryptedPreferenceKeys.PENDING_SUBMIT_TOR_PROPOSALS.key,
-                EncryptedPreferenceKeys.PENDING_SUBMIT_TOR_CREATIONS.key
+                EncryptedPreferenceKeys.PENDING_SUBMIT_TOR_CREATIONS.key,
+                EncryptedPreferenceKeys.SUBMIT_DEADLINES.key,
+                EncryptedPreferenceKeys.SUBMIT_DEADLINE_CREATIONS.key
             ).forEach { key ->
                 assertFailsWith<IllegalStateException> { provider.putString(key, "value") }
                 // As with Android's preferences, the value that did not reach the disk is still readable.

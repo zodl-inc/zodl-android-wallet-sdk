@@ -41,6 +41,7 @@ use jni::objects::{JObject, JValue};
 use jni::sys::jobject;
 
 use rand::CryptoRng;
+use zcash_client_backend::data_api::Balance;
 use zcash_client_backend::data_api::WalletRead;
 use zcash_client_backend::data_api::WalletSummary;
 use zcash_client_backend::data_api::wallet::ConfirmationsPolicy;
@@ -61,7 +62,7 @@ pub(crate) const JNI_WALLET_SUMMARY: &str = "com/zodl/slipstream/model/Slipstrea
 /// The constructor signatures of the Kotlin model classes above. JNI contract with
 /// `SlipstreamWalletSummary.kt`, pinned by `jni_contract_tests`.
 pub(crate) const POOL_BALANCE_CTOR: &str = "(JJJJ)V";
-pub(crate) const ACCOUNT_BALANCE_CTOR: &str = "([BLcom/zodl/slipstream/model/SlipstreamPoolBalance;Lcom/zodl/slipstream/model/SlipstreamPoolBalance;Lcom/zodl/slipstream/model/SlipstreamPoolBalance;JJJJ)V";
+pub(crate) const ACCOUNT_BALANCE_CTOR: &str = "([BLcom/zodl/slipstream/model/SlipstreamPoolBalance;Lcom/zodl/slipstream/model/SlipstreamPoolBalance;Lcom/zodl/slipstream/model/SlipstreamPoolBalance;JJJJJ)V";
 pub(crate) const SCAN_PROGRESS_CTOR: &str = "(JJ)V";
 pub(crate) const WALLET_SUMMARY_CTOR: &str = "([Lcom/zodl/slipstream/model/SlipstreamAccountBalance;JJLcom/zodl/slipstream/model/SlipstreamScanProgress;Lcom/zodl/slipstream/model/SlipstreamScanProgress;JJJ)V";
 
@@ -220,10 +221,7 @@ pub(crate) fn wallet_summary_object<'local>(
                 &sapling,
                 &orchard,
                 &ironwood,
-                UnshieldedParts {
-                    total: 0,
-                    spendable: 0,
-                },
+                UnshieldedParts::RECOVERING,
                 TpqParts {
                     spendable: 0,
                     pending: 0,
@@ -263,10 +261,7 @@ pub(crate) fn wallet_summary_object<'local>(
                 &sapling,
                 &orchard,
                 &ironwood,
-                UnshieldedParts {
-                    total: zat(balance.unshielded_balance().total()),
-                    spendable: zat(balance.unshielded_balance().spendable_value()),
-                },
+                UnshieldedParts::of(&balance.unshielded_balance()),
                 TpqParts {
                     spendable: zat(pq.spendable()),
                     pending: zat(pq.pending()),
@@ -385,10 +380,31 @@ fn pool_balance<'local>(
 }
 
 /// The legacy (P2PKH and P2SH) transparent part of an account balance, as signed zatoshi:
-/// everything the account holds there, and the confirmed, unlocked and mature part of it.
+/// everything the account holds there, the confirmed, unlocked and mature part of it, and the part
+/// that is locked, which a shielding proposal leaves out.
+#[derive(Debug, PartialEq, Eq)]
 struct UnshieldedParts {
     total: i64,
     spendable: i64,
+    locked: i64,
+}
+
+impl UnshieldedParts {
+    /// What a recovering wallet reports: its collapsed net is surfaced as Orchard value.
+    const RECOVERING: Self = Self {
+        total: 0,
+        spendable: 0,
+        locked: 0,
+    };
+
+    /// The parts of an account's unshielded `balance`.
+    fn of(balance: &Balance) -> Self {
+        Self {
+            total: zat(balance.total()),
+            spendable: zat(balance.spendable_value()),
+            locked: zat(balance.locked_value()),
+        }
+    }
 }
 
 /// The post-quantum transparent part of an account balance, as signed zatoshi.
@@ -420,6 +436,7 @@ fn account_balance<'local>(
             JValue::Long(pq.spendable),
             JValue::Long(pq.pending),
             JValue::Long(unshielded.spendable),
+            JValue::Long(unshielded.locked),
         ],
     )?)
 }
@@ -467,6 +484,8 @@ fn read_recovery_nets(
 // validation logic.
 #[cfg(test)]
 mod tests {
+    use zcash_protocol::value::Zatoshis;
+
     use super::*;
 
     #[test]
@@ -483,5 +502,28 @@ mod tests {
     #[test]
     fn build_policy_trusted_above_untrusted_is_an_error() {
         assert!(build_policy(10, 3, true).is_err());
+    }
+
+    #[test]
+    fn a_locked_output_is_in_the_unshielded_total_and_not_in_its_spendable_part() {
+        let mut balance = Balance::ZERO;
+        balance
+            .add_spendable_value(Zatoshis::const_from_u64(30))
+            .expect("no overflow");
+        balance
+            .add_pending_spendable_value(Zatoshis::const_from_u64(5))
+            .expect("no overflow");
+        balance
+            .add_locked_value(Zatoshis::const_from_u64(200))
+            .expect("no overflow");
+
+        assert_eq!(
+            UnshieldedParts::of(&balance),
+            UnshieldedParts {
+                total: 235,
+                spendable: 30,
+                locked: 200,
+            }
+        );
     }
 }

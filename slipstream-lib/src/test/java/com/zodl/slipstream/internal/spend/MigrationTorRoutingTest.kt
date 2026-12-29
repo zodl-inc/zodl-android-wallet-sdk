@@ -44,11 +44,11 @@ class MigrationTorRoutingTest {
             `when`(client.submitTransaction(raw.byteArray, torMode))
                 .thenReturn(Response.Success(SendResponseUnsafe(0, "")))
 
-            val result = routing(torMarks(), factoryOf(client)).submit(endpoint, raw, txId, ::directForbidden)
+            val result = routing(torMarks(), factoryOf(client)).submit(endpoint, raw, txId, null, ::directForbidden)
 
             assertEquals(success, result)
             assertEquals(
-                listOf("getLatestBlockHeight", "submitTransaction", "dispose"),
+                listOf("getLatestBlockHeight", "submitTransaction", "closeGroup", "dispose"),
                 mockingDetails(client).invocations.map { it.method.name.substringBefore('-') }
             )
         }
@@ -60,7 +60,7 @@ class MigrationTorRoutingTest {
             `when`(client.getLatestBlockHeight(torMode))
                 .thenReturn(Response.Failure.OverTor(cause = IllegalStateException("no Tor")))
 
-            val result = routing(torMarks(), factoryOf(client)).submit(endpoint, raw, txId, ::directForbidden)
+            val result = routing(torMarks(), factoryOf(client)).submit(endpoint, raw, txId, null, ::directForbidden)
 
             assertIs<TransactionSubmitResult.Failure>(result)
             assertTrue(mockingDetails(client).invocations.none { it.method.name.startsWith("submitTransaction") })
@@ -72,7 +72,7 @@ class MigrationTorRoutingTest {
             val routing = routing(torMarks(), null)
 
             assertFailsWith<TorUnavailableException> {
-                routing.submit(endpoint, raw, txId, ::directForbidden)
+                routing.submit(endpoint, raw, txId, null, ::directForbidden)
             }
         }
 
@@ -81,7 +81,7 @@ class MigrationTorRoutingTest {
         runBlocking<Unit> {
             val marks = torMarks()
             assertFailsWith<TorUnavailableException> {
-                routing(marks, null).submit(endpoint, raw, txId, ::directForbidden)
+                routing(marks, null).submit(endpoint, raw, txId, null, ::directForbidden)
             }
 
             val client = mock(CombinedWalletClient::class.java)
@@ -90,7 +90,8 @@ class MigrationTorRoutingTest {
             `when`(client.submitTransaction(raw.byteArray, torMode))
                 .thenReturn(Response.Success(SendResponseUnsafe(0, "")))
 
-            assertEquals(success, routing(marks, factoryOf(client)).submit(endpoint, raw, txId, ::directForbidden))
+            val result = routing(marks, factoryOf(client)).submit(endpoint, raw, txId, null, ::directForbidden)
+            assertEquals(success, result)
         }
 
     @Test
@@ -98,7 +99,8 @@ class MigrationTorRoutingTest {
         runBlocking<Unit> {
             val factory = mock(WalletClientFactory::class.java)
 
-            val result = routing(MigrationTransactionMarks(null, ""), factory).submit(endpoint, raw, txId) { success }
+            val routing = routing(MigrationTransactionMarks(null, ""), factory)
+            val result = routing.submit(endpoint, raw, txId, null) { success }
 
             assertEquals(success, result)
             verifyNoInteractions(factory)
@@ -115,12 +117,12 @@ class MigrationTorRoutingTest {
             }
             val routing = routing(marks, null)
 
-            assertEquals(success, routing.submitNew(endpoint, raw, txId) { success })
+            assertEquals(success, routing.submitNew(endpoint, raw, txId, null) { success })
             routing.plannedBy { true }
-            assertEquals(success, routing.submit(endpoint, raw, txId) { success })
+            assertEquals(success, routing.submit(endpoint, raw, txId, null) { success })
             routing.plannedBy { false }
             assertFailsWith<TorUnavailableException> {
-                routing.submit(endpoint, raw, txId, ::directForbidden)
+                routing.submit(endpoint, raw, txId, null, ::directForbidden)
             }
             assertTrue(marks.requiresTor(txId))
         }

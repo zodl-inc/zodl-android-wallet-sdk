@@ -13,6 +13,7 @@ use zcash_keys::keys::{DerivationError, transparent::pq::PqDerivationError};
 use zcash_protocol::value::Zatoshis;
 
 use crate::migration_gate::{EXPIRED_CODE, SUBMITTABLE_CODE, WRONG_BRANCH_CODE};
+use crate::migration_residual::{ORCHARD_POOL_CODE, SAPLING_POOL_CODE};
 use crate::quantum_safe::receivers::TpqReceiversError;
 use crate::quantum_safe::tpq_move::{DRAW_ALL, DRAW_COUNT, DRAW_OMITTED, MovePool, TpqMoveError};
 use crate::quantum_safe::tpq_spend::TpqSpendError;
@@ -23,6 +24,8 @@ const JNI_ACCOUNT_BALANCE: &str =
     include_str!("../java/cash/z/ecc/android/sdk/internal/model/JniAccountBalance.kt");
 const JNI_MINED_HEIGHT: &str =
     include_str!("../java/cash/z/ecc/android/sdk/internal/model/JniMinedHeight.kt");
+const MIGRATION_RUST_BACKEND: &str =
+    include_str!("../java/cash/z/ecc/android/sdk/internal/jni/MigrationRustBackend.kt");
 const TPQ_MOVE_REJECTED_EXCEPTION: &str =
     include_str!("../java/cash/z/ecc/android/sdk/internal/jni/TPQMoveRejectedException.kt");
 const SEED_SPEND_EXCEPTION: &str =
@@ -248,6 +251,18 @@ fn the_submittability_codes_match_the_kotlin_refusals() {
     assert_eq!(
         SUBMITTABLE_CODE, 0,
         "Kotlin reads any code it has no refusal for as submittable"
+    );
+}
+
+#[test]
+fn the_remaining_balance_pool_codes_match_the_kotlin_codes() {
+    assert_eq!(
+        kotlin_int_const(MIGRATION_RUST_BACKEND, "LOCK_POOL_ORCHARD"),
+        i64::from(ORCHARD_POOL_CODE)
+    );
+    assert_eq!(
+        kotlin_int_const(MIGRATION_RUST_BACKEND, "LOCK_POOL_SAPLING"),
+        i64::from(SAPLING_POOL_CODE)
     );
 }
 

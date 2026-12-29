@@ -23,6 +23,11 @@ import java.math.BigDecimal
 class TorClient private constructor(
     private var nativeHandle: Long?,
     private val backend: Backend,
+    // Called once this handle's native runtime has been freed (a handle of [shared] gives its
+    // share of the root back here).
+    private val onFreed: (suspend () -> Unit)? = null,
+    // Frees the native runtime; replaced only by the tests, which have no native library.
+    private val freeNative: (Long) -> Unit = { freeTorRuntime(it) },
 ) : Disposable {
     private val accessMutex = Mutex()
 
@@ -32,20 +37,29 @@ class TorClient private constructor(
     private var leaseCount = 0
     private var disposalPending = false
 
-    override suspend fun dispose() =
-        accessMutex.withLock {
-            if (leaseCount > 0) {
-                // A lease is still outstanding (e.g. a round-driver session mid multi-bundle
-                // run) -- freeing the runtime now would leave that caller's in-flight native call
-                // holding a dangling pointer. Defer the actual free to whichever lease release
-                // brings the count back to zero.
-                disposalPending = true
-                return@withLock
+    override suspend fun dispose() {
+        val freed =
+            accessMutex.withLock {
+                if (leaseCount > 0) {
+                    // A lease is still outstanding (e.g. a round-driver session mid multi-bundle
+                    // run) -- freeing the runtime now would leave that caller's in-flight native call
+                    // holding a dangling pointer. Defer the actual free to whichever lease release
+                    // brings the count back to zero.
+                    disposalPending = true
+                    return@withLock false
+                }
+                freeNativeLocked()
             }
-            withContext(Dispatchers.IO) {
-                nativeHandle?.let { freeTorRuntime(it) }
-                nativeHandle = null
-            }
+        if (freed) onFreed?.invoke()
+    }
+
+    /** Frees the native runtime under [accessMutex]; true if this call freed it. */
+    private suspend fun freeNativeLocked(): Boolean =
+        withContext(Dispatchers.IO) {
+            val handle = nativeHandle ?: return@withContext false
+            freeNative(handle)
+            nativeHandle = null
+            true
         }
 
     /**
@@ -64,15 +78,26 @@ class TorClient private constructor(
     suspend fun isolatedTorClient(): TorClient = accessMutex.withLock { isolatedTorClientInternal() }
 
     /**
+     * [isolatedTorClient], for a caller with a wallet [backend] of its own (the lightwalletd clients
+     * of the handle read and write that wallet), which calls [onFreed] once the handle is freed.
+     */
+    private suspend fun isolatedTorClient(
+        backend: Backend,
+        onFreed: suspend () -> Unit
+    ): TorClient = accessMutex.withLock { isolatedTorClientInternal(backend, onFreed) }
+
+    /**
      * The caller MUST acquire `accessMutex` before calling this function.
      *
      * @return a new isolated `TorClient` handle.
      */
-    private suspend fun isolatedTorClientInternal() =
-        withContext(Dispatchers.IO) {
-            checkNotNull(nativeHandle) { "TorClient is disposed" }
-            TorClient(isolatedClient(nativeHandle!!), backend)
-        }
+    private suspend fun isolatedTorClientInternal(
+        backend: Backend = this.backend,
+        onFreed: (suspend () -> Unit)? = null
+    ) = withContext(Dispatchers.IO) {
+        checkNotNull(nativeHandle) { "TorClient is disposed" }
+        TorClient(isolatedClient(nativeHandle!!), backend, onFreed)
+    }
 
     /**
      * Changes the client's current dormant mode, putting background tasks to sleep or waking
@@ -116,20 +141,37 @@ class TorClient private constructor(
             TorRuntimeLease(handle, ::releaseRuntimeLease)
         }
 
+    /**
+     * Runs [block] on this client's native handle under a runtime lease instead of [accessMutex]. For
+     * the lightwalletd connects: a connect waits on the network (a stuck circuit, a bootstrap), and
+     * holding the mutex across it made every other connect of this handle wait for it, a submission's
+     * included, even one that the identity pool could serve at once. The lease keeps [dispose] from
+     * freeing the runtime under the call, as for [leaseRuntime]; the native connects of one runtime
+     * may run at the same time.
+     *
+     * @throws IllegalStateException if this client is disposed or being disposed
+     */
+    internal suspend fun <T> withConnectLease(block: suspend (handle: Long) -> T): T {
+        val lease = leaseRuntime()
+        try {
+            return block(lease.handle)
+        } finally {
+            lease.release()
+        }
+    }
+
     // Only ever invoked through TorRuntimeLease.release(), which is idempotent and already runs
     // under NonCancellable -- so each lease decrements exactly once, and the deferred free below
     // runs even when the releasing coroutine has been cancelled.
-    private suspend fun releaseRuntimeLease() =
-        accessMutex.withLock {
-            check(leaseCount > 0) { "TorRuntimeLease released without an outstanding lease" }
-            leaseCount--
-            if (leaseCount == 0 && disposalPending) {
-                withContext(Dispatchers.IO) {
-                    nativeHandle?.let { freeTorRuntime(it) }
-                    nativeHandle = null
-                }
+    private suspend fun releaseRuntimeLease() {
+        val freed =
+            accessMutex.withLock {
+                check(leaseCount > 0) { "TorRuntimeLease released without an outstanding lease" }
+                leaseCount--
+                leaseCount == 0 && disposalPending && freeNativeLocked()
             }
-        }
+        if (freed) onFreed?.invoke()
+    }
 
     /**
      * Makes an HTTP GET request over Tor.
@@ -281,11 +323,17 @@ class TorClient private constructor(
         }
     }
 
-    suspend fun getExchangeRateUsd(): BigDecimal =
+    /**
+     * The ZEC/USD rate, from several exchanges over Tor. [timeoutMs] bounds the whole call inside the
+     * native code (`<= 0`: only the client's own per-phase timeouts).
+     *
+     * @throws TorHttpTimeoutException if [timeoutMs] elapsed
+     */
+    suspend fun getExchangeRateUsd(timeoutMs: Long = NO_TIMEOUT_MS): BigDecimal =
         accessMutex.withLock {
             withContext(Dispatchers.IO) {
                 checkNotNull(nativeHandle) { "TorClient is disposed" }
-                getExchangeRateUsd(nativeHandle!!)
+                getExchangeRateUsd(nativeHandle!!, timeoutMs)
             }
         }
 
@@ -312,18 +360,52 @@ class TorClient private constructor(
      * not isolated from each other; use `createIsolatedWalletClient()` if you need this.
      */
     suspend fun createWalletClient(endpoint: String): PartialTorWalletClient =
-        accessMutex.withLock {
+        withConnectLease { handle ->
             withContext(Dispatchers.IO) {
-                checkNotNull(nativeHandle) { "TorClient is disposed" }
                 TorWalletClient.new(
-                    nativeHandle =
-                        connectToLightwalletd(
-                            nativeHandle = nativeHandle!!,
-                            endpoint = endpoint
-                        ),
+                    nativeHandle = connectToLightwalletd(nativeHandle = handle, endpoint = endpoint),
                     backend = backend
                 )
             }
+        }
+
+    /**
+     * Prepares Tor for the lightwalletd server at [endpoint] ahead of the first call: for an OHTTP
+     * gateway it bootstraps the client the gateway path uses, and starts building, in the background,
+     * the isolated connections that wallet-identifying calls ([createWalletClient]) take one each and
+     * the shared connection of [createSharedWalletClient]. Returns once the bootstrap is done.
+     */
+    suspend fun prewarm(endpoint: String) =
+        accessMutex.withLock {
+            withContext(Dispatchers.IO) {
+                checkNotNull(nativeHandle) { "TorClient is disposed" }
+                prewarm(nativeHandle!!, endpoint)
+            }
+        }
+
+    /**
+     * Connects to the lightwalletd server at [endpoint] for calls that identify nothing of the
+     * wallet (server info, consensus and endpoint probes): for an OHTTP gateway, the one connection
+     * on the default circuit that all of them share. Never use it for a call that names a
+     * transaction, an address or an account; [createWalletClient] is for those.
+     */
+    suspend fun createSharedWalletClient(endpoint: String): PartialTorWalletClient =
+        withConnectLease { handle ->
+            withContext(Dispatchers.IO) {
+                TorWalletClient.new(
+                    nativeHandle = connectToLightwalletdShared(nativeHandle = handle, endpoint = endpoint),
+                    backend = backend
+                )
+            }
+        }
+
+    /**
+     * Drops the shared connection of [createSharedWalletClient] to [endpoint] after a call on it
+     * failed, so the next one opens a fresh connection instead of getting the broken one back.
+     */
+    suspend fun forgetSharedWalletClient(endpoint: String) =
+        withConnectLease { handle ->
+            withContext(Dispatchers.IO) { forgetShared(handle, endpoint) }
         }
 
     companion object {
@@ -345,6 +427,38 @@ class TorClient private constructor(
                 // (`gated_trace_prefix` in ohttp.rs, which createTorRuntime goes through).
                 TorClient(createTorRuntime(torDir.path, clientTracePrefix.takeIf { BuildConfig.DEBUG }), backend)
             }
+
+        private val sharedRoots = SharedRoots<TorClient, TorClient>(free = { it.dispose() })
+
+        /** For the tests: a client on a fake [handle], freed through [free] instead of the native library. */
+        internal fun forTests(
+            handle: Long,
+            backend: Backend,
+            free: (Long) -> Unit
+        ) = TorClient(handle, backend, onFreed = null, freeNative = free)
+
+        /**
+         * An isolated handle of the one Tor client of [torDir] in this process, created by [new] on first
+         * use and freed when the last handle is disposed.
+         *
+         * Every component that needs Tor on the same directory (the synchronizer, a helper wallet's
+         * synchronizer, the migration) shares one arti client this way: one bootstrap, one directory
+         * cache, one set of guards and one state lock, where each used to start a client of its own. The
+         * handles are isolated from one another as [isolatedTorClient] handles are: their streams never
+         * share a circuit. [clientTracePrefix] is taken from the call that creates the client.
+         */
+        suspend fun shared(
+            torDir: File,
+            backend: Backend,
+            clientTracePrefix: String? = null
+        ): TorClient {
+            val key = withContext(Dispatchers.IO) { torDir.canonicalPath }
+            return sharedRoots.acquire(
+                key = key,
+                create = { new(torDir, backend, clientTracePrefix) },
+                isolate = { root, release -> root.isolatedTorClient(backend, release) }
+            )
+        }
 
         //
         // External Functions
@@ -453,7 +567,10 @@ class TorClient private constructor(
          */
         @JvmStatic
         @Throws(RuntimeException::class)
-        private external fun getExchangeRateUsd(nativeHandle: Long): BigDecimal
+        private external fun getExchangeRateUsd(
+            nativeHandle: Long,
+            timeoutMs: Long
+        ): BigDecimal
 
         /**
          * @throws RuntimeException as a common indicator of the operation failure
@@ -461,6 +578,27 @@ class TorClient private constructor(
         @JvmStatic
         @Throws(RuntimeException::class)
         private external fun connectToLightwalletd(nativeHandle: Long, endpoint: String): Long
+
+        /**
+         * @throws RuntimeException as a common indicator of the operation failure
+         */
+        @JvmStatic
+        @Throws(RuntimeException::class)
+        private external fun connectToLightwalletdShared(nativeHandle: Long, endpoint: String): Long
+
+        /**
+         * @throws RuntimeException as a common indicator of the operation failure
+         */
+        @JvmStatic
+        @Throws(RuntimeException::class)
+        private external fun prewarm(nativeHandle: Long, endpoint: String)
+
+        /**
+         * @throws RuntimeException as a common indicator of the operation failure
+         */
+        @JvmStatic
+        @Throws(RuntimeException::class)
+        private external fun forgetShared(nativeHandle: Long, endpoint: String)
     }
 }
 

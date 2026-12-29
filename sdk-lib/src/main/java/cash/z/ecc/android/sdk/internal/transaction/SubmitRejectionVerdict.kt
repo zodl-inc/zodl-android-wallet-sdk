@@ -26,7 +26,7 @@ import co.electriccoin.lightwallet.client.model.LightWalletEndpoint
  * one whose submission failed in transport ([TransactionSubmitResult.Failure.grpcError]: the
  * server could not be reached, the call timed out or the response was lost), and one the SDK refused
  * locally before sending anything ([isLocalRefusal]: built for another consensus branch than the
- * next block's, or already expired), which the server never saw. While any endpoint is
+ * next block's, already expired, or past its submit deadline), which the server never saw. While any endpoint is
  * inconclusive no new rejection is drawn and [previous] merely stands: the transaction stays
  * pending and is resubmitted, until an acceptance clears it or a later explicit answer from every
  * endpoint completes the verdict. The same holds while any explicit answer is transient.
@@ -85,6 +85,16 @@ internal fun TransactionSubmitResult.isExplicitServerAnswer(): Boolean =
         is TransactionSubmitResult.Failure -> !grpcError && !isLocalRefusal()
         is TransactionSubmitResult.NotAttempted -> false
     }
+
+/**
+ * This result as an endpoint's outcome: a refusal because of the submit deadline is not an answer of the endpoint, so
+ * it counts as none.
+ */
+internal fun TransactionSubmitResult.withoutDeadlineRefusal(): TransactionSubmitResult =
+    if (isSubmitDeadlineRefusal()) TransactionSubmitResult.NotAttempted(txId) else this
+
+internal fun TransactionSubmitResult.isSubmitDeadlineRefusal(): Boolean =
+    this is TransactionSubmitResult.Failure && isSubmitDeadlinePassed
 
 /**
  * Why this one endpoint refused the transaction for good, or `null` when its failure is transient

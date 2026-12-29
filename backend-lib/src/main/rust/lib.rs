@@ -135,6 +135,7 @@ mod migration_engine;
 mod migration_gate;
 mod migration_keystone;
 mod migration_plan_cache;
+mod migration_residual;
 mod migration_send_max;
 mod ohttp;
 mod ohttp_config;
@@ -5494,10 +5495,8 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_model_TorClient_isolatedC
     tor_runtime: jlong,
 ) -> jlong {
     let res = panic::catch_unwind(|| {
-        let tor_runtime =
-            ptr::with_exposed_provenance_mut::<crate::tor::TorRuntime>(tor_runtime as usize);
-        let tor_runtime =
-            unsafe { tor_runtime.as_mut() }.ok_or_else(|| anyhow!("A Tor runtime is required"))?;
+        // SAFETY: as for `connectToLightwalletd`.
+        let tor_runtime = unsafe { shared_tor_runtime(tor_runtime) }?;
 
         let isolated_client = tor_runtime.isolated_client();
 
@@ -5524,10 +5523,8 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_model_TorClient_setDorman
     mode: jint,
 ) {
     let res = panic::catch_unwind(|| {
-        let tor_runtime =
-            ptr::with_exposed_provenance_mut::<crate::tor::TorRuntime>(tor_runtime as usize);
-        let tor_runtime =
-            unsafe { tor_runtime.as_mut() }.ok_or_else(|| anyhow!("A Tor runtime is required"))?;
+        // SAFETY: as for `connectToLightwalletd`.
+        let tor_runtime = unsafe { shared_tor_runtime(tor_runtime) }?;
         let mode = parse_tor_dormant_mode(mode)?;
 
         tor_runtime.set_dormant(mode);
@@ -5654,10 +5651,8 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_model_TorClient_httpGet<'
     timeout_ms: jlong,
 ) -> jobject {
     let res = catch_unwind(&mut env, |env| {
-        let tor_runtime =
-            std::ptr::with_exposed_provenance_mut::<crate::tor::TorRuntime>(tor_runtime as usize);
-        let tor_runtime =
-            unsafe { tor_runtime.as_mut() }.ok_or_else(|| anyhow!("A Tor runtime is required"))?;
+        // SAFETY: as for `connectToLightwalletd`.
+        let tor_runtime = unsafe { shared_tor_runtime(tor_runtime) }?;
 
         let url = utils::java_string_to_rust(env, &url)?
             .try_into()
@@ -5726,10 +5721,8 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_model_TorClient_httpPost<
     timeout_ms: jlong,
 ) -> jobject {
     let res = catch_unwind(&mut env, |env| {
-        let tor_runtime =
-            std::ptr::with_exposed_provenance_mut::<crate::tor::TorRuntime>(tor_runtime as usize);
-        let tor_runtime =
-            unsafe { tor_runtime.as_mut() }.ok_or_else(|| anyhow!("A Tor runtime is required"))?;
+        // SAFETY: as for `connectToLightwalletd`.
+        let tor_runtime = unsafe { shared_tor_runtime(tor_runtime) }?;
 
         let url = utils::java_string_to_rust(env, &url)?
             .try_into()
@@ -5869,10 +5862,8 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_model_TorClient_httpPostS
         let started = std::time::Instant::now();
         // SAFETY: the Kotlin wrapper frees the signal only after this call has returned.
         let cancel = unsafe { cancel_signal(cancel) }?;
-        let tor_runtime =
-            std::ptr::with_exposed_provenance_mut::<crate::tor::TorRuntime>(tor_runtime as usize);
-        let tor_runtime =
-            unsafe { tor_runtime.as_mut() }.ok_or_else(|| anyhow!("A Tor runtime is required"))?;
+        // SAFETY: as for `connectToLightwalletd`.
+        let tor_runtime = unsafe { shared_tor_runtime(tor_runtime) }?;
 
         let url = utils::java_string_to_rust(env, &url)?
             .try_into()
@@ -6002,12 +5993,11 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_model_TorClient_getExchan
     mut env: JNIEnv<'local>,
     _: JClass<'local>,
     tor_runtime: jlong,
+    timeout_ms: jlong,
 ) -> jobject {
     let res = catch_unwind(&mut env, |env| {
-        let tor_runtime =
-            std::ptr::with_exposed_provenance_mut::<crate::tor::TorRuntime>(tor_runtime as usize);
-        let tor_runtime =
-            unsafe { tor_runtime.as_mut() }.ok_or_else(|| anyhow!("A Tor runtime is required"))?;
+        // SAFETY: as for `connectToLightwalletd`.
+        let tor_runtime = unsafe { shared_tor_runtime(tor_runtime) }?;
 
         let exchanges = cryptex::Exchanges::builder(cryptex::exchanges::Gemini::unauthenticated())
             .with(cryptex::exchanges::Binance::unauthenticated())
@@ -6017,12 +6007,18 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_model_TorClient_getExchan
             .with(cryptex::exchanges::Mexc::unauthenticated())
             .build();
 
-        let rate = tor_runtime.runtime().block_on(async {
-            tor_runtime
-                .client()
-                .get_latest_zec_to_usd_rate(&mut system_rng(), &exchanges)
-                .await
-        })?;
+        // `timeout_ms` bounds the whole call (`<= 0`: only the client's own timeouts), as for
+        // `httpGet`: the caller cannot interrupt a blocked JNI call any other way.
+        let runtime = tor_runtime.runtime();
+        let rate = runtime
+            .block_on(crate::tor_http::with_deadline(
+                runtime,
+                timeout_ms,
+                tor_runtime
+                    .client()
+                    .get_latest_zec_to_usd_rate(&mut system_rng(), &exchanges),
+            ))
+            .map_err(|e| throw_tor_http_error(env, e))?;
 
         let mantissa = env.byte_array_from_slice(&rate.mantissa().to_be_bytes())?;
         let unscaled_val =
@@ -6055,21 +6051,95 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_model_TorClient_connectTo
     endpoint: JString<'local>,
 ) -> jlong {
     let res = catch_unwind(&mut env, |env| {
-        let tor_runtime =
-            ptr::with_exposed_provenance_mut::<crate::tor::TorRuntime>(tor_runtime as usize);
-        let tor_runtime =
-            unsafe { tor_runtime.as_mut() }.ok_or_else(|| anyhow!("A Tor runtime is required"))?;
-
-        let endpoint = utils::java_string_to_rust(env, &endpoint)?;
-        let lwd_conn = tor_runtime.connect_to_lightwalletd(
-            endpoint
-                .try_into()
-                .map_err(|e| anyhow!("Invalid lightwalletd endpoint: {e}"))?,
-        )?;
+        // SAFETY: the Kotlin `TorClient` passes the handle of a runtime it has not freed (it holds
+        // a lease on it for the whole call).
+        let tor_runtime = unsafe { shared_tor_runtime(tor_runtime) }?;
+        let endpoint = crate::tor::parse_endpoint(utils::java_string_to_rust(env, &endpoint)?)?;
+        let lwd_conn = tor_runtime.connect_to_lightwalletd(endpoint)?;
 
         Ok(Box::into_raw(Box::new(lwd_conn)).expose_provenance() as jlong)
     });
     unwrap_exc_or(&mut env, res, -1)
+}
+
+/// The Tor runtime behind a JNI handle, borrowed shared: the connects of one handle run at the
+/// same time (they take `&self`, and the runtime's mutable state is behind its own locks), so no
+/// `&mut` to it may be made for them.
+///
+/// # Safety
+///
+/// `handle` must be 0 or the handle of a `TorRuntime` that is not freed before the borrow ends.
+unsafe fn shared_tor_runtime<'a>(
+    handle: jlong,
+) -> Result<&'a crate::tor::TorRuntime, crate::tor::TorConnectError> {
+    let ptr = ptr::with_exposed_provenance::<crate::tor::TorRuntime>(handle as usize);
+    // SAFETY: as documented above.
+    unsafe { ptr.as_ref() }.ok_or(crate::tor::TorConnectError::MissingRuntime)
+}
+
+/// Connects to the lightwalletd server at the given endpoint for NON-identifying calls only
+/// (server info, probes): for an OHTTP gateway, the one shared connection on the default circuit
+/// (`TorRuntime::connect_to_lightwalletd_shared`).
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_model_TorClient_connectToLightwalletdShared<
+    'local,
+>(
+    mut env: JNIEnv<'local>,
+    _: JClass<'local>,
+    tor_runtime: jlong,
+    endpoint: JString<'local>,
+) -> jlong {
+    let res = catch_unwind(&mut env, |env| {
+        // SAFETY: as for `connectToLightwalletd`.
+        let tor_runtime = unsafe { shared_tor_runtime(tor_runtime) }?;
+        let endpoint = crate::tor::parse_endpoint(utils::java_string_to_rust(env, &endpoint)?)?;
+        let lwd_conn = tor_runtime.connect_to_lightwalletd_shared(endpoint)?;
+
+        Ok(Box::into_raw(Box::new(lwd_conn)).expose_provenance() as jlong)
+    });
+    unwrap_exc_or(&mut env, res, -1)
+}
+
+/// Prepares Tor for the lightwalletd server at the given endpoint ahead of the first call
+/// (`TorRuntime::prewarm`). Blocks for the Tor bootstrap only; the connections are built in the
+/// background. Without the `slipstream` feature there is nothing to prepare.
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_model_TorClient_prewarm<'local>(
+    mut env: JNIEnv<'local>,
+    _: JClass<'local>,
+    tor_runtime: jlong,
+    endpoint: JString<'local>,
+) {
+    let res = catch_unwind(&mut env, |env| {
+        // SAFETY: as for `connectToLightwalletd`.
+        let tor_runtime = unsafe { shared_tor_runtime(tor_runtime) }?;
+        let endpoint = crate::tor::parse_endpoint(utils::java_string_to_rust(env, &endpoint)?)?;
+        #[cfg(feature = "slipstream")]
+        tor_runtime.prewarm(&endpoint)?;
+        #[cfg(not(feature = "slipstream"))]
+        let _ = (tor_runtime, endpoint);
+        Ok(())
+    });
+    unwrap_exc_or(&mut env, res, ())
+}
+
+/// Drops the shared connection to the given endpoint after a call on it failed
+/// (`TorRuntime::forget_shared`), so the next non-identifying call opens a fresh one.
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_model_TorClient_forgetShared<'local>(
+    mut env: JNIEnv<'local>,
+    _: JClass<'local>,
+    tor_runtime: jlong,
+    endpoint: JString<'local>,
+) {
+    let res = catch_unwind(&mut env, |env| {
+        // SAFETY: as for `connectToLightwalletd`.
+        let tor_runtime = unsafe { shared_tor_runtime(tor_runtime) }?;
+        let endpoint = crate::tor::parse_endpoint(utils::java_string_to_rust(env, &endpoint)?)?;
+        tor_runtime.forget_shared(&endpoint)?;
+        Ok(())
+    });
+    unwrap_exc_or(&mut env, res, ())
 }
 
 /// Frees a lightwalletd connection.
