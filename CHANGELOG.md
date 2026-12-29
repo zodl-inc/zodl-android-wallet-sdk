@@ -74,7 +74,8 @@ and this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   those as they are. It now fails with a `RuntimeException`, and locks nothing, while a migration run still has
   transactions that are not proved, because it would lock the notes they are about to spend. It also waits up to 15 s
   per attempt for another write to the wallet database, such as the sync's, instead of failing with "database is
-  locked". Call it only when no migration run has transactions left to prove.
+  locked". On a wallet with no chain tip yet it now locks nothing instead of failing. Call it only when no migration run
+  has transactions left to prove.
 - A client from `Synchronizer.getTorHttpClient` now ends a request after 60 s in all, retries included
   (`TorHttpConfig.timeoutMs`, default `TorHttpConfig.DEFAULT_TIMEOUT_MS`); before, only the Tor client's own per-phase
   timeouts applied, which let a request run for minutes. For a longer limit, or none (`0`), set it in the `config`
